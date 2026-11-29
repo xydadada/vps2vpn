@@ -262,7 +262,7 @@ bash "$(ls -d /var/lib/vps2vpn/upgrade-snapshots/*-v*/ | tail -1)restore.sh"   #
 2. 核对云厂商防火墙：`vps2vpn info` 列出的每个端口都要放行，注意 TCP 和 UDP 是分开的。
 3. 在 App 里换个协议试试。晚高峰 UDP 常被限速，这时 VLESS + REALITY（TCP）更稳；反过来 TCP 卡时试 Hysteria 2。
 4. 某个端口被运营商封了：在「协议与设置」或总览页的提醒里点「换一个端口」，换到新的随机端口。然后在云厂商防火墙放行新端口，让大家更新一下订阅。
-5. UDP 整体不可用时，切换到 VLESS + REALITY（TCP）；Hysteria 2 的混淆仍依赖 UDP。只有 UDP 可用、QUIC/HTTP/3 被单独识别或限制时，才尝试在「协议与设置」中配置混淆密码，并同步更新客户端订阅。
+5. UDP 整个被封时，可以在「协议与设置」里给 Hysteria 2 设一个混淆密码。
 6. 主服务器的公网 IP 变了：未配置域名时，服务端会自动发现，两次确认后更新服务器地址，但**旧 IP 的链接无法获取更新，需要重新发送新的订阅链接和会员中心地址**。使用域名时，先把域名解析改到新 IP，再更新订阅。详见[主服务器换机器](docs/move-main-server.md#换-ip-也是同样的道理)。
 
 使用 vps2vpn 客户端时，有两个以上使用者报告同一条线路连不上，总览页会提示，Telegram 也会告诉你。
@@ -511,7 +511,7 @@ Health & upkeep → Telegram alerts: create a bot with @BotFather, paste the tok
 
 ### Troubleshooting
 
-- *Cannot connect*: run the health check (panel or `vps2vpn doctor`), check every port in the cloud firewall (TCP and UDP separately), try the other protocol in the app, use "Use another port" for a blocked port (then open it in the cloud firewall and refresh subscriptions), or switch to VLESS + REALITY (TCP) if UDP is unavailable. Hysteria 2 obfuscation still requires UDP; consider it only when UDP works but QUIC/HTTP/3 is separately filtered, and refresh the client subscription after changing the password.
+- *Cannot connect*: run the health check (panel or `vps2vpn doctor`), check every port in the cloud firewall (TCP and UDP separately), try the other protocol in the app, use "Use another port" for a blocked port (then open it in the cloud firewall and refresh subscriptions), or set a Hysteria 2 obfuscation password when UDP is blocked.
 - *Main server IP changed*: without a configured domain, the server detects the change and updates its address after two matching checks. Send each user a new subscription link and member-center address; links using the old IP cannot fetch an update. If the links use a domain, point its DNS records to the new IP before refreshing subscriptions. See [Moving the main server](docs/move-main-server.md#换-ip-也是同样的道理).
 - *Certificate*: Let's Encrypt works without a domain (IP certificates, ~6 days, renewed automatically) once TCP 80 is open; retry with `vps2vpn cert`. With the self-signed fallback the browser warns and generic subscription links use plain HTTP, exposing the links and account credentials to interception or modification. Open TCP 80 and retry obtaining a trusted certificate.
 - *Traffic*: upload + download per user, counted by the proxy cores every 20 s; joined servers report into the same quota. The server's monthly figure is the network card total and is closer to the provider's bill.
