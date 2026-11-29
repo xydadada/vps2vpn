@@ -10,6 +10,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import socket
 import ssl
 import threading
@@ -43,6 +44,37 @@ def _ms(t0):
     return round((time.perf_counter() - t0) * 1000, 1)
 
 
+PROBE_HEADER_MAX = 16384
+_STATUS_RE = re.compile(r'^HTTP/\d+(?:\.\d+)?[ \t]+(\d{3})(?:[ \t].*)?$')
+
+
+def _read_probe_headers(tls, first):
+    """Read until the final HTTP response headers end, skipping interim 1xx blocks (bounded to 16 KB)."""
+    buf = first
+    pos = 0
+    for _ in range(16):
+        end = buf.find(b'\r\n\r\n', pos)
+        while end < 0:
+            if len(buf) - pos >= PROBE_HEADER_MAX:
+                raise ValueError('HTTP response headers too large')
+            more = tls.recv(4096)
+            if not more:
+                raise ValueError('incomplete HTTP headers')
+            buf += more
+            end = buf.find(b'\r\n\r\n', pos)
+        if end - pos > PROBE_HEADER_MAX:
+            raise ValueError('HTTP response headers too large')
+        line = buf[pos:end].split(b'\r\n', 1)[0].decode('latin-1')
+        m = _STATUS_RE.match(line)
+        if not m:
+            raise ValueError('invalid HTTP status line')
+        status = int(m.group(1))
+        pos = end + 4
+        if not (100 <= status < 200):
+            return status, buf[pos:]
+    raise ValueError('too many interim HTTP responses')
+
+
 def probe(host, path, family, timeout=8):
     """One HTTPS request with per-step timings. Never raises."""
     r = {'ok': False}
@@ -66,22 +98,22 @@ def probe(host, path, family, timeout=8):
         tls.sendall(('%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n'
                      % (method, path, host)).encode())
         first = tls.recv(4096)
+        if not first:
+            raise ValueError('empty HTTP response')
         r['ttfb'] = _ms(t3)
-        body = first
+        status, body = _read_probe_headers(tls, first)
+        r['status'] = status
+        r['ok'] = 200 <= status < 500 and status != 403
         if path.endswith('/trace'):
             while len(body) < 16384:
                 more = tls.recv(4096)
                 if not more:
                     break
                 body += more
-        line = first.split(b'\r\n', 1)[0].decode('latin-1')
-        r['status'] = int(line.split()[1]) if len(line.split()) > 1 else 0
-        r['ok'] = 100 <= r['status'] < 500 and r['status'] != 403
-        r['total'] = _ms(t0)
-        if path.endswith('/trace'):
-            for kv in body.decode('latin-1').split('\n'):
+            for kv in body.decode('latin-1').splitlines():
                 if kv.startswith('loc='):
                     r['loc'] = kv[4:].strip()
+        r['total'] = _ms(t0)
     except (OSError, ValueError, IndexError) as e:
         r['error'] = (type(e).__name__ + ': ' + str(e))[:120]
         r['total'] = _ms(t0)
