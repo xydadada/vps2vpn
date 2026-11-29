@@ -310,7 +310,7 @@ def _client_asset(name):
 
 
 def client_files():
-    """Newest recognized client release and a deterministic default download for each OS."""
+    """Newest available installer per OS, including platforms absent from a newer release."""
     try:
         names = os.listdir(paths.CLIENT)
     except OSError:
@@ -321,16 +321,17 @@ def client_files():
         if not asset or not os.path.isfile(os.path.join(paths.CLIENT, name)):
             continue
         version, platform, preference = asset
-        current = best.setdefault(version, {}).get(platform)
-        if current is None or preference > current[0]:
-            best[version][platform] = (preference, name)
+        current = best.get(platform)
+        if current is None or (_ver(version), preference) > (_ver(current[0]), current[1]):
+            best[platform] = (version, preference, name)
     if not best:
         return None
-    v = max(best, key=_ver)
-    files = {platform: entry[1] for platform, entry in best[v].items()}
+    versions = {platform: entry[0] for platform, entry in best.items()}
+    v = max(versions.values(), key=_ver)
+    files = {platform: entry[2] for platform, entry in best.items()}
     # The app refuses an installer without its signature (<installer>.sig from the same GitHub release).
     unsigned = sorted(n for n in files.values() if not os.path.isfile(os.path.join(paths.CLIENT, n + '.sig')))
-    return {'version': v, 'files': files, 'unsigned': unsigned}
+    return {'version': v, 'files': files, 'versions': versions, 'unsigned': unsigned}
 
 
 def client_info(s, link):
@@ -338,6 +339,7 @@ def client_info(s, link):
     `link` is the member's /s/<token> URL; installers in paths.CLIENT are downloaded through it."""
     found = client_files()
     files = {k: '%s/download/%s' % (link, n) for k, n in (found or {}).get('files', {}).items()}
+    versions = dict((found or {}).get('versions', {}))
     held = (found or {}).get('version', '')
     manual = (s['client_version'] or '').strip().lstrip('vV')
     version, link_ok = held or manual, True
@@ -348,14 +350,14 @@ def client_info(s, link):
             newer = False
         if newer:
             # Newer than the installers here: those would be refused as "not newer", so only the link is offered.
-            version, files = manual, {}
+            version, files, versions = manual, {}, {}
         else:
             # A version typed in long ago must not hide the newer release synced since, nor its link.
             link_ok = False
     url = (s['client_url'] if link_ok else '') or files.get('windows') or next(iter(files.values()), '')
     if not version or not url:
         return None
-    return {'version': version, 'url': url, 'notes': s['client_notes'], 'files': files}
+    return {'version': version, 'url': url, 'notes': s['client_notes'], 'files': files, 'versions': versions}
 
 
 _apply_retry = [0]          # seconds until the next retry after a failed apply (0 = last apply worked)
