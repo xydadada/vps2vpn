@@ -300,6 +300,38 @@ sys.exit(0 if ok == "ok" else "snapshot check failed: " + ok)' "$db" "$dir/vps2v
 set -euo pipefail
 [ "\$(id -u)" = 0 ] || { echo "please run as root: sudo bash \$0" >&2; exit 1; }
 S=\$(cd "\$(dirname "\$0")" && pwd)
+T=""
+cleanup() {
+  [ -z "\$T" ] || rm -rf -- "\$T"
+  rm -rf -- "$LIB/app/vps2vpn.new" "$VAR/vps2vpn.db.restore"
+}
+trap cleanup EXIT
+# validate and stage the whole snapshot before stopping the running panel or changing live files (#220)
+if [ -f "\$S/vps2vpn.db" ]; then
+  if [ ! -s "\$S/vps2vpn.db" ] || ! "$PY" -c 'import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+ok = c.execute("PRAGMA quick_check").fetchone()[0]
+c.close()
+sys.exit(0 if ok == "ok" else 1)' "\$S/vps2vpn.db" >/dev/null 2>&1; then
+    echo "snapshot database is damaged; restore cancelled without changing files / 备份数据库已损坏，恢复已取消，文件未改动" >&2
+    exit 1
+  fi
+fi
+if [ -f "\$S/app.tar.gz" ]; then
+  T=\$(mktemp -d)
+  if ! tar --no-same-owner --no-same-permissions -xzf "\$S/app.tar.gz" -C "\$T" \
+      || [ ! -f "\$T/vps2vpn/__init__.py" ]; then
+    echo "snapshot archive is damaged; restore cancelled without changing files / 备份程序包已损坏，恢复已取消，文件未改动" >&2
+    exit 1
+  fi
+  find "\$T/vps2vpn" -name '._*' -prune -exec rm -rf {} + 2>/dev/null || true
+  if ! "$PY" -m compileall -q "\$T/vps2vpn" >/dev/null; then
+    echo "snapshot code does not compile; restore cancelled without changing files / 备份程序无法编译，恢复已取消，文件未改动" >&2
+    exit 1
+  fi
+  chown -R root:root "\$T/vps2vpn"
+  find "\$T/vps2vpn" \\( -type d -exec chmod 0755 {} + \\) -o \\( -type f -exec chmod 0644 {} + \\)
+fi
 if ! systemctl stop vps2vpn; then
   echo "cannot stop the panel; restore cancelled without changing files / 面板未能停止，恢复已取消，文件未改动" >&2
   exit 1
@@ -312,22 +344,30 @@ case "\$STATE" in
   inactive|failed) ;;
   *) echo "panel is not stopped; restore cancelled / 面板仍未停止，恢复已取消" >&2; exit 1 ;;
 esac
+if [ -n "\$T" ]; then
+  mkdir -p "$LIB/app"
+  rm -rf "$LIB/app/vps2vpn.new"
+  cp -rp "\$T/vps2vpn" "$LIB/app/vps2vpn.new"
+fi
 if [ -f "\$S/vps2vpn.db" ]; then
+  mkdir -p "$VAR"
   install -m 0600 "\$S/vps2vpn.db" "$VAR/vps2vpn.db.restore"
+fi
+if [ -d "$LIB/app/vps2vpn.new" ]; then
+  rm -rf "$LIB/app/vps2vpn.old"
+  if [ -d "$LIB/app/vps2vpn" ]; then mv "$LIB/app/vps2vpn" "$LIB/app/vps2vpn.old"; fi
+  if ! mv "$LIB/app/vps2vpn.new" "$LIB/app/vps2vpn"; then
+    if [ -d "$LIB/app/vps2vpn.old" ] && [ ! -d "$LIB/app/vps2vpn" ]; then mv "$LIB/app/vps2vpn.old" "$LIB/app/vps2vpn" || true; fi
+    echo "could not restore the panel code; the previous version stays / 没能恢复程序，保留了原来的版本" >&2
+    exit 1
+  fi
+  rm -rf "$LIB/app/vps2vpn.old"
+fi
+if [ -f "$VAR/vps2vpn.db.restore" ]; then
   rm -f "$VAR/vps2vpn.db-wal" "$VAR/vps2vpn.db-shm"     # never replay the newer journal onto the old database
   mv -f "$VAR/vps2vpn.db.restore" "$VAR/vps2vpn.db"
 fi
-if [ -f "\$S/app.tar.gz" ]; then
-  T=\$(mktemp -d); trap 'rm -rf "\$T"' EXIT
-  tar --no-same-owner --no-same-permissions -xzf "\$S/app.tar.gz" -C "\$T"
-  chown -R root:root "\$T/vps2vpn"
-  find "\$T/vps2vpn" \\( -type d -exec chmod 0755 {} + \\) -o \\( -type f -exec chmod 0644 {} + \\)
-  mkdir -p "$LIB/app"
-  rm -rf "$LIB/app/vps2vpn.old"
-  if [ -d "$LIB/app/vps2vpn" ]; then mv "$LIB/app/vps2vpn" "$LIB/app/vps2vpn.old"; fi
-  mv "\$T/vps2vpn" "$LIB/app/vps2vpn"
-fi
-PYTHONPATH="$LIB/app" $PY -m vps2vpn apply --force >/dev/null 2>&1 || true
+PYTHONPATH="$LIB/app" "$PY" -m vps2vpn apply --force >/dev/null 2>&1 || true
 systemctl start vps2vpn
 echo "vps2vpn is back to the snapshot of $stamp UTC (version ${old:-unknown})."
 EOF
