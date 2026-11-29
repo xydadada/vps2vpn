@@ -2718,6 +2718,10 @@ def serve(port=None, host='::'):
         s = certs.ensure_self_signed_saved()
     if s['setup_done']:
         system.port_hopping(s)
+    try:
+        system.open_firewall(s, startup=True)      # plain iptables rules are lost at reboot: put ours back
+    except Exception:
+        pass
     tls = TLSContext()
     tls.get()
     try:
