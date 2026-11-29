@@ -286,7 +286,26 @@ function Start-Ssh([string[]]$sshArgs, [string]$remote, [string]$stdinFile) {
   $p = Start-Process -FilePath $SshExe -ArgumentList $argLine -RedirectStandardInput $stdinFile `
     -RedirectStandardOutput $out -RedirectStandardError $err -WindowStyle Hidden -PassThru
   $null = $p.Handle      # keep the handle, or ExitCode reads as empty once the process has finished
-  return @{ Proc = $p; Out = $out; Err = $err; Pos = 0; ErrPos = 0; Text = ''; Pending = ''; Started = [DateTime]::UtcNow }
+  return @{ Proc = $p; Out = $out; Err = $err; Pos = 0; ErrPos = 0; Text = ''; Pending = ''; Started = [DateTime]::UtcNow
+    Watch = [Diagnostics.Stopwatch]::StartNew() }
+}
+
+function Get-ProbeStalledMsg {
+  'SSH 预检超过 60 秒仍未完成，已请求停止本机连接。尚未开始安装；检查网络或 SSH 登录后重试。'
+}
+
+function Wait-Probe($job) {
+  $remaining = [int][Math]::Max(0L, 60000L - $job.Watch.ElapsedMilliseconds)
+  if (-not $job.Proc.WaitForExit($remaining)) {
+    try { $job.Proc.Kill() } catch {}
+    throw (Get-ProbeStalledMsg)
+  }
+}
+
+function Test-ProbeStalled($job) {
+  if ($job.Proc.HasExited -or $job.Watch.ElapsedMilliseconds -lt 60000) { return $false }
+  try { $job.Proc.Kill() } catch {}
+  return $true
 }
 
 function Test-Stalled($job, [int]$limit) {
@@ -630,15 +649,18 @@ if ($Headless) {
     }
     $a = Get-SshArgs $kp ([bool]$Pass)
     $j = Start-Ssh $a (& $ProbeCmd) $null
-    $j.Proc.WaitForExit()
+    Wait-Probe $j
     $j.Text = Read-New $j
     $w = Get-LoginAsUser $j.Text
     if (-not (Test-Connected $j) -and $w -and $w -ne $User) {
+      if ($j.Watch.ElapsedMilliseconds -ge 60000) { throw (Get-ProbeStalledMsg) }
       Write-Output "the server asks to log in as `"$w`" instead of `"$User`"; trying that ..."
       $User = $w
       $a = Get-SshArgs $kp ([bool]$Pass)
+      $probeWatch = $j.Watch
       $j = Start-Ssh $a (& $ProbeCmd) $null
-      $j.Proc.WaitForExit()
+      $j.Watch = $probeWatch
+      Wait-Probe $j
       $j.Text = Read-New $j
     }
     if (-not (Test-Connected $j)) { throw (Explain $j.Text.Trim()) }
@@ -871,25 +893,29 @@ function Show-Result($st) {
 }
 
 $timer = New-Object Windows.Forms.Timer -Property @{ Interval = 300 }
-$script:job = $null; $script:stage = ''; $script:sshArgs = $null; $script:main = ''
+$script:job = $null; $script:stage = ''; $script:sshArgs = $null; $script:main = ''; $script:probeRetried = $false
 
 function Finish([bool]$ok, [string]$msg) {
   $timer.Stop()
-  $btn.Enabled = $true; $btn.Text = '一键部署'
-  if ($ok) {
-    $res = Get-Result $script:job.Text
-    $script:job.Text = ''
-    Remove-Secrets
-    $status.Text = '装好了，正在从这台电脑检查防火墙…'; [Windows.Forms.Application]::DoEvents()
-    try { $st = Complete-Deploy $res $script:main $false }
-    catch { $status.Text = ''; [Windows.Forms.MessageBox]::Show('装好了，但保存或检查时出错：' + $_.Exception.Message, 'vps2vpn') | Out-Null; return }
-    $status.Text = '完成。'
-    Show-Result $st
-  } else {
-    Remove-Secrets
-    $status.Text = ''
-    Say ("`n出错了：" + $msg + "`n")
-    [Windows.Forms.MessageBox]::Show($msg, 'vps2vpn') | Out-Null
+  $btn.Enabled = $false
+  try {
+    if ($ok) {
+      try { $res = Get-Result $script:job.Text }
+      finally { $script:job.Text = ''; Remove-Secrets }
+      $status.Text = '装好了，正在从这台电脑检查防火墙…'; [Windows.Forms.Application]::DoEvents()
+      try { $st = Complete-Deploy $res $script:main $false }
+      catch { $status.Text = ''; [Windows.Forms.MessageBox]::Show('装好了，但保存或检查时出错：' + $_.Exception.Message, 'vps2vpn') | Out-Null; return }
+      $status.Text = '完成。'
+      Show-Result $st
+    } else {
+      Remove-Secrets
+      $status.Text = ''
+      Say ("`n出错了：" + $msg + "`n")
+      [Windows.Forms.MessageBox]::Show($msg, 'vps2vpn') | Out-Null
+    }
+  } finally {
+    # DoEvents above and during checks must not admit another deployment using the shared globals.
+    $btn.Enabled = $true; $btn.Text = '一键部署'
   }
 }
 
@@ -900,16 +926,20 @@ $timer.Add_Tick({
     $j.Text += $t
     if ($script:stage -eq 'install') { $show = Get-ShowLines $j $t $false; if ($show) { Say $show } }
   }
+  if ($script:stage -eq 'probe' -and (Test-ProbeStalled $j)) { Finish $false (Get-ProbeStalledMsg); return }
   if ($script:stage -eq 'install' -and (Test-Stalled $j $InstallDeadline)) { Finish $false (Get-StalledMsg $InstallDeadline); return }
   if (-not $j.Proc.HasExited) { return }
   $t = Read-New $j; $j.Text += $t
   if ($script:stage -eq 'probe') {
     $w = Get-LoginAsUser $j.Text
-    if (-not (Test-Connected $j) -and $w -and $w -ne $script:User) {
+    if (-not (Test-Connected $j) -and $w -and $w -ne $script:User -and -not $script:probeRetried) {
+      if ($j.Watch.ElapsedMilliseconds -ge 60000) { Finish $false (Get-ProbeStalledMsg); return }
+      $script:probeRetried = $true
       Say "服务器要求用 $w 登录（不是 $($script:User)），正在换成 $w 重试…`n"
       $script:User = $w; $tbUser.Text = $w
       $script:sshArgs = @($script:sshArgs[0..($script:sshArgs.Count - 2)]) + @("$w@$($script:Server)")
       $script:job = Start-Ssh $script:sshArgs (& $ProbeCmd) $null
+      $script:job.Watch = $j.Watch
       return
     }
     if (-not (Test-Connected $j)) { Finish $false (Explain $j.Text.Trim()); return }
@@ -956,9 +986,20 @@ $btn.Add_Click({
     $btn.Enabled = $false; $btn.Text = '正在部署…'; $status.Text = '正在连接服务器…'
     Say "正在连接 $($Server)（用户名 $($User)，SSH 端口 $($Port)）…`n"
     $script:stage = 'probe'
+    $script:probeRetried = $false
     $script:job = Start-Ssh $script:sshArgs (& $ProbeCmd) $null
     $timer.Start()
-  } catch { Remove-Secrets; [Windows.Forms.MessageBox]::Show($_.Exception.Message, 'vps2vpn') | Out-Null }
+  } catch {
+    $failure = $_.Exception.Message
+    try {
+      $timer.Stop()
+      if ($script:job -and -not $script:job.Proc.HasExited) { try { $script:job.Proc.Kill() } catch {} }
+      $script:job = $null; $script:stage = ''
+      Remove-Secrets
+      $status.Text = ''
+      [Windows.Forms.MessageBox]::Show($failure, 'vps2vpn') | Out-Null
+    } finally { $btn.Enabled = $true; $btn.Text = '一键部署' }
+  }
 })
 
 $form.Add_FormClosing({
