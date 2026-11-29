@@ -65,7 +65,7 @@ def device_id(v):
     return v
 
 
-def report(u, d, ip, now=None):
+def report(u, d, ip, now=None, auth_guard=None):
     """The app's report. Returns True when this device has been revoked. Raises Refused for bad input.
 
     A second report within a minute (the app reconnecting) is answered but not stored: a 429 here would hide
@@ -80,6 +80,8 @@ def report(u, d, ip, now=None):
     now = int(now or time.time())
     masked = feedback.mask_ips(ip or '')
     with db.transaction() as c:
+        if auth_guard is not None:
+            auth_guard()
         row = c.execute('SELECT last_seen, revoked FROM devices WHERE user_id=? AND device_id=?', (u['id'], did)).fetchone()
         if row:
             if 0 <= now - row['last_seen'] < REPORT_GAP:
@@ -100,9 +102,11 @@ def listing(uid, this=''):
     return [dict(r, revoked=bool(r['revoked']), this_device=bool(this) and r['device_id'] == this) for r in rows]
 
 
-def set_revoked(uid, did, revoked):
+def set_revoked(uid, did, revoked, auth_guard=None):
     """False when the account has no such device."""
     with db.transaction() as c:
+        if auth_guard is not None:
+            auth_guard()
         return c.execute('UPDATE devices SET revoked=? WHERE user_id=? AND device_id=?',
                          (1 if revoked else 0, uid, did)).rowcount > 0
 
