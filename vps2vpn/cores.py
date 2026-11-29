@@ -284,6 +284,24 @@ def write_configs(s=None, errors=None, changed=None):
     return changed
 
 
+def cert_drift(s=None):
+    """True when an enabled QUIC core's on-disk config names a different certificate than certs.current()."""
+    s = s or db.settings()
+    cert = certs.current(s.get('domain') or s.get('public_host', ''))[0]
+    if s.get('hy2_enabled'):
+        conf = _read_json(paths.HY2_CONFIG)
+        tls = conf.get('tls') if isinstance(conf, dict) else None
+        if isinstance(tls, dict) and tls.get('cert') != cert:
+            return True
+    if s.get('tuic_enabled'):
+        conf = _read_json(paths.TUIC_CONFIG)
+        inbounds = conf.get('inbounds') if isinstance(conf, dict) else None
+        tls = inbounds[0].get('tls') if isinstance(inbounds, list) and inbounds and isinstance(inbounds[0], dict) else None
+        if isinstance(tls, dict) and tls.get('certificate_path') != cert:
+            return True
+    return False
+
+
 def check_path(path):
     """Scratch file for `xray -test` / `sing-box check`. It must end in .json: Xray picks the format from the
     extension and refuses anything else (a `.check` suffix once stopped every fresh install from starting)."""

@@ -542,23 +542,37 @@ def backup(keep=14):
 
 def watchdog(s):
     """Restart a proxy core that died and tell the owner (systemd also restarts, this catches the rest)."""
-    for unit, on in ((cores.XRAY_UNIT, s['reality_enabled']), (cores.HY2_UNIT, s['hy2_enabled']),
-                     (cores.TUIC_UNIT, s['tuic_enabled'])):
-        if on and system.unit_active(unit) is False:
+    for unit, flag in cores._ENABLED.items():
+        if not s.get(flag):
+            continue
+        ok = None
+        with cores._apply_lock:
+            if not db.settings().get(flag) or system.unit_active(unit) is not False:
+                continue
             # No traffic collection first: the core is not running, its counters are already gone.
             log('%s is down, restarting' % unit)
             system.systemctl('restart', unit)
             time.sleep(2)
             ok = system.unit_active(unit)
+        if ok is not None:
             # A core that keeps crashing but comes back each time: every 6 hours is enough (it was hourly, all
             # night). One that does not come back is told every hour.
             notify.send('%s was down; restart %s / %s 挂了，已%s' % (unit, 'worked' if ok else 'FAILED', unit,
                                                                  '自动重启' if ok else '重启失败，请登录面板体检'),
                         key=('down-' if ok else 'down-failed-') + unit, every=6 * 3600 if ok else 3600)
-    if paths.LIVE and s['hy2_enabled'] and s['hy2_hop'] and shutil.which('nft'):
-        if system.run(['nft', 'list', 'table', 'inet', system.NFT_TABLE]).returncode != 0:
-            res = system.port_hopping(s)
-            log('port hopping table missing; restored (%s)' % res)
+    if paths.LIVE and s.get('hy2_enabled') and s.get('hy2_hop') and shutil.which('nft'):
+        with cores._apply_lock:
+            cur = db.settings()
+            if cur['hy2_enabled'] and cur['hy2_hop']:
+                try:
+                    a, b = system.parse_range(cur['hy2_hop_range'])
+                    expected = 'udp dport %d-%d redirect to :%d' % (a, b, cur['hy2_port'])
+                except ValueError:
+                    expected = None
+                r = system.run(['nft', 'list', 'table', 'inet', system.NFT_TABLE])
+                if system._hopping_failed or r.returncode != 0 or (expected and expected not in (r.stdout or '')):
+                    res = system.port_hopping(cur)
+                    log('port hopping table missing; restored (%s)' % res)
 
 
 DEVICE_PAUSE = 600
@@ -967,6 +981,8 @@ class Scheduler:
             expiry_reminders()
         if self.due('watchdog', 300) and paths.LIVE:
             watchdog(s)
+            if cores.cert_drift(s) and not self.apply_owed:
+                self.apply_owed, self.apply_at = True, 0.0
             # tc state is lost on reboot or when the network card changes; cheap when nothing changed
             shaper.apply(cores.limits(cores.active_users()), log)
         if self.due('ip', 6 * 3600) or self.ipwatch.seen:
