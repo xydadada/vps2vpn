@@ -1971,32 +1971,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self._record_fail()
                     time.sleep(0.5)
                     return self.json({'error': 'wrong name or password'}, 403)
-                uid = cand['id']
-            else:
-                try:
-                    uid = members.register(d.get('code', ''), d.get('name', ''), d.get('password', ''))
-                except members.Refused as e:
-                    # Only a wrong or used-up code is a guess; a taken name or a short password is a typo.
-                    if isinstance(e, members.CodeRefused):
-                        self._record_fail()
-                    else:
-                        self._release_attempt()
-                    return self.json({'error': str(e)}, 400)
-                jobs.log('new account from an invite code: %s' % db.user(uid)['name'])
-                notify.send('new account %s (invite code) / 新用户 %s 通过邀请码注册' % (db.user(uid)['name'], db.user(uid)['name']),
-                            key='reg-%d' % uid)
-                apply_async()
-            # Password or subscription-token rotation may have revoked sessions
-            # while PBKDF2 ran. Recheck the account and mint the cookie atomically.
-            with db.transaction():
-                current = db.user(uid)
-                stale = current is None or (api == 'login' and any(
-                    current[k] != cand[k] for k in ('name', 'login_hash', 'sub_token', 'uuid')))
-                session = None if stale else db.new_member_session(uid)
-            if stale:
-                return self.json({'error': 'account credentials changed; retry'}, 409)
+                # Password or subscription-token rotation may have revoked sessions
+                # while PBKDF2 ran. Recheck the account and mint the cookie atomically.
+                with db.transaction():
+                    current = db.user(cand['id'])
+                    stale = current is None or any(
+                        current[k] != cand[k] for k in ('name', 'login_hash', 'sub_token', 'uuid'))
+                    session = None if stale else db.new_member_session(cand['id'])
+                if stale:
+                    return self.json({'error': 'account credentials changed; retry'}, 409)
+                self._release_attempt()
+                return self.json({'ok': True}, headers={'Set-Cookie': self.member_cookie(session)})
+            try:
+                uid, reg_name, session = members.register_and_session(
+                    d.get('code', ''), d.get('name', ''), d.get('password', ''))
+            except members.Refused as e:
+                # Only a wrong or used-up code is a guess; a taken name or a short password is a typo.
+                if isinstance(e, members.CodeRefused):
+                    self._record_fail()
+                else:
+                    self._release_attempt()
+                return self.json({'error': str(e)}, 400)
             self._release_attempt()
-            return self.json({'ok': True}, headers={'Set-Cookie': self.member_cookie(session)})
+            headers = {'Set-Cookie': self.member_cookie(session)}
+            jobs.log('new account from an invite code: %s' % reg_name)
+            notify.send('new account %s (invite code) / 新用户 %s 通过邀请码注册' % (reg_name, reg_name),
+                        key='reg-%d' % uid)
+            apply_async()
+            return self.json({'ok': True}, headers=headers)
         if u is None:
             return self.json({'error': 'login required', 'code': 'login_required'}, 401)
         if api == 'feedback':

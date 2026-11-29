@@ -3,15 +3,17 @@
 - api/me (member page and the app, by link or by sign-in) never carries whole client addresses while admin
   api/state keeps full addresses
 - #217: members.decide() reads request and account inside db.transaction()
+- #219: members.register() re-reads invite/inviter inside db.transaction() and register mints session before notify
 """
 import json
 import threading
+import time
 import unittest
 from unittest import mock
 
 from tests import test_member_page as tm
 from tests import test_unit as tu
-from vps2vpn import cores, db, jobs, members, secure
+from vps2vpn import cores, db, jobs, members, notify, secure
 
 
 class OnlineAddressesMasked(tm.Server):
@@ -137,6 +139,146 @@ class DecideKeepsCurrentState(tu.Base):
                 lambda: members.decide(rid3, True),
                 lambda: db.x('DELETE FROM users WHERE id=?', (uid,)),
             )
+
+
+class RegisterCommitBoundary(tu.Base):
+    """#219: invite/inviter checks run inside the register transaction (PBKDF2 stays outside)."""
+
+    def _run_during_hash(self, fn, during_hash_fn):
+        real_hash = secure.hash_password
+        entered, resume = threading.Event(), threading.Event()
+        err = []
+        tx_depths = []
+
+        def slow_hash(pw):
+            tx_depths.append(db._tx_depth)
+            if not entered.is_set():
+                entered.set()
+                if not resume.wait(5):
+                    raise RuntimeError('timed out waiting in hash_password')
+            return real_hash(pw)
+
+        out = []
+
+        def worker():
+            try:
+                out.append(fn())
+            except BaseException as e:
+                err.append(e)
+
+        t = threading.Thread(target=worker, daemon=True)
+        with mock.patch.object(secure, 'hash_password', side_effect=slow_hash):
+            t.start()
+            self.assertTrue(entered.wait(5))
+            during_hash_fn()
+            resume.set()
+            t.join(5)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(tx_depths, [0])
+        if err:
+            raise err[0]
+        return out[0]
+
+    def test_revoked_code_or_deleted_inviter_cannot_be_redeemed(self):
+        inviter = db.add_user('host', 20)
+        rec = members.create_invite('member', 5, 7, inviter=inviter)
+        with self.assertRaises(members.CodeRefused):
+            self._run_during_hash(
+                lambda: members.register(rec['code'], 'guest1', 'goodpassword'),
+                lambda: members.revoke_invite(rec['id']),
+            )
+        self.assertIsNone(db.user_by_name('guest1'))
+        self.assertEqual(db.invite(rec['id'])['status'], 'revoked')
+
+        rec2 = members.create_invite('member', 5, 7, inviter=inviter)
+        with self.assertRaises(members.CodeRefused):
+            self._run_during_hash(
+                lambda: members.register(rec2['code'], 'guest2', 'goodpassword'),
+                lambda: db.delete_user(inviter),
+            )
+        self.assertIsNone(db.user_by_name('guest2'))
+        self.assertEqual(db.invite(rec2['id'])['status'], 'revoked')
+
+    def test_disabled_or_short_inviter_or_duplicate_name_refused(self):
+        inviter = db.add_user('host2', 20)
+        rec = members.create_invite('member', 5, 7, inviter=inviter)
+        with self.assertRaises(members.Refused):
+            self._run_during_hash(
+                lambda: members.register(rec['code'], 'guest3', 'goodpassword'),
+                lambda: db.update_user(inviter, enabled=0, disabled_reason='manual'),
+            )
+        self.assertIsNone(db.user_by_name('guest3'))
+        self.assertEqual(db.invite(rec['id'])['uses'], 0)
+
+        db.update_user(inviter, enabled=1, disabled_reason='')
+        with self.assertRaises(members.Refused):
+            self._run_during_hash(
+                lambda: members.register(rec['code'], 'guest4', 'goodpassword'),
+                lambda: db.update_user(inviter, quota_gb=2),
+            )
+        self.assertIsNone(db.user_by_name('guest4'))
+
+        with self.assertRaises(members.Refused):
+            self._run_during_hash(
+                lambda: members.register(rec['code'], 'guest5', 'goodpassword'),
+                lambda: db.add_user('guest5', 5),
+            )
+        self.assertEqual(db.invite(rec['id'])['uses'], 0)
+
+    def test_updated_inviter_limits_and_schedule_apply_at_commit(self):
+        inviter = db.add_user('host3', 50, expire_at=int(time.time()) + 86400, reset_day=10)
+        rec = members.create_invite('member', 5, 7, inviter=inviter)
+        new_exp = int(time.time()) + 5 * 86400
+        uid = self._run_during_hash(
+            lambda: members.register(rec['code'], 'guest6', 'goodpassword'),
+            lambda: db.update_user(inviter, servers='main', speed_mbps=12, throttle_mbps=2,
+                                   expire_at=new_exp, reset_day=22),
+        )
+        u = db.user(uid)
+        self.assertEqual((u['servers'], u['speed_mbps'], u['throttle_mbps'], u['expire_at'], u['reset_day']),
+                         ('main', 12.0, 2.0, new_exp, 22))
+
+
+class RegisterSessionOrder(tm.Server):
+    """#219: HTTP register mints its session before calling blocking notify.send()."""
+
+    def test_session_exists_before_notify_and_delete_during_notify_revokes_it(self):
+        rec = members.create_invite('admin', 10, 7)
+        seen_sessions = []
+
+        def check_session_during_notify(text, key=None, every=0, s=None):
+            u = db.user_by_name('zack')
+            self.assertIsNotNone(u)
+            rows = db.q('SELECT token FROM member_sessions WHERE user_id=?', (u['id'],))
+            seen_sessions.append(len(rows))
+            # deleting the user during blocking notify must leave no active cookie for it (nor crash web.py)
+            db.delete_user(u['id'])
+            return True
+
+        with mock.patch.object(notify, 'send', side_effect=check_session_during_notify):
+            st, d = self.j('POST', '/mem/api/register',
+                           {'code': rec['code'], 'name': 'zack', 'password': 'goodpassword1'})
+        self.assertEqual(st, 200, d)
+        self.assertEqual(seen_sessions, [1])
+        st_me, _ = self.j('GET', '/mem/api/me')
+        self.assertEqual(st_me, 401)
+
+    def test_backup_restore_during_notify_cannot_bind_cookie_to_replaced_user(self):
+        victim = db.add_user('victim', 20)
+        backup = db.export_all()
+        rec = members.create_invite('admin', 10, 7)
+
+        def restore_during_notify(text, key=None, every=0, s=None):
+            db.import_all(backup)
+            return True
+
+        with mock.patch.object(notify, 'send', side_effect=restore_during_notify):
+            st, d = self.j('POST', '/mem/api/register',
+                           {'code': rec['code'], 'name': 'alice-new', 'password': 'goodpassword1'})
+        self.assertEqual(st, 200, d)
+        st_me, me = self.j('GET', '/mem/api/me')
+        self.assertEqual(st_me, 401, me)
+        self.assertIsNotNone(db.user(victim))
 
 
 if __name__ == '__main__':
