@@ -33,7 +33,7 @@ const h = (tag, attrs, ...children) => {
 };
 const document = {documentElement:{lang:''},body:{replaceChildren(node) {frames.push(node);}}};
 const icon = key => key, fmt = {bytes:String,pct:String,time:String};
-const Theme = {mount() {},apply() {},get() {return 'auto';}}, Ring = class {set() {}}, DayBars = class {set() {}};
+const Theme = {mount() {},apply() {},get() {return 'auto';}}, Ring = class {set() {}}, DayBars = class {set() {}}, dayWindow = () => [];
 const frame = node => document.body.replaceChildren(node), errText = text => text;
 const toast = (...args) => notices.push(args);
 const confirmBox = () => {const d=deferred(); confirmations.push(d);return d.promise;};
