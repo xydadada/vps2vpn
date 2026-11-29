@@ -775,10 +775,17 @@ def tg_command(text):
                 '备份（含密钥，请妥善保存）' if zh else 'Backup (contains keys, keep it private)')
     if cmd == '/doctor':
         from . import doctor
-        bad = [r for r in doctor.localized(doctor.run_all(), 'zh' if zh else 'en') if r.get('ok') is False]
-        if not bad:
+        items = doctor.localized(doctor.run_all(), 'zh' if zh else 'en')
+        if not items:
+            return '⚠️ 体检没有返回检查结果' if zh else '⚠️ Health check: no checks ran'
+        bad = [r for r in items if r.get('ok') is False]
+        unk = [r for r in items if doctor.is_unknown(r)]
+        if not bad and not unk:
             return '✅ 体检全部正常' if zh else '✅ Health check: all good'
-        return '\n'.join('❌ %s%s%s' % (r['name'], '：' if zh else ': ', r.get('fix') or r.get('detail', '')) for r in bad)
+        sep = '：' if zh else ': '
+        lines = ['❌ %s%s%s' % (r['name'], sep, r.get('fix') or r.get('detail', '')) for r in bad]
+        lines += ['⚠️ %s%s%s' % (r['name'], sep, r.get('detail') or ('无法判断' if zh else 'unknown')) for r in unk]
+        return '\n'.join(lines)
     if cmd == '/ai':
         return ai_text(aicheck.run())
     return ('可用命令：\n/status 服务器状态\n/users 使用者用量\n/user 名字 某个人的详情\n/expiring 快到期或快用完的账号\n/doctor 一键体检\n/ai AI 可用性检测\n/backup 发送备份' if zh else

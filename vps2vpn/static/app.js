@@ -49,7 +49,7 @@ const T = {
     pw_mismatch: '两次密码不一样', pw_short: '密码至少 8 位', done_title: '完成！', done_sub: '下面是你的订阅，扫码或点击按钮导入到 App 即可使用。',
     import_to: '一键导入', apps_hint: 'Windows 推荐 vps2vpn 客户端（免费），也可以用 Clash Verge Rev / FlClash；Mac 用 Clash Verge Rev / FlClash，安卓用 FlClash / Hiddify，苹果手机用 Shadowrocket / Stash / Karing。',
     ai: 'AI 可用性', ai_tip: '从这台服务器测试能不能用 Claude、ChatGPT、Gemini。结果只作参考，封号还和支付方式、使用习惯有关。', ai_run: '重新检测', ai_never: '还没有检测过，请点击「重新检测」（约 10 秒）。', ai_where: '位置', ai_net: '网络', ai_kind: 'IP 类型', ai_at: '检测时间', ai_others: '其他服务器', ai_ok: '能用', ai_blocked: '地区不支持', ai_unreachable: '无法连接', ai_unknown: '不确定',
-    doctor: '一键体检', doctor_tip: '无法连接或速度变慢时，先点击这里，它会逐项检查并告诉你如何修复。', doctor_run: '开始体检', doctor_ok: '全部正常', doctor_bad: '个问题',
+    doctor: '一键体检', doctor_tip: '无法连接或速度变慢时，先点击这里，它会逐项检查并告诉你如何修复。', doctor_run: '开始体检', doctor_ok: '全部正常', doctor_bad: '个问题', doctor_unknown: '项无法判断', doctor_none: '没有检查结果',
     fix: '怎么修', tg: 'Telegram 告警', tg_tip: '流量快用完、有用户被停用、服务停止或 IP 变化时给你发消息。① 在 Telegram 找 @BotFather 发送 /newbot 创建一个机器人，把它给的 token 粘贴到下面；② 将下面的配对命令发给你与机器人的私聊；③ 点击「连接」。',
     tg_token: '机器人 token', tg_connect: '连接', tg_off: '关闭告警', tg_on: '告警已开启', tg_no_chat: '找不到匹配的私聊配对消息：发送下面的完整命令后，再点击「连接」。', tg_bad: 'token 不对，请从 @BotFather 重新复制。',
     tg_pair: '请把下面这行命令发送到与机器人的私聊（不要发送到群组）：',
@@ -180,7 +180,7 @@ const T = {
     pw_mismatch: 'Passwords do not match', pw_short: 'Password needs 8+ characters', done_title: 'Done!', done_sub: 'Here is your subscription. Scan it or click a button to import it into an app.',
     import_to: 'Import', apps_hint: 'Windows: the vps2vpn app (free, recommended), or Clash Verge Rev / FlClash. Mac: Clash Verge Rev / FlClash. Android: FlClash / Hiddify. iPhone: Shadowrocket / Stash / Karing.',
     ai: 'AI availability', ai_tip: 'Tests from this server whether Claude, ChatGPT and Gemini work. For reference only: bans also depend on payment and usage.', ai_run: 'Check again', ai_never: 'Not checked yet. Click "Check again" (about 10 s).', ai_where: 'Location', ai_net: 'Network', ai_kind: 'IP type', ai_at: 'Checked', ai_others: 'Other servers', ai_ok: 'works', ai_blocked: 'region blocked', ai_unreachable: 'unreachable', ai_unknown: 'unsure',
-    doctor: 'Health check', doctor_tip: 'Not connecting or slow? Run this first: it checks everything and tells you how to fix it.', doctor_run: 'Run check', doctor_ok: 'All good', doctor_bad: 'problems', doctor_bad_1: 'problem',
+    doctor: 'Health check', doctor_tip: 'Not connecting or slow? Run this first: it checks everything and tells you how to fix it.', doctor_run: 'Run check', doctor_ok: 'All good', doctor_bad: 'problems', doctor_bad_1: 'problem', doctor_unknown: 'checks unknown', doctor_unknown_1: 'check unknown', doctor_none: 'No checks ran',
     fix: 'Fix', tg: 'Telegram alerts', tg_tip: 'Get a message when quota runs low, a user is paused, a service is down or the IP changes. 1) In Telegram, message @BotFather with /newbot and paste the token below. 2) Send the pairing command below to the bot in a private chat. 3) Click "Connect".',
     tg_token: 'Bot token', tg_connect: 'Connect', tg_off: 'Turn off', tg_on: 'Alerts are on', tg_no_chat: 'No matching private-chat pairing message: send the full command below, then click "Connect".', tg_bad: 'That token is not valid; copy it again from @BotFather.',
     tg_pair: 'Send this command to your bot in a private chat (not a group):',
@@ -1396,14 +1396,20 @@ function clientPanel(s, inp) {
 }
 
 /* ---------------- health check + maintenance ---------------- */
+const DOCTOR_SKIP_KEYS = new Set(['skip_xray', 'skip_hy2', 'self_chosen', 'limits_unsupported']);
+const isDoctorUnknown = x => x.state ? x.state === 'unknown' : (x.ok !== true && x.ok !== false && !DOCTOR_SKIP_KEYS.has(x.key || ''));
 async function runDoctor(btn, box) {
   btn.disabled = true; box.replaceChildren(h('div', {class: 'skeleton', style: 'height:120px'}));
   try {
-    const r = (await api('doctor', {})).results, bad = r.filter(x => x.ok === false).length;
+    const r = (await api('doctor', {})).results || [], bad = r.filter(x => x.ok === false).length, unk = r.filter(isDoctorUnknown).length;
     const sep = L === 'zh' ? '：' : ': ';
-    box.replaceChildren(h('div', {style: 'margin-bottom:6px'}, bad ? chip('bad', bad + ' ' + tn('doctor_bad', bad)) : chip('ok', t('doctor_ok'))),
+    const chips = !r.length ? [chip('warn', t('doctor_none'))]
+      : (!bad && !unk) ? [chip('ok', t('doctor_ok'))]
+      : [bad ? chip('bad', bad + ' ' + tn('doctor_bad', bad)) : null,
+         unk ? chip('warn', unk + ' ' + tn('doctor_unknown', unk)) : null].filter(Boolean);
+    box.replaceChildren(h('div', {class: 'chips', style: 'margin-bottom:6px'}, ...chips),
       // name, detail and fix come in the panel's language; `orig` is the server's English detail (hover / click)
-      ...r.map(x => h('div', {class: 'doc-row'}, h('span', {class: 'dot ' + (x.ok === true ? 'ok' : x.ok === false ? 'bad' : '')}),
+      ...r.map(x => h('div', {class: 'doc-row'}, h('span', {class: 'dot ' + (x.ok === true ? 'ok' : x.ok === false ? 'bad' : isDoctorUnknown(x) ? 'warn' : '')}),
         h('div', null, h('b', null, x.name || x.id), x.detail ? xdetail(x.detail, x.orig, 'doc-detail') : null,
           x.fix ? h('div', {class: 'fix'}, h('b', null, t('fix') + sep), x.fix) : null))));
   } catch (e) { box.replaceChildren(retryBox(e.message, () => runDoctor(btn, box))); }
