@@ -873,7 +873,7 @@ class IpWatch:
 
 def send_backup(name, s):
     with open(name, 'rb') as f:
-        notify.send_file(os.path.basename(name), f.read(), 'daily backup / 每日备份（含密钥，请妥善保存）', s=s)
+        return notify.send_file(os.path.basename(name), f.read(), 'daily backup / 每日备份（含密钥，请妥善保存）', s=s)
 
 
 class Scheduler:
@@ -884,10 +884,34 @@ class Scheduler:
         # a core the last panel process (or `vps2vpn apply`) left behind its config is restarted at once (#166)
         self.apply_owed = cores.restart_pending()
         self.backup_wait, self.backup_at = 0, 0.0
+        self.tg_backup_pending, self.tg_backup_wait, self.tg_backup_at = None, 0, 0.0
+        self._tg_backup_lock = threading.Lock()
+        self._tg_backup_busy = False
+        self._tg_backup_gen = 0
         self.stop = threading.Event()
         self.ipwatch = IpWatch()
         self._threads = []
         self._slow = {}
+
+    def _send_backup(self, name, s, gen):
+        ok, err = False, None
+        try:
+            ok = bool(send_backup(name, s))
+        except Exception as e:
+            err = e
+        finally:
+            with self._tg_backup_lock:
+                if self._tg_backup_gen == gen:
+                    self._tg_backup_busy = False
+                    if ok:
+                        self.tg_backup_pending = None
+                        self.tg_backup_wait = 0
+                        self.tg_backup_at = 0.0
+                    else:
+                        self.tg_backup_wait = min(self.tg_backup_wait * 2 or 60, 900)
+                        self.tg_backup_at = time.monotonic() + self.tg_backup_wait
+                        why = ': %s' % err if err is not None else ''
+                        log('telegram backup failed, retrying in %d s%s' % (self.tg_backup_wait, why))
 
     def in_background(self, name, fn, *args):
         """Run a slow network job (ACME renewal, a Telegram upload) beside the scheduler, one at a time per
@@ -1004,8 +1028,32 @@ class Scheduler:
                 log('backup failed, retrying in %d s: %s' % (self.backup_wait, e))
             else:
                 self.backup_wait, self.backup_at = 0, 0.0
-                if s['tg_backup'] and s['tg_token'] and s['tg_chat']:
-                    self.in_background('tg-backup', send_backup, name, s)
+                with self._tg_backup_lock:
+                    self._tg_backup_gen += 1
+                    self._tg_backup_busy = False
+                    if s['tg_backup'] and s['tg_token'] and s['tg_chat'] and s.get('tg_verified') is True:
+                        self.tg_backup_pending = name
+                        self.tg_backup_wait, self.tg_backup_at = 0, 0.0
+                    else:
+                        self.tg_backup_pending = None
+                        self.tg_backup_wait, self.tg_backup_at = 0, 0.0
+        target = None
+        with self._tg_backup_lock:
+            if self.tg_backup_pending:
+                if not (s['tg_backup'] and s['tg_token'] and s['tg_chat'] and s.get('tg_verified') is True):
+                    self._tg_backup_gen += 1
+                    self._tg_backup_busy = False
+                    self.tg_backup_pending = None
+                    self.tg_backup_wait, self.tg_backup_at = 0, 0.0
+                elif not self._tg_backup_busy and time.monotonic() >= self.tg_backup_at:
+                    self._tg_backup_busy = True
+                    target = (self.tg_backup_pending, self._tg_backup_gen)
+        if target is not None:
+            pending_name, gen = target
+            if not self.in_background('tg-backup', self._send_backup, pending_name, s, gen):
+                with self._tg_backup_lock:
+                    if self._tg_backup_gen == gen:
+                        self._tg_backup_busy = False
 
     def renew_cert(self, s):
         """Renew the certificate when due and hand it to the cores."""
