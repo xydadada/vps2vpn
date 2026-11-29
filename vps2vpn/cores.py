@@ -779,10 +779,10 @@ IP_RE = re.compile(r'"((?:[0-9a-fA-F:]*:)?(?:\d{1,3}\.){3}\d{1,3}|[0-9a-fA-F:]*:
 def _xray_api(s, *args, timeout=4):
     r = subprocess.run([paths.XRAY_BIN, 'api'] + list(args) + ['--server=127.0.0.1:%d' % s['traffic_api_port']],
                        capture_output=True, text=True, timeout=timeout)
-    return r.stdout if r.returncode == 0 else ''
+    return r.stdout if r.returncode == 0 else None
 
 
-_online_cache = {'at': None, 'value': None}
+_online_cache = {'at': None, 'value': None, 'reality_ok': False, 'seq': 0}
 
 
 def online_detail(s=None, max_age=4):
@@ -811,16 +811,21 @@ def online_detail(s=None, max_age=4):
         ok, value = fresh()          # someone else may have refreshed while we waited
         if ok:
             return value
-        value = _online_detail(s or db.settings())
+        value, reality_ok = _online_probe(s or db.settings())
         with _online_lock:
-            _online_cache.update(at=time.monotonic(), value=value)
+            _online_cache.update(at=time.monotonic(), value=value, reality_ok=reality_ok,
+                                 seq=_online_cache['seq'] + 1)
         return value
     finally:
         _online_refresh_lock.release()
 
 
 def _online_detail(s):
-    out, known = {}, False
+    return _online_probe(s)[0]
+
+
+def _online_probe(s):
+    out, known, reality_ok = {}, False, False
 
     def mark(uid, proto, ips=(), conns=0):
         d = out.setdefault(uid, {'protocols': set(), 'ips': set(), 'conns': 0, 'hy2': 0})
@@ -833,13 +838,23 @@ def _online_detail(s):
     if s['reality_enabled'] and os.path.exists(paths.XRAY_BIN):
         try:
             text = _xray_api(s, 'statsgetallonlineusers')
-            known = known or bool(text)
-            # Xray stats strings are not trusted numeric input: a single
-            # 5000-digit or Unicode-digit marker must not abort this snapshot.
-            ids = {_stat_uid('u' + marker) for marker in UID_RE.findall(text)}
-            for uid in ids - {None}:
-                ips = IP_RE.findall(_xray_api(s, 'statsonlineiplist', '-email', 'u%d' % uid))
-                mark(uid, 'reality', ips, max(1, len(ips)))
+            if text is not None:
+                known = True
+                reality_ok = True
+                # Xray stats strings are not trusted numeric input: a single
+                # 5000-digit or Unicode-digit marker must not abort this snapshot.
+                ids = {_stat_uid('u' + marker) for marker in UID_RE.findall(text)}
+                for uid in ids - {None}:
+                    try:
+                        ip_text = _xray_api(s, 'statsonlineiplist', '-email', 'u%d' % uid)
+                    except (OSError, subprocess.SubprocessError):
+                        ip_text = None
+                    if ip_text is None:
+                        reality_ok = False
+                        mark(uid, 'reality', (), 1)
+                    else:
+                        ips = IP_RE.findall(ip_text)
+                        mark(uid, 'reality', ips, max(1, len(ips)))
         except (OSError, subprocess.SubprocessError):
             pass
     if s['hy2_enabled']:
@@ -890,9 +905,9 @@ def _online_detail(s):
         except (OSError, ValueError):
             pass
     if not known:
-        return None
+        return None, False
     return {uid: {'protocols': sorted(d['protocols']), 'ips': sorted(d['ips']), 'conns': d['conns'],
-                  'devices': device_estimate(d['ips'], d['hy2'])} for uid, d in out.items()}
+                  'devices': device_estimate(d['ips'], d['hy2'])} for uid, d in out.items()}, reality_ok
 
 
 def device_estimate(ips, hy2_clients=0):

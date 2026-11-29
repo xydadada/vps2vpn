@@ -641,6 +641,68 @@ const api = async () => ({{results: payload}});
         self.assertEqual(p.returncode, 0, p.stderr)
 
 
+class AbuseRealityCoverage(tu.Base):
+    """#223: failed Xray queries must not claim reality-ips coverage in abuse.scan."""
+
+    def test_xray_api_returns_none_on_nonzero_exit(self):
+        s = db.settings()
+        with mock.patch.object(cores.subprocess, 'run',
+                               return_value=subprocess.CompletedProcess([], 1, '', 'err')):
+            self.assertIsNone(cores._xray_api(s, 'statsgetallonlineusers'))
+        with mock.patch.object(cores.subprocess, 'run',
+                               return_value=subprocess.CompletedProcess([], 0, '', '')):
+            self.assertEqual(cores._xray_api(s, 'statsgetallonlineusers'), '')
+
+    def test_scan_omits_reality_ips_when_xray_fails_alone_or_with_hy2(self):
+        s = dict(db.settings(), reality_enabled=True, hy2_enabled=False, tuic_enabled=False)
+        for exc_or_ret in (None, OSError('missing'), subprocess.TimeoutExpired(['xray'], 4)):
+            with self.subTest(xray=exc_or_ret):
+                kw = {'side_effect': exc_or_ret} if isinstance(exc_or_ret, BaseException) else {'return_value': exc_or_ret}
+                with mock.patch.object(cores.os.path, 'exists', return_value=True), \
+                     mock.patch.object(cores, '_xray_api', **kw):
+                    abuse.scan(s)
+                self.assertEqual(abuse.latest()['coverage'], [])
+
+        # Even if Hysteria succeeds, a failed Xray query must not claim reality-ips.
+        s2 = dict(db.settings(), reality_enabled=True, hy2_enabled=True, tuic_enabled=False)
+        with mock.patch.object(abuse, '_hy2_streams', return_value=[]), \
+             mock.patch.object(cores.os.path, 'exists', return_value=True), \
+             mock.patch.object(cores, '_xray_api', return_value=None), \
+             mock.patch.object(cores.urllib.request, 'urlopen', return_value=io.BytesIO(b'{}')):
+            abuse.scan(s2)
+        self.assertEqual(abuse.latest()['coverage'], ['hy2'])
+
+    def test_scan_omits_reality_ips_on_partial_user_ip_failure_and_keeps_on_empty_success(self):
+        s = dict(db.settings(), reality_enabled=True, hy2_enabled=False, tuic_enabled=False)
+
+        def partial(_s, cmd, *args):
+            if cmd == 'statsgetallonlineusers':
+                return 'u7 u8'
+            return '"198.51.100.1": 1' if args[-1] == 'u7' else None
+
+        with mock.patch.object(cores.os.path, 'exists', return_value=True), \
+             mock.patch.object(cores, '_xray_api', side_effect=partial):
+            rep = abuse.scan(s)
+        self.assertEqual(rep[7]['ips'], 1)
+        self.assertIn(8, rep)
+        self.assertEqual(abuse.latest()['coverage'], [])
+
+        # Successful Xray query with 0 users online DOES claim reality-ips coverage.
+        with mock.patch.object(cores.os.path, 'exists', return_value=True), \
+             mock.patch.object(cores, '_xray_api', return_value=''):
+            rep = abuse.scan(s)
+        self.assertEqual(rep, {})
+        self.assertEqual(abuse.latest()['coverage'], ['reality-ips'])
+
+    def test_app_js_does_not_say_no_online_connections_when_coverage_is_empty(self):
+        app_path = os.path.join(os.path.dirname(doctor.__file__), 'static', 'app.js')
+        with open(app_path, encoding='utf-8') as f:
+            src = f.read()
+        self.assertIn('abuse_unavail:', src)
+        self.assertIn("ab.coverage.length ? 'abuse_none'", src)
+
+
+
 
 
 
