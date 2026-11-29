@@ -96,8 +96,10 @@ def tune_network(enabled=True):
         return 'skipped (not running as root on Linux)'
     if not enabled:
         for p in (paths.SYSCTL_FILE, paths.MODULES_FILE):
-            if os.path.exists(p):
+            try:
                 os.unlink(p)
+            except OSError:
+                pass
         return 'off'
     run(['modprobe', 'tcp_bbr'])
     run(['modprobe', 'sch_fq'])
