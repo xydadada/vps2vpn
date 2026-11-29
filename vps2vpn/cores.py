@@ -388,6 +388,15 @@ _unsaved = {}
 # accounts, so bytes counted for one account id are never billed to whoever has that id afterwards.
 # Lock order: _apply_lock, then this, then the database and TUIC meter locks.
 _unsaved_lock = threading.Lock()
+# Units still running pre-restore configs after a backup restore (#224): their counters belong
+# to pre-restore account IDs and are discarded until _apply restarts (or stops) each unit.
+_pre_restore = set()
+_pre_restore_lock = threading.Lock()
+
+
+def is_pre_restore(unit):
+    with _pre_restore_lock:
+        return unit in _pre_restore
 
 
 def save_traffic(s=None):
@@ -428,6 +437,8 @@ def replacing_accounts(s):
             print('could not reset traffic counters after restore: %s' % e, flush=True)
         _unsaved.clear()
         _tuic.forget_accounts()     # its own buffers (an unassigned remainder) outlive the reading above (#106)
+        with _pre_restore_lock:
+            _pre_restore.update(_ENABLED)
 
 
 def _save_before_restart(s, units):
@@ -522,6 +533,8 @@ def _apply(s, force):
     old_xray = None if force else _read_json(paths.XRAY_CONFIG)
     units = {XRAY_UNIT: s['reality_enabled'], HY2_UNIT: s['hy2_enabled'], TUIC_UNIT: s['tuic_enabled']}
     owed_before = set(_restart_owed)
+    with _pre_restore_lock:
+        stale_before = set(_pre_restore)
     changed = []
 
     def mark_owed(path, writing):
@@ -549,7 +562,7 @@ def _apply(s, force):
         # Users only added: hand them to the running core and keep everyone else connected. The file is
         # already written, so a later restart comes up in the same state. Not when an earlier file is still
         # waiting for its restart: the running core is then further behind than this one change (#166).
-        if force or XRAY_UNIT in owed_before or not s['reality_enabled'] or \
+        if force or XRAY_UNIT in owed_before or XRAY_UNIT in stale_before or not s['reality_enabled'] or \
                 not _xray_live_update(s, old_xray, _read_json(paths.XRAY_CONFIG)):
             restart.append(XRAY_UNIT)
         else:
@@ -560,7 +573,7 @@ def _apply(s, force):
         restart.append(TUIC_UNIT)
     # A restart that failed while the old process kept running: the file on disk is already the new one, so
     # the next call sees "no change, service active" and would call it done. Owe it until it works (#141).
-    restart += [u for u in sorted(_restart_owed) if u not in restart and units.get(u)]
+    restart += [u for u in sorted(_restart_owed | stale_before) if u not in restart and units.get(u)]
     # also when the config did not change but the service is down (protocol switched back on, crash)
     start = [u for u, on in units.items() if on and (u in restart or system.unit_active(u) is False)]
     # owed until each restart has worked: a systemctl that times out on one unit leaves the others untouched
@@ -571,6 +584,11 @@ def _apply(s, force):
             r = system.systemctl('disable', '--now', unit)
             if r.returncode == 0 or system.unit_active(unit) is False:
                 _restart_owed.discard(unit)        # stopped: it reads its file when it is switched back on
+                with _unsaved_lock:
+                    with _pre_restore_lock:
+                        _pre_restore.discard(unit)
+                    if unit == TUIC_UNIT:
+                        _tuic.forget_accounts()
             else:
                 # a protocol switched off that still serves (accounts it should no longer let in): an error,
                 # so apply_async tries again (#171). A unit that is not running at all is not one.
@@ -582,6 +600,11 @@ def _apply(s, force):
                 errors.append('%s did not start: %s' % (unit, (r.stderr or r.stdout or '').strip()[-200:]))
             else:
                 _restart_owed.discard(unit)
+                with _unsaved_lock:
+                    with _pre_restore_lock:
+                        _pre_restore.discard(unit)
+                    if unit == TUIC_UNIT:
+                        _tuic.forget_accounts()
     # after the cores: they now mark exactly the accounts these classes are for
     # A host that cannot shape at all (no tc / IFB, a container) is reported by the health check
     # ("limits_unsupported"); retrying would never help there, so only a failure that can pass counts.
@@ -615,12 +638,14 @@ def collect_traffic(s=None):
     """Read and reset the per-user counters of both cores. Returns {user_id: (up, down)}."""
     s = s or db.settings()
     out = {}
+    with _pre_restore_lock:
+        stale = set(_pre_restore)
 
     def add(uid, up, down):
         a, b = out.get(uid, (0, 0))
         out[uid] = (a + up, b + down)
 
-    if s['reality_enabled'] and os.path.exists(paths.XRAY_BIN):
+    if s['reality_enabled'] and XRAY_UNIT not in stale and os.path.exists(paths.XRAY_BIN):
         try:
             r = subprocess.run([paths.XRAY_BIN, 'api', 'statsquery', '--server=127.0.0.1:%d' % s['traffic_api_port'],
                                 '-pattern', 'user>>>', '-reset'], capture_output=True, text=True, timeout=15)
@@ -635,7 +660,7 @@ def collect_traffic(s=None):
                     add(uid, v if parts[3] == 'uplink' else 0, v if parts[3] == 'downlink' else 0)
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
-    if s['hy2_enabled']:
+    if s['hy2_enabled'] and HY2_UNIT not in stale:
         try:
             req = urllib.request.Request('http://127.0.0.1:%d/traffic?clear=1' % s['hy2_stats_port'],
                                          headers={'Authorization': s['stats_secret']})
@@ -649,8 +674,11 @@ def collect_traffic(s=None):
         except (OSError, ValueError):
             pass
     if s['tuic_enabled']:
-        for uid, (up, down) in _tuic.collect(s, users={u['id'] for u in active_users()}).items():
-            add(uid, up, down)
+        if TUIC_UNIT in stale:
+            _tuic.forget_accounts()
+        else:
+            for uid, (up, down) in _tuic.collect(s, users={u['id'] for u in active_users()}).items():
+                add(uid, up, down)
     return out
 
 
