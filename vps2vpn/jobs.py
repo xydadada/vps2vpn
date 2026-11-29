@@ -489,9 +489,10 @@ def line_trouble(s, now=None):
     return out
 
 
-def change_port(line):
+def change_port(line, firewall_failed=None):
     """Move one line to a fresh random port (as when a port gets blocked) and open it in the firewall.
-    Returns the new port; the apps pick it up at their next subscription update."""
+    Returns the new port; the apps pick it up at their next subscription update.
+    Any firewall rule failures are appended to `firewall_failed` if passed."""
     if line not in LINES:
         raise ValueError('unknown line')
     key, proto, name = LINES[line]
@@ -519,7 +520,10 @@ def change_port(line):
                     else:
                         reps.pop(line, None)
                     db.set_settings(line_reports=reps)
-            system.open_firewall(db.settings())
+            fail = [] if firewall_failed is None else firewall_failed
+            system.open_firewall(db.settings(), failed=fail)
+            if fail:
+                log('firewall rules failed when moving %s to port %d: %s' % (name, p, ', '.join(fail)))
             log('%s moved from port %s to %d' % (name, s[key], p))
             return p
         raise RuntimeError('no free port found')

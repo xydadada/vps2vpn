@@ -1520,13 +1520,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         line = str(self.body_json().get('line', ''))
         if line not in jobs.LINES:
             return self.json({'error': 'unknown line'}, 400)
+        fw_failed = []
         try:
-            port = jobs.change_port(line)
+            port = jobs.change_port(line, firewall_failed=fw_failed)
         except RuntimeError as e:
             return self.json({'error': str(e)}, 500)
         apply_async(force=True)
         cluster.sync_soon()
-        return self.json({'ok': True, 'port': port})
+        return self.json({'ok': True, 'port': port, 'firewall_failed': fw_failed})
 
     def api_traffic(self, method, s):
         try:

@@ -251,28 +251,42 @@ def needed_ports(s):
     return out
 
 
-def open_firewall(s, startup=False):
+def open_firewall(s, startup=False, failed=None):
     """Let our ports through a host firewall that is already on (we never switch one on). ufw and firewalld
     keep what they are told; plain iptables rules (Oracle Cloud's Ubuntu images end INPUT with a REJECT)
-    are only in the kernel, so the panel puts its own back at every start (startup=True does only that)."""
+    are only in the kernel, so the panel puts its own back at every start (startup=True does only that).
+    Any failing rule or reload is appended to `failed` instead of being recorded in `done`."""
     if not paths.LIVE:
         return []
     done = []
+    fail = failed if failed is not None else []
     try:
         if shutil.which('ufw') and 'Status: active' in run(['ufw', 'status']).stdout:
             if not startup:
                 for proto, port in needed_ports(s):
-                    run(['ufw', 'allow', '%s/%s' % (port.replace('-', ':'), proto)])
-                    done.append('ufw %s/%s' % (port, proto))
+                    label = 'ufw %s/%s' % (port, proto)
+                    try:
+                        r = run(['ufw', 'allow', '%s/%s' % (port.replace('-', ':'), proto)])
+                        (done if r.returncode == 0 else fail).append(label)
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        fail.append(label)
         elif shutil.which('firewall-cmd') and run(['firewall-cmd', '--state']).stdout.strip() == 'running':
             if not startup:
                 for proto, port in needed_ports(s):
-                    run(['firewall-cmd', '--permanent', '--add-port=%s/%s' % (port, proto)])
-                    done.append('firewalld %s/%s' % (port, proto))
-                run(['firewall-cmd', '--reload'])
+                    label = 'firewalld %s/%s' % (port, proto)
+                    try:
+                        r = run(['firewall-cmd', '--permanent', '--add-port=%s/%s' % (port, proto)])
+                        (done if r.returncode == 0 else fail).append(label)
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        fail.append(label)
+                try:
+                    if run(['firewall-cmd', '--reload']).returncode != 0:
+                        fail.append('firewalld reload')
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    fail.append('firewalld reload')
         else:
             for tool in ('iptables', 'ip6tables'):
-                done += _iptables_open(tool, s)
+                done += _iptables_open(tool, s, failed=fail)
     except (OSError, ValueError, subprocess.SubprocessError):
         pass                        # best effort: never fail an install or a settings change over this
     return done
@@ -307,7 +321,7 @@ def _iptables_ours(listing):
     return out
 
 
-def _iptables_open(tool, s):
+def _iptables_open(tool, s, failed=None):
     """Put ACCEPT rules for our ports at the top of INPUT when a REJECT/DROP there would stop them."""
     if not shutil.which(tool):
         return []
@@ -322,8 +336,15 @@ def _iptables_open(tool, s):
     for proto, port in needed_ports(s):
         rule = ['INPUT', '1', '-p', proto, '-m', proto, '--dport', port.replace('-', ':'),
                 '-m', 'comment', '--comment', IPT_TAG, '-j', 'ACCEPT']
-        if run([tool, '-w', '5', '-I'] + rule, timeout=20).returncode == 0:
-            done.append('%s %s/%s' % (tool, port, proto))
+        label = '%s %s/%s' % (tool, port, proto)
+        try:
+            if run([tool, '-w', '5', '-I'] + rule, timeout=20).returncode == 0:
+                done.append(label)
+            elif failed is not None:
+                failed.append(label)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            if failed is not None:
+                failed.append(label)
     return done
 
 
