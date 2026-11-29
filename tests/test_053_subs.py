@@ -17,6 +17,7 @@ from unittest import mock
 
 from tests import test_features as tf
 from tests import test_unit as tu
+from vps2vpn import __main__ as cli
 from vps2vpn import abuse, aicheck, clientsync, cluster, cores, db, doctor, jobs, monitor, paths, rules, subscription, system, web
 
 
@@ -470,6 +471,59 @@ class MonitorProbeFraming(unittest.TestCase):
         self.assertFalse(r['ok'])
         r = self._run_probe([b'HTTP/1.1 403 Forbidden\r\n\r\n'])
         self.assertEqual((r['ok'], r['status']), (False, 403))
+
+
+class AicheckLiveSchema(tu.Base):
+    """#191: ip_info and consumers must coerce external JSON fields instead of storing raw values."""
+
+    def test_ip_info_coerces_string_booleans_and_non_str_fields(self):
+        answers = {
+            'ipinfo.io': (200, {}, json.dumps({'country': ['ZZ'], 'city': None, 'org': 42, 'region': ['R']}).encode(), ''),
+            'ip-api.com': (200, {}, json.dumps({
+                'status': 'success', 'countryCode': 'JP', 'isp': 99,
+                'hosting': 'false', 'proxy': 'false', 'mobile': ['no'],
+            }).encode(), ''),
+        }
+
+        def req(url, *a, **kw):
+            for k, v in answers.items():
+                if k in url:
+                    return v
+            return 0, {}, b'', url
+
+        with mock.patch.object(aicheck, '_req', side_effect=req):
+            info = aicheck.ip_info()
+        self.assertEqual(info['country'], 'JP')
+        self.assertEqual((info['city'], info['org'], info['isp']), ('', '', ''))
+        self.assertIs(info['hosting'], False)
+        self.assertIs(info['proxy'], False)
+        self.assertNotIn('mobile', info)
+        self.assertEqual(info['kind'], 'residential')
+
+        # Non-bool non-true/false hosting value must not become True or fabricate 'residential'.
+        answers['ip-api.com'] = (200, {}, json.dumps({'status': 'success', 'hosting': ['weird']}).encode(), '')
+        with mock.patch.object(aicheck, '_req', side_effect=req):
+            info2 = aicheck.ip_info()
+        self.assertNotIn('hosting', info2)
+        self.assertNotIn('kind', info2)
+
+    def test_run_quick_setup_place_name_and_ai_text_survive_malformed_ip_info(self):
+        bad_ip = {'country': ['ZZ'], 'city': {'name': 'Example'}, 'org': ['AS1'], 'kind': ['hosting']}
+        with mock.patch.object(aicheck, 'ip_info', return_value=bad_ip), \
+             mock.patch.object(aicheck, 'trace', return_value={}), \
+             mock.patch.object(aicheck, '_req', return_value=(200, {}, b'{}', 'https://example.com/')):
+            res = aicheck.run()
+        self.assertIsNotNone(aicheck.latest())
+        self.assertEqual(aicheck.place_name(res), '')
+        self.assertEqual(aicheck.place_name({'country': 'US', 'ip': {'city': ['Bad'], 'country': ['US']}}), '美国')
+        cli.quick_setup(res)
+        self.assertEqual(db.settings()['node_name'], 'vps2vpn')
+        brief = cli.ai_brief(res)
+        self.assertEqual(brief['org'], '')
+        text = jobs.ai_text({'country': ['ZZ'], 'ip': {'city': {'x': 1}, 'org': 99, 'kind': ['bad']},
+                             'sites': res['sites'], 'advice': [None, 'tip']})
+        self.assertIn('tip', text)
+
 
 
 
