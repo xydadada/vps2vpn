@@ -38,6 +38,26 @@ SETUP_TOKEN_FILE = paths.ETC + '/setup-token'
 _fails = {}                    # rate-limit bucket -> [monotonic timestamps] of failed attempts
 _fails_lock = threading.Lock()
 _FAIL_CAP = 2000
+FAIL_WINDOW = 600              # seconds a wrong guess stays counted
+# Failure budgets per FAIL_WINDOW. One address (an IPv6 /64) gets 8. A free tunnel-broker /48 holds 65536 /64s,
+# so the /48 around them gets 32 in all: without it one such prefix could make ~500k password or invite-code
+# guesses (and as many PBKDF2 runs) every 10 minutes.
+FAIL_PER_ADDRESS = 8
+FAIL_PER_NET = 32
+# Wrong passwords for one member name, from every address together: a botnet cannot spread its guesses at one
+# account over thousands of addresses. Such a lock also stops the real member's password sign-in for up to 10
+# minutes; that is accepted, because the member's own subscription link opens the same page without a password.
+FAIL_PER_ACCOUNT = 30
+# Wrong admin sign-ins from every address together. The panel path is secret, so this only matters once it has
+# leaked and many addresses guess at once. Addresses the admin signed in from (kept in memory, ADMIN_KNOWN_MAX
+# of them) are not held back by it, so the owner's usual browser still gets in during such an attack; from a new
+# address the owner waits until the guessing stops for 10 minutes, or restarts the panel
+# (`systemctl restart vps2vpn`), which empties these counters. `vps2vpn reset-password` runs in another process
+# and does not reach them.
+FAIL_ADMIN_ALL = 100
+ADMIN_KNOWN_MAX = 32
+_admin_known = {}              # rate key of an address the admin signed in from -> monotonic time of that sign-in
+ADMIN_KNOWN_DAYS = 30
 _totp_lock = threading.Lock()
 _totp_last_step = {}           # secret -> last accepted 30s time-step (prevents replay)
 _apply_lock = threading.Lock()
@@ -114,6 +134,17 @@ class _DeadlineReader(io.RawIOBase):
         if self.budget is not None:
             self.budget -= n
         return n
+
+
+def _net_key(ip):
+    """The IPv6 /48 around a client (one site's prefix, e.g. a tunnel broker's), or None for IPv4 clients."""
+    try:
+        addr = ipaddress.ip_address(ip.split('%', 1)[0])
+    except ValueError:
+        return None
+    if addr.version != 6 or addr.ipv4_mapped is not None:
+        return None
+    return str(ipaddress.ip_network((addr, 48), strict=False))
 
 
 def _rate_key(ip):
@@ -444,6 +475,7 @@ class Server(http.server.ThreadingHTTPServer):
     request_queue_size = 128
 
     PER_CLIENT = 16          # open connections one address (an IPv6 /64) may hold at once
+    PER_NET = 48             # ...and all /64s of one IPv6 /48 together (a /48 has 65536 of them)
 
     def __init__(self, addr, handler, tls):
         self.tls = tls
@@ -475,17 +507,23 @@ class Server(http.server.ThreadingHTTPServer):
             # A reverse proxy on this machine (Caddy, nginx) brings every visitor from 127.0.0.1; a per-address
             # share would then cap the whole panel at PER_CLIENT. The global 128 still applies.
             return True
-        key = _rate_key(host)
+        shares = [(_rate_key(host), self.PER_CLIENT)]
+        net = _net_key(host)
+        if net:
+            shares.append(('net:' + net, self.PER_NET))
         with self._per_client_lock:
-            n = self._per_client.get(key, 0)
             if take:
-                if n >= self.PER_CLIENT:
+                if any(self._per_client.get(k, 0) >= cap for k, cap in shares):
                     return False
-                self._per_client[key] = n + 1
-            elif n <= 1:
-                self._per_client.pop(key, None)
+                for k, _ in shares:
+                    self._per_client[k] = self._per_client.get(k, 0) + 1
             else:
-                self._per_client[key] = n - 1
+                for k, _ in shares:
+                    n = self._per_client.get(k, 0)
+                    if n <= 1:
+                        self._per_client.pop(k, None)
+                    else:
+                        self._per_client[k] = n - 1
         return True
 
     def process_request(self, request, client_address):
@@ -1121,56 +1159,100 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return 'v2v=%s; Path=/%s/; Max-Age=%d; HttpOnly; Secure; SameSite=Strict' % (
             tok, db.settings()['panel_path'], max_age)
 
-    def rate_limited(self, scope='admin'):
-        """Check the failure budget of this address and, when there is room, reserve one attempt in it.
+    def _budgets(self, scope, account=None):
+        """The failure buckets one attempt counts in, each with its limit, and the ones exempt from the
+        all-addresses admin budget."""
+        ip = self.client_ip()
+        addr = _rate_key(ip)
+        out = [((scope, addr), FAIL_PER_ADDRESS)]
+        net = _net_key(ip)
+        if net:
+            out.append(((scope + '/48', net), FAIL_PER_NET))
+        if account is not None:
+            out.append(((scope + '/name', str(account).strip().lower()[:64]), FAIL_PER_ACCOUNT))
+        if scope == 'admin':
+            seen = _admin_known.get(addr)
+            if seen is None or time.monotonic() - seen > ADMIN_KNOWN_DAYS * 86400:
+                out.append((('admin/all', ''), FAIL_ADMIN_ALL))
+        return out
 
+    def rate_limited(self, scope='admin', account=None):
+        """Check the failure budgets of this attempt and, when every one has room, reserve one attempt in each.
+
+        Budgets: this address (an IPv6 /64), the IPv6 /48 around it, with `account` the member name signed in
+        to (from every address), and for the admin all addresses together (see FAIL_ADMIN_ALL).
         The reservation is taken under the lock, so parallel guesses cannot all pass the check before the
         first one is counted. It becomes a failure with _record_fail(); otherwise route() hands it back.
         Admin and member sign-ins count separately: a member's typos never lock the admin out, and
         signing in to an account the attacker owns never refills the budget for guessing someone else's."""
         now = time.monotonic()
-        key = (scope, _rate_key(self.client_ip()))
         with _fails_lock:
-            hits = [t for t in _fails.get(key, ()) if now - t < 600]
-            if len(hits) >= 8:
+            budgets = self._budgets(scope, account)
+            live = []
+            for key, limit in budgets:
+                hits = [t for t in _fails.get(key, ()) if now - t < FAIL_WINDOW]
+                if hits:
+                    _fails[key] = hits
+                else:
+                    _fails.pop(key, None)
+                if len(hits) >= limit:
+                    return True
+                live.append((key, hits))
+            slot = list(getattr(self, '_rl_slot', None) or [])
+            for key, hits in live:
+                hits.append(now)
                 _fails[key] = hits
-                return True
-            hits.append(now)
-            _fails[key] = hits
-            self._rl_slot = (key, now)
+                slot.append((key, now))
+            self._rl_slot = slot
             if len(_fails) > _FAIL_CAP:
                 for k in list(_fails):
-                    kept = [t for t in _fails[k] if now - t < 600]
+                    kept = [t for t in _fails[k] if now - t < FAIL_WINDOW]
                     if kept:
                         _fails[k] = kept
                     else:
                         _fails.pop(k, None)
-                while len(_fails) > _FAIL_CAP:
-                    _fails.pop(next(iter(_fails)))
+                # Drop oldest per-address buckets first so flooding with fresh addresses cannot reset shared
+                # /48, member-name, or admin-global budgets. If shared buckets themselves pass _FAIL_CAP
+                # (e.g. a flood of distinct names or /48s), trim the stalest shared ones (never admin/all).
+                if len(_fails) > _FAIL_CAP:
+                    for k in [k for k in _fails if k[0] in ('admin', 'member')][:len(_fails) - _FAIL_CAP]:
+                        _fails.pop(k, None)
+                if len(_fails) > _FAIL_CAP:
+                    shared = [k for k in _fails if k[0] != 'admin/all']
+                    for k in sorted(shared, key=lambda k: _fails[k][-1])[:len(_fails) - _FAIL_CAP]:
+                        _fails.pop(k, None)
             return False
 
     def _record_fail(self):
-        """The reserved attempt failed: it stays counted for 10 minutes."""
+        """The reserved attempt failed: it stays counted (in every budget) for 10 minutes."""
         self._rl_slot = None
 
     def _release_attempt(self):
         """The reserved attempt was not a wrong guess (or the request ended without a verdict)."""
         slot, self._rl_slot = getattr(self, '_rl_slot', None), None
         if slot:
-            key, stamp = slot
             with _fails_lock:
-                hits = _fails.get(key)
-                if hits and stamp in hits:
-                    hits.remove(stamp)
-                    if not hits:
-                        _fails.pop(key, None)
+                for key, stamp in slot:
+                    hits = _fails.get(key)
+                    if hits and stamp in hits:
+                        hits.remove(stamp)
+                        if not hits:
+                            _fails.pop(key, None)
 
     def _clear_fails(self):
-        """The admin signed in: the admin budget of this address starts over. (Member sign-ins only hand back
-        their own attempt: a member account proves nothing about any other password.)"""
-        slot, self._rl_slot = getattr(self, '_rl_slot', None), None
+        """The admin signed in: the admin budget of this address starts over, and this address no longer counts
+        against the all-addresses budget. (The /48 and all-addresses buckets only get this attempt back: others'
+        wrong guesses in them stay counted. Member sign-ins only hand back their own attempt: a member account
+        proves nothing about any other password.)"""
+        addr = _rate_key(self.client_ip())
+        self._release_attempt()
+        now = time.monotonic()
         with _fails_lock:
-            _fails.pop(slot[0] if slot else ('admin', _rate_key(self.client_ip())), None)
+            _fails.pop(('admin', addr), None)
+            _admin_known[addr] = now
+            if len(_admin_known) > ADMIN_KNOWN_MAX:
+                for k in sorted(_admin_known, key=_admin_known.get)[:len(_admin_known) - ADMIN_KNOWN_MAX]:
+                    _admin_known.pop(k, None)
 
     # --- setup wizard ----------------------------------------------------------------
     def api_setup_info(self, s):
@@ -1875,9 +1957,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                               'notice': s['member_notice'] if u is not None else '',
                               'member_url': '%s/%s/' % (self.base_url(s), s['member_path']) if s['member_enabled'] else ''})
         if not by_link and method == 'POST' and api in ('login', 'register'):
-            if self.rate_limited('member'):
-                return self.json({'error': 'too many attempts, wait 10 minutes'}, 429)
             d = self.body_json()
+            # A sign-in also counts against the name it tries (from every address): see FAIL_PER_ACCOUNT.
+            account = ('' if d.get('name') is None else str(d.get('name'))) if api == 'login' else None
+            if self.rate_limited('member', account=account):
+                return self.json({'error': 'too many attempts, wait 10 minutes'}, 429)
             if api == 'login':
                 cand = db.user_by_name(str(d.get('name', '')).strip())
                 good = secure.check_password(str(d.get('password', '')),

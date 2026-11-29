@@ -173,6 +173,7 @@ class Base(unittest.TestCase):
             if os.path.exists(d):
                 shutil.rmtree(d)
         web._fails.clear()
+        web._admin_known.clear()
         monitor._hist = None
         abuse._last = {'at': 0, 'accounts': {}, 'coverage': []}
         notify._recent.clear()
