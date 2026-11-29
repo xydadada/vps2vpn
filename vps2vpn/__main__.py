@@ -60,7 +60,9 @@ def cmd_init(a):
     elif not os.path.exists(paths.TUIC_CONFIG):     # upgrade from a version without TUIC
         warnings += pick_ports(db.settings(), keys=(('tuic_port', 'udp'),))
     # open the host firewall (incl. TCP 80 for the http-01 challenge) before asking Let's Encrypt
-    system.tune_network(db.settings()['tune_network'])
+    tune = system.tune_network(db.settings()['tune_network'])
+    if tune and tune.startswith('partial'):
+        jobs.log('network tuning %s' % tune.replace('\n', ' '))
     system.open_firewall(db.settings())
     s_cur = db.settings()
     cert_host = s_cur['domain'] or s_cur['public_host']

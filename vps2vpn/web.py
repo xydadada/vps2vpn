@@ -1304,7 +1304,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 os.unlink(SETUP_TOKEN_FILE)
             except OSError:
                 pass
-        system.tune_network(s['tune_network'])
+        tune = system.tune_network(s['tune_network'])
+        if tune and tune.startswith('partial'):
+            jobs.log('network tuning %s' % tune)
         system.open_firewall(s)
         apply_async(force=True)
         rules.refresh_in_background(jobs.log)
@@ -1567,7 +1569,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             jobs.log('settings not saved: certificate for the new address failed: %s' % failed)
             return self.json({'error': 'certificate for the new address could not be written: %s' % failed}, 500)
         if 'tune_network' in changes:
-            system.tune_network(s2['tune_network'])
+            tune = system.tune_network(s2['tune_network'])
+            if tune and tune.startswith('partial'):
+                jobs.log('network tuning %s' % tune)
         system.open_firewall(s2)
         apply_async()
         return self.json({'ok': True})
