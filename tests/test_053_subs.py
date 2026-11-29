@@ -11,6 +11,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -356,6 +357,55 @@ class RuleFetchIntegrity(tu.Base):
         finally:
             close()
         self.assertEqual(pathlib.Path(dst).read_bytes(), old)
+
+
+class RuleMirrorHealth(tu.Base):
+    """#197: doctor.rule_mirror must check all SETS x FORMATS files, not just any present file."""
+
+    def test_missing_empty_or_partial_rule_files_fail_health_check(self):
+        paths.ensure_dirs()
+        # Unrelated file alone must not fake a valid mirror age.
+        pathlib.Path(os.path.join(paths.RULES, 'unrelated.txt')).write_bytes(b'hello')
+        self.assertIsNone(rules.mirror_age())
+        self.assertTrue(rules.incomplete())
+        res = doctor.rule_mirror()[0]
+        self.assertFalse(res['ok'])
+        self.assertEqual(res['key'], 'rules_never')
+
+        # Only some expected files exist (fresh mtime) -> partial failure.
+        first = rules.local_file('private', 'clash')
+        pathlib.Path(first).write_bytes(b'data')
+        res = doctor.rule_mirror()[0]
+        self.assertFalse(res['ok'])
+        self.assertEqual(res['key'], 'rules_partial')
+        zh = doctor.localized([res], 'zh')[0]
+        self.assertIn('1/', zh['detail'])
+
+        # Populate all expected files except leave one 0-byte empty -> still partial failure.
+        for name in rules.SETS:
+            for fmt in rules.FORMATS:
+                pathlib.Path(rules.local_file(name, fmt)).write_bytes(b'valid')
+        last = rules.local_file('cn-ip', 'shadowrocket')
+        pathlib.Path(last).write_bytes(b'')
+        self.assertTrue(rules.incomplete())
+        res = doctor.rule_mirror()[0]
+        self.assertFalse(res['ok'])
+        self.assertEqual(res['key'], 'rules_partial')
+
+        # Populate the last file -> passes.
+        pathlib.Path(last).write_bytes(b'DOMAIN-SUFFIX,cn\n')
+        self.assertFalse(rules.incomplete())
+        res = doctor.rule_mirror()[0]
+        self.assertTrue(res['ok'])
+        self.assertEqual(res['key'], 'rules_age')
+
+        # One stale file older than 3 days -> fails age check.
+        stale = time.time() - 4 * 86400
+        os.utime(first, (stale, stale))
+        res = doctor.rule_mirror()[0]
+        self.assertFalse(res['ok'])
+        self.assertEqual(res['key'], 'rules_age')
+
 
 
 
