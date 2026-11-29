@@ -525,6 +525,123 @@ class AicheckLiveSchema(tu.Base):
         self.assertIn('tip', text)
 
 
+class DoctorUnknownSummary(tu.Base):
+    """#225: non-intentional ok=None checks must not be summarized as All good."""
+
+    def test_report_text_telegram_and_cli_exit_code(self):
+        neutral = [
+            doctor._check('disk', True, '10 GB free', key='disk', mb=10240),
+            doctor._check('reality_camouflage', None, 'skipped', key='skip_xray'),
+            doctor._check('hysteria_api', None, 'skipped', key='skip_hy2'),
+            doctor._check('certificate', None, 'self-signed', key='self_chosen'),
+            doctor._check('speed_limits', None, 'unsupported', key='limits_unsupported', n=1),
+        ]
+        self.assertTrue(doctor.report_text(neutral).endswith('\nAll good.'))
+
+        # Empty results must not say All good.
+        self.assertIn('No checks ran.', doctor.report_text([]))
+
+        # Non-intentional ok=None states count as unknown.
+        for unk in (
+            doctor._check('outbound', None, 'check failed: boom', key='check_failed'),
+            doctor._check('address', None, 'ip unknown', key='ip_unknown'),
+            doctor._check('certificate', None, 'self-signed; LE failed', key='self_failed'),
+        ):
+            with self.subTest(key=unk['key']):
+                rows = [neutral[0], unk]
+                txt = doctor.report_text(rows)
+                self.assertNotIn('All good.', txt)
+                self.assertIn('1 check(s) unknown', txt)
+
+                for lang in ('zh', 'en'):
+                    db.set_settings(language=lang)
+                    with mock.patch.object(doctor, 'run_all', return_value=rows):
+                        tg = jobs.tg_command('/doctor')
+                    self.assertNotIn('✅', tg)
+                    self.assertIn('⚠️', tg)
+
+        # Problem + unknown together.
+        both = [doctor._check('disk', False, '10 MB free', 'free it', 'disk', mb=10),
+                doctor._check('outbound', None, 'check failed: x', key='check_failed')]
+        self.assertIn('1 problem(s) found, 1 unknown.', doctor.report_text(both))
+        db.set_settings(language='en')
+        with mock.patch.object(doctor, 'run_all', return_value=both):
+            tg = jobs.tg_command('/doctor')
+        self.assertIn('❌', tg)
+        self.assertIn('⚠️', tg)
+
+        # CLI exit code remains unchanged (0 unless ok is False).
+        with mock.patch('sys.stdout', new_callable=io.StringIO):
+            with mock.patch.object(doctor, 'run_all', return_value=[neutral[0], both[1]]):
+                with self.assertRaises(SystemExit) as cm:
+                    cli.main(['doctor'])
+                self.assertEqual(cm.exception.code, 0)
+            with mock.patch.object(doctor, 'run_all', return_value=both):
+                with self.assertRaises(SystemExit) as cm:
+                    cli.main(['doctor'])
+                self.assertEqual(cm.exception.code, 1)
+
+    @unittest.skipUnless(shutil.which('node'), 'needs Node.js')
+    def test_frontend_run_doctor_renders_unknown_and_neutral_states(self):
+        app_path = os.path.join(os.path.dirname(doctor.__file__), 'static', 'app.js')
+        with open(app_path, encoding='utf-8') as f:
+            src = f.read()
+        start = src.index('const DOCTOR_SKIP_KEYS')
+        end = src.index('const AI_KIND')
+        fn_src = src[start:end]
+        zh_block = src[src.index('doctor:'):src.index("fix: '怎么修'")]
+        en_block = src[src.index('doctor:', src.index('\n  en: {')):src.index("fix: 'Fix'")]
+        script = f'''
+const T = {{
+  zh: {{{zh_block} doctor_bad_1: '个问题', doctor_unknown_1: '项无法判断', fix: '怎么修'}},
+  en: {{{en_block} fix: 'Fix'}}
+}};
+let L = 'en';
+const t = k => (T[L] && T[L][k]) || T.en[k] || k;
+const tn = (k, n) => (n === 1 && T[L] && T[L][k + '_1']) || t(k);
+function h(tag, attrs, ...kids) {{
+  return {{tag, attrs: attrs || {{}}, kids: kids.flat(Infinity).filter(x => x != null && x !== false)}};
+}}
+const chip = (kind, text) => h('span', {{class: 'chip ' + kind}}, text);
+const xdetail = text => h('div', {{class: 'xdetail'}}, text);
+const retryBox = m => h('div', null, m);
+let payload = [];
+const api = async () => ({{results: payload}});
+{fn_src}
+(async () => {{
+  const box = {{replaceChildren(...c) {{ this.children = c; }}}};
+  const btn = {{disabled: false}};
+  // Case 1: crashed check -> warn chip + dot warn, not All good
+  L = 'en';
+  payload = [{{id: 'disk', ok: true, name: 'disk'}}, {{id: 'outbound', ok: null, key: 'check_failed', name: 'outbound', state: 'unknown'}}];
+  await runDoctor(btn, box);
+  const chip1 = box.children[0].kids[0];
+  if (!chip1.attrs.class.includes('warn') || !chip1.kids[0].includes('1 check unknown')) throw Error('bad en unknown: ' + JSON.stringify(chip1));
+  if (!box.children[2].kids[0].attrs.class.includes('warn')) throw Error('missing warn dot');
+
+  // Case 2: Chinese unknown
+  L = 'zh';
+  await runDoctor(btn, box);
+  const chip2 = box.children[0].kids[0];
+  if (!chip2.attrs.class.includes('warn') || !chip2.kids[0].includes('1 项无法判断')) throw Error('bad zh unknown: ' + JSON.stringify(chip2));
+
+  // Case 3: intentional skip stays All good
+  L = 'en';
+  payload = [{{id: 'disk', ok: true, name: 'disk'}}, {{id: 'certificate', ok: null, key: 'self_chosen', state: 'skipped'}}];
+  await runDoctor(btn, box);
+  if (!box.children[0].kids[0].attrs.class.includes('ok')) throw Error('skip should stay ok');
+
+  // Case 4: empty results -> warn
+  payload = [];
+  await runDoctor(btn, box);
+  if (!box.children[0].kids[0].attrs.class.includes('warn')) throw Error('empty should warn');
+}})().catch(e => {{ console.error(e); process.exit(1); }});
+'''
+        p = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+
+
 
 
 
