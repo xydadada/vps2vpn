@@ -116,6 +116,44 @@ def check_gemini(cc):
     return {'status': 'unknown', 'note': 'Gemini 返回 %d' % st}
 
 
+def _text(v, limit=128):
+    if not isinstance(v, str):
+        return ''
+    return ''.join(c for c in v if c.isprintable()).strip()[:limit]
+
+
+def _bool(v):
+    if type(v) is bool:
+        return v
+    if isinstance(v, str):
+        low = v.strip().lower()
+        if low == 'true':
+            return True
+        if low == 'false':
+            return False
+    return None
+
+
+def _normalize_ip(raw):
+    if not isinstance(raw, dict):
+        return {}
+    ip = {}
+    for k in ('country', 'city', 'region', 'org', 'timezone', 'isp'):
+        if k in raw:
+            v = _text(raw.get(k), 16 if k == 'country' else 128)
+            ip[k] = v.upper() if k == 'country' else v
+    for k in ('hosting', 'proxy', 'mobile'):
+        if k in raw:
+            b = _bool(raw.get(k))
+            if b is not None:
+                ip[k] = b
+    if type(ip.get('hosting')) is bool:
+        ip['kind'] = ('mobile' if ip.get('mobile') else 'hosting' if ip.get('hosting') else 'residential')
+    elif isinstance(raw.get('kind'), str) and raw.get('kind') in KIND_TEXT:
+        ip['kind'] = raw['kind']
+    return ip
+
+
 def ip_info():
     """Country, city, network owner and whether it is a data-centre address."""
     info = {}
@@ -124,8 +162,8 @@ def ip_info():
         try:
             j = json.loads(body)
             if isinstance(j, dict):
-                info.update(country=j.get('country', ''), city=j.get('city', ''), region=j.get('region', ''),
-                            org=j.get('org', ''), timezone=j.get('timezone', ''))
+                info.update(country=_text(j.get('country'), 16).upper(), city=j.get('city'),
+                            region=j.get('region'), org=j.get('org'), timezone=j.get('timezone'))
         except ValueError:
             pass
     # ip-api.com's free tier is plain http; it only learns the server's own address.
@@ -135,14 +173,11 @@ def ip_info():
             j = json.loads(body)
             if isinstance(j, dict) and j.get('status') == 'success':
                 if not info.get('country'):
-                    info['country'] = j.get('countryCode', '')
-                info.update(isp=j.get('isp', ''), hosting=bool(j.get('hosting')), proxy=bool(j.get('proxy')),
-                            mobile=bool(j.get('mobile')))
+                    info['country'] = _text(j.get('countryCode'), 16).upper()
+                info.update(isp=j.get('isp'), hosting=j.get('hosting'), proxy=j.get('proxy'), mobile=j.get('mobile'))
         except ValueError:
             pass
-    if 'hosting' in info:
-        info['kind'] = ('mobile' if info.get('mobile') else 'hosting' if info.get('hosting') else 'residential')
-    return info
+    return _normalize_ip(info)
 
 
 KIND_TEXT = {'hosting': '机房 IP（数据中心）', 'residential': '家庭宽带 IP', 'mobile': '手机网络 IP'}
@@ -167,8 +202,10 @@ COUNTRY_ZH = {'US': '美国', 'JP': '日本', 'KR': '韩国', 'SG': '新加坡',
 
 def place_name(res):
     """'悉尼', '东京', or the country when the city is not a usual one; '' when unknown."""
-    ip = (res or {}).get('ip') or {}
-    city, cc = ip.get('city', ''), (ip.get('country') or (res or {}).get('country') or '').upper()
+    ip = (res or {}).get('ip')
+    ip = ip if isinstance(ip, dict) else {}
+    city = _text(ip.get('city'))
+    cc = (_text(ip.get('country'), 16) or _text((res or {}).get('country'), 16)).upper()
     return CITY_ZH.get(city) or COUNTRY_ZH.get(cc) or city or cc
 
 
@@ -191,8 +228,9 @@ def _run_once():
         x.start()
     for x in t:
         x.join(timeout=20)
-    ip = out.get('ip') if isinstance(out.get('ip'), dict) else {}
-    cc = ((out.get('trace') or {}).get('loc') or ip.get('country') or '').upper()
+    ip = _normalize_ip(out.get('ip'))
+    tr = out.get('trace') if isinstance(out.get('trace'), dict) else {}
+    cc = (_text(tr.get('loc'), 16) or ip.get('country') or '').upper()
     checks = {'claude': lambda: check_claude(cc), 'claude_api': check_claude_api,
               'chatgpt': lambda: check_chatgpt(cc), 'gemini': lambda: check_gemini(cc)}
     t = [threading.Thread(target=job, args=(k, fn), daemon=True) for k, fn in checks.items()]

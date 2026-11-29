@@ -786,15 +786,19 @@ def tg_command(text):
 
 
 def ai_text(res):
-    ip = res.get('ip') or {}
-    where = ' '.join(x for x in (res.get('country', ''), ip.get('city', ''), ip.get('org', '')) if x)
+    ip = res.get('ip') if isinstance(res.get('ip'), dict) else {}
+    where = ' '.join(x.strip() for x in (res.get('country'), ip.get('city'), ip.get('org'))
+                     if isinstance(x, str) and x.strip())
     lines = ['AI 可用性：' + aicheck.summary(res), '位置：' + where]
-    if ip.get('kind'):
-        lines.append('类型：' + aicheck.KIND_TEXT.get(ip['kind'], ip['kind']))
+    kind = ip.get('kind')
+    if isinstance(kind, str) and kind:
+        lines.append('类型：' + aicheck.KIND_TEXT.get(kind, kind))
     for k in aicheck.SITES:
-        if res['sites'][k].get('note'):
-            lines.append('%s：%s' % (aicheck.LABEL[k], res['sites'][k]['note']))
-    return '\n'.join(lines + res.get('advice', []))
+        note = (res.get('sites') or {}).get(k, {}).get('note')
+        if isinstance(note, str) and note:
+            lines.append('%s：%s' % (aicheck.LABEL[k], note))
+    advice = [a for a in (res.get('advice') or ()) if isinstance(a, str) and a]
+    return '\n'.join(lines + advice)
 
 
 def ai_recheck(s, log=print):
