@@ -1464,9 +1464,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # certificate: a failed address save that undoes itself must not undo a save that finished meanwhile,
         # and certificates must be written in the order the addresses were saved.
         with certs.address_lock():
-            before = {k: v for k, v in db.settings().items() if k in changes}
-            db.set_settings(**changes)
-            s2 = db.settings()
+            # Input/DNS checks use the request snapshot; cross-field invariants must
+            # use the state that this write actually commits against. Keep network
+            # and certificate work outside the short SQLite transaction.
+            with db.transaction():
+                current = db.settings()
+                conflict = _settings_conflict(dict(current, **changes))
+                if conflict:
+                    return self.json({'error': conflict}, 400)
+                before = {k: v for k, v in current.items() if k in changes}
+                db.set_settings(**changes)
+                s2 = db.settings()
             if 'public_host' in changes or 'domain' in changes:
                 try:
                     certs.ensure_self_signed(certs.saved_cert_host(s2))
@@ -2621,7 +2629,11 @@ def validate_settings(d, s):
             # Hysteria 2 proxies every visitor without the password to this URL.
             return 'masquerade must be a public website, not this machine or a private network'
         out['hy2_masquerade'] = v
-    merged = dict(s, **out)
+    return _settings_conflict(dict(s, **out)) or out
+
+
+def _settings_conflict(merged):
+    """Pure cross-field constraints, also checked against current state at commit."""
     if not (merged['reality_enabled'] or merged['hy2_enabled'] or merged['tuic_enabled']):
         return 'turn on at least one protocol'
     if merged['hy2_enabled'] and merged['tuic_enabled'] and merged['hy2_port'] == merged['tuic_port']:
@@ -2634,7 +2646,7 @@ def validate_settings(d, s):
             return 'Hysteria port must be outside the hopping range'
         if merged['tuic_enabled'] and a <= merged['tuic_port'] <= b:
             return 'TUIC port must be outside the hopping range'
-    return out
+    return None
 
 
 # --- landing page for people who open their link in a browser ----------------------
