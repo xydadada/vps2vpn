@@ -385,19 +385,19 @@ def request_more(uid, add_gb, reason):
 
 @_serial
 def decide(rid, approve, add_gb=None, answer=''):
-    r = db.request_by_id(rid)
-    if not r or r['status'] != 'pending':
-        raise Refused('no pending request with that id')
-    u = db.user(r['user_id'])
-    if not u:
-        raise Refused('the account no longer exists')
     answer = str(answer or '')[:200]
-    if not approve:
-        with db.transaction():
-            db.decide_request(rid, 'rejected', answer)
-        return
-    gb = r['add_gb'] if add_gb in (None, '') else _num(add_gb, 0.1, 100000, 'extra quota (GB)')
+    explicit_gb = None if not approve or add_gb in (None, '') else _num(add_gb, 0.1, 100000, 'extra quota (GB)')
     with db.transaction():
+        r = db.request_by_id(rid)
+        if not r or r['status'] != 'pending':
+            raise Refused('no pending request with that id')
+        u = db.user(r['user_id'])
+        if not u:
+            raise Refused('the account no longer exists')
+        if not approve:
+            db.decide_request(rid, 'rejected', answer)
+            return
+        gb = r['add_gb'] if explicit_gb is None else explicit_gb
         if u['quota_gb']:                         # unlimited stays unlimited
             # A request is "more for now" ("exams this month"): a top-up for the current period, dropped at the
             # account's next traffic reset. Raising the plan itself is the owner's edit, not an approval.
