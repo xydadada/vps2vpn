@@ -20,14 +20,27 @@ concurrency:
 # the PR, so its pull_request run skips every job. A PR from a fork has no push run here and runs in full.
 jobs:
   unit:
+    # 3.12 runs on the owner's Windows laptop (runner label vps2vpn-laptop) when the owner pushes a branch:
+    # no wait for a shared slot, and the Windows-only deployer tests that Linux skips run too. The three
+    # Linux-only tests still run on 3.8. Pull requests, tags (releases) and other people's pushes stay on
+    # GitHub, and so does everything when the repository variable LAPTOP_RUNNER is 'off' (laptop away).
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: ubuntu-22.04
+    runs-on: ${{ matrix.laptop && vars.LAPTOP_RUNNER != 'off' && github.event_name != 'pull_request' && github.actor == github.repository_owner && !startsWith(github.ref, 'refs/tags/') && fromJSON('["self-hosted","vps2vpn-laptop"]') || 'ubuntu-22.04' }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
     strategy:
+      fail-fast: false
       matrix:
         python: ['3.8', '3.12']
+        include:
+          - python: '3.12'
+            laptop: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        if: runner.environment == 'github-hosted'   # the laptop brings its own Python 3.12
         with:
           python-version: ${{ matrix.python }}
       - run: python -m unittest discover -s tests -t . -v
