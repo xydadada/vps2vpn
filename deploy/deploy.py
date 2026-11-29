@@ -43,7 +43,15 @@ TOKEN = secrets.token_urlsafe(16)          # only the browser tab we open can us
 RECORDS = os.environ.get('V2V_RECORDS') or os.path.join(os.path.expanduser('~'), 'vps2vpn')
 JOBS = {}
 # the whole remote install (upload, packages, cores); it normally takes 1-3 minutes, a slow VPS ten
-INSTALL_DEADLINE = int(os.environ.get('V2V_INSTALL_DEADLINE') or 30 * 60)
+
+
+def _deadline(text, default=30 * 60):
+    """V2V_INSTALL_DEADLINE in seconds; anything but a positive whole number means the default (as in the other deployers)."""
+    text = (text or '').strip()
+    return int(text) if re.fullmatch(r'\d{1,6}', text) and int(text) > 0 else default
+
+
+INSTALL_DEADLINE = _deadline(os.environ.get('V2V_INSTALL_DEADLINE'))
 
 
 def work_dir():
@@ -66,8 +74,11 @@ def package():
     with tarfile.open(fileobj=buf, mode='w:gz') as tar:
         tar.add(os.path.join(REPO, 'install.sh'), arcname='install.sh')
         for root, dirs, files in os.walk(os.path.join(REPO, 'vps2vpn')):
-            dirs[:] = [d for d in dirs if d != '__pycache__']
+            # ._name: macOS metadata (AppleDouble) next to files unzipped from a download; not Python
+            dirs[:] = [d for d in dirs if d != '__pycache__' and not d.startswith('._')]
             for f in files:
+                if f.startswith('._') or f.endswith('.pyc'):
+                    continue
                 p = os.path.join(root, f)
                 tar.add(p, arcname=os.path.relpath(p, REPO).replace(os.sep, '/'))
     return buf.getvalue()
@@ -398,6 +409,47 @@ def join_main(main, rec, name):
 
 
 # --- ssh ---------------------------------------------------------------------------------------
+# Unpack the upload and run its installer as root. Minimal RHEL images lack tar, so install it first if missing.
+# CR characters are taken out of install.sh first: a Git checkout with core.autocrlf (Git for Windows' default) has
+# CRLF line ends, and bash stops at "set -euo pipefail\r". deploy.ps1 and deploy-mac.command send the same command.
+def remote_install_cmd(user):
+    sudo = '' if user == 'root' else 'sudo -n '
+    run_as = '' if user == 'root' else 'sudo -n env '
+    need_tar = ('command -v tar >/dev/null 2>&1 || '
+                '{ if command -v dnf >/dev/null 2>&1; then %sdnf install -y -q tar </dev/null; '
+                'elif command -v yum >/dev/null 2>&1; then %syum install -y -q tar </dev/null; fi; }' % (sudo, sudo))
+    return ('set -e; T=$(mktemp -d); trap \'rm -rf "$T"\' EXIT; base64 -d > "$T/v.tgz"; %s; '
+            'tar -xzf "$T/v.tgz" -C "$T"; tr -d \'\\r\' < "$T/install.sh" > "$T/i.sh"; '
+            '%sV2V_AUTO=1 V2V_SRC="$T/v.tgz" bash "$T/i.sh" install' % (need_tar, run_as))
+
+
+def installer_error(lines):
+    """The installer's own last error (its die() prints "error: ..." and indents further lines by two spaces),
+    so the page can say what went wrong instead of only pointing at the log."""
+    block, open_ = [], False
+    for line in lines:
+        line = re.sub(r'\x1b\[[0-9;]*m', '', line).rstrip()
+        if line.startswith('error:'):
+            block, open_ = [line[len('error:'):].strip()], True
+        elif open_ and line.startswith('  ') and len(block) < 8:
+            block.append(line.strip())
+        else:
+            open_ = False
+    return '\n'.join(x for x in block if x)
+
+
+SERVER_LOG = '/var/log/vps2vpn-install.log'     # install.sh keeps it, and keeps going, when the connection drops
+
+
+def install_failed_msg(lines):
+    """What the page says when the remote install did not finish."""
+    why = installer_error(lines)
+    msg = ('安装没有完成：%s\n' % why) if why else ''
+    if 'newer than the' in why:         # the server already runs a newer version than this deploy tool carries
+        msg += '→ 请下载最新的部署工具再运行。\n'
+    return msg + '安装过程出错了，详情见上面的日志（服务器上也有一份：%s）。' % SERVER_LOG
+
+
 def known_hosts_option(path):
     """-o value for a known_hosts file. ssh splits the value on spaces (it takes a list of files) and expands
     %-tokens in it, so "C:\\Users\\John Smith\\..." would otherwise become two files and the key is never kept."""
@@ -498,9 +550,7 @@ def run_job(job):
         say(r.stdout.strip().replace('\n', ' | '))
         say('正在上传 vps2vpn 并在服务器上安装（大约 1-3 分钟）…')
         payload = base64.b64encode(package()) + b'\n'
-        run_as = 'sudo -n env ' if job['user'] != 'root' else ''
-        remote = ('set -e; T=$(mktemp -d); trap \'rm -rf "$T"\' EXIT; base64 -d > "$T/v.tgz"; tar -xzf "$T/v.tgz" -C "$T"; '
-                  '%sV2V_AUTO=1 V2V_SRC="$T/v.tgz" bash "$T/install.sh" install') % run_as
+        remote = remote_install_cmd(job['user'])
         p = subprocess.Popen(cmd + [remote], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              env=env)
 
@@ -537,11 +587,16 @@ def run_job(job):
                 say(line)
         finally:
             watchdog.cancel()
+            try:
+                p.stdout.close()
+            except OSError:
+                pass
         if stalled.is_set():
             p.wait(timeout=10)
             raise RuntimeError('安装超过 %d 分钟还没有结束，已断开本机的连接。服务器上的安装可能还在进行：'
                                '请等几分钟，再登录服务器运行  vps2vpn info  查看结果；不要马上重新部署。'
-                               % (INSTALL_DEADLINE // 60))
+                               '安装日志在服务器的 %s。'
+                               % (INSTALL_DEADLINE // 60, SERVER_LOG))
         try:
             p.wait(timeout=60)
         except subprocess.TimeoutExpired:
@@ -549,7 +604,7 @@ def run_job(job):
             p.wait(timeout=5)
             raise RuntimeError('安装进程超时未退出')
         if p.returncode != 0 or not res:
-            raise RuntimeError('安装过程出错了，详情见上面的日志')
+            raise RuntimeError(install_failed_msg(log))
         finish(job, res, say)
         job['state'] = 'done'
         say('安装完成。')
@@ -727,8 +782,11 @@ function render(s){const r=s.rec||{},box=q('#res');box.hidden=false;box.replaceC
   const cp=el('button',{class:'btn',text:'复制'});cp.onclick=()=>copy(pw,cp);const cu=el('button',{class:'btn',text:'打开'});cu.onclick=()=>window.open(panelUrl,'_blank','noopener,noreferrer');
   box.append(el('div',{class:'cred'},el('span',{class:'mute',text:'地址'}),el('code',{text:panelUrl}),cu,el('span',{class:'mute',text:'用户名'}),el('code',{text:r.admin_user||'admin'}),el('span'),
    el('span',{class:'mute',text:'密码'}),pv,pw?el('div',{class:'btns'},show,cp):el('span')));
+  if(!pw)box.append(el('p',{class:'bad',style:'font-size:13px',text:NO_PW}));
   box.append(el('p',{class:'mute',style:'font-size:13px',text:'浏览器若提示“不安全”，点“高级 → 继续访问”即可（照样加密）。这些信息已保存在：'+(s.record_file||'')}))}
  box.append(el('h3',{text:'接下来可以做什么'}),el('div',{class:'mute'},...NEXT_STEPS.map(t=>el('div',{text:'· '+t}))))}
+// the server was set up before (a deploy that was cut off, or the web wizard) and this computer has no password for it
+const NO_PW='这台电脑上没有保存这台服务器的面板密码。忘了的话，登录服务器运行  sudo vps2vpn reset-password  设一个新密码。';
 const NEXT_STEPS=['给家人朋友开账号：打开管理面板 →「使用者」添加，每人有自己的订阅链接、流量和到期时间。',
  '再加一台服务器：买好后再运行一次部署工具，在「这台服务器怎么用」里选「加到 … 下面」，大家的订阅里会自动多出它。',
  '以后想升级：再运行一次部署工具、填同一个 IP 就行，账号和设置都会保留。'];
