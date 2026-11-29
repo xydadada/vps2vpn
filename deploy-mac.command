@@ -42,6 +42,16 @@ safe_url() {
   [[ "$u" != *[[:space:][:cntrl:]]* ]] || return 1
   [[ "$u" =~ $re ]]
 }
+write_atomic() {
+  local dst="$1" data="$2" tmp
+  tmp=$(umask 077 && mktemp "$(dirname "$dst")/.tmp-XXXXXX") || return 1
+  if printf '%s\n' "$data" > "$tmp" && mv -f "$tmp" "$dst"; then
+    chmod 600 "$dst" 2>/dev/null || true
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
 
 # What a beginner pastes into the IP prompt -> HOST, T_USER, T_PORT (same as parse_target() in deploy.py):
 # "203.0.113.10:22", "root@203.0.113.10", "[v6]:2222", a whole "ssh -i key.pem -p 2222 ubuntu@203.0.113.10" from a cloud
@@ -221,7 +231,8 @@ if [ "$rc" -ne 0 ] || [ -z "$B64" ]; then
 fi
 
 # Save the login next to the other servers (only on this computer), keeping an older password on upgrades.
-REC="$REC_DIR/$(printf '%s' "$HOST" | tr -c 'A-Za-z0-9._-' '_').json"
+REC_KEY="$HOST"; [ "$PORT" -eq 22 ] || REC_KEY="${HOST}__${PORT}"
+REC="$REC_DIR/$(printf '%s' "$REC_KEY" | tr -c 'A-Za-z0-9._-' '_').json"
 JSON=$(printf '%s' "$B64" | base64 -d 2>/dev/null || printf '%s' "$B64" | base64 -D)
 OLD="{}"; [ -f "$REC" ] && OLD=$(cat "$REC")
 # osascript's JavaScript reads JSON on every Mac without extra software; pass data via env vars (never argv)
@@ -236,7 +247,8 @@ MERGED=$(V2V_OLD="$OLD" V2V_JSON="$JSON" V2V_HOST="$HOST" V2V_USER="$LUSER" V2V_
   ObjC.import("Foundation");
   function env(k){var v=$.NSProcessInfo.processInfo.environment.objectForKey(k);return v?ObjC.unwrap(v):""}
   function run(){
-    var o=JSON.parse(env("V2V_OLD")),r=JSON.parse(env("V2V_JSON")),x=r.auto||{};
+    var o=JSON.parse(env("V2V_OLD"));if(!o||typeof o!=="object"||Array.isArray(o))o={};
+    var r=JSON.parse(env("V2V_JSON")),x=r.auto||{};
     ["panel","pin","join_code","name","user","sub_url","qr_url","links","checks","ai"].forEach(function(k){if(x[k]!=null)o[k]=x[k]});
     if(x.admin_password){o.admin_user=x.admin_user;o.admin_password=x.admin_password}
     o.host=env("V2V_HOST");o.ssh_user=env("V2V_USER");o.ssh_port=+env("V2V_PORT");o.cloud=r.cloud||"";o.cloud_firewall=r.cloud_firewall||"";
@@ -244,8 +256,16 @@ MERGED=$(V2V_OLD="$OLD" V2V_JSON="$JSON" V2V_HOST="$HOST" V2V_USER="$LUSER" V2V_
     return JSON.stringify(o,null,2)
   }
 ' 2>/dev/null)
-if [ -n "$MERGED" ]; then (umask 077; printf '%s\n' "$MERGED" > "$REC")
-else (umask 077; printf '%s\n' "$JSON" > "$REC"); echo "登录信息保存在 $REC"; MERGED="$OLD"; fi
+if [ -n "$MERGED" ]; then
+  write_atomic "$REC" "$MERGED" || echo "警告：保存登录信息失败（$REC）/ could not save $REC"
+elif [ ! -f "$REC" ]; then
+  write_atomic "$REC" "$JSON" || true
+  echo "登录信息保存在 $REC"
+  MERGED="$OLD"
+else
+  echo "保留原有的登录信息（$REC）/ kept existing record $REC"
+  MERGED="$OLD"
+fi
 
 PANEL=$(read_json "$MERGED" .panel)
 SUB=$(read_json "$MERGED" .sub_url)

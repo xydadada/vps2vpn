@@ -409,12 +409,16 @@ function Check-Prereqs {
 }
 
 # ---------------------------------------------------------------- saved servers (only on this computer)
-function Get-RecordPath([string]$h) { Join-Path $Records (($h -replace '[^A-Za-z0-9._-]', '_') + '.json') }
+function Get-RecordKey([string]$h, [int]$p = 22) { if ($p -eq 22 -or $p -le 0) { $h } else { "${h}__${p}" } }
+function Get-RecordPath([string]$h, [int]$p = 22) {
+  $k = if ($p -eq 22 -and $h -match '^(.+)__(\d+)$') { $h } else { Get-RecordKey $h $p }
+  Join-Path $Records (($k -replace '[^A-Za-z0-9._-]', '_') + '.json')
+}
 
-function Get-Record([string]$h) {
-  $p = Get-RecordPath $h
-  if (-not (Test-Path -LiteralPath $p)) { return $null }
-  try { return ([IO.File]::ReadAllText($p, [Text.Encoding]::UTF8) | ConvertFrom-Json) } catch { return $null }
+function Get-Record([string]$h, [int]$p = 22) {
+  $path = Get-RecordPath $h $p
+  if (-not (Test-Path -LiteralPath $path)) { return $null }
+  try { return ([IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json) } catch { return $null }
 }
 
 function Get-Records {
@@ -430,7 +434,7 @@ function Merge-Record($res, [string]$mainHost) {
   # an upgrade brings no new password, so the one saved earlier is kept
   $a = $res.auto
   $rec = [ordered]@{}
-  $old = Get-Record $Server
+  $old = Get-Record $Server $Port
   if ($old) { foreach ($p in $old.PSObject.Properties) { $rec[$p.Name] = $p.Value } }
   foreach ($k in 'panel', 'pin', 'join_code', 'name', 'user', 'sub_url', 'qr_url', 'links', 'checks', 'ai') {
     if ($null -ne $a.$k) { $rec[$k] = $a.$k }
@@ -440,24 +444,25 @@ function Merge-Record($res, [string]$mainHost) {
   $rec['cloud'] = "$($res.cloud)"; $rec['cloud_firewall'] = "$($res.cloud_firewall)"
   $rec['updated'] = (Get-Date -Format 'yyyy-MM-dd HH:mm')
   $rec['说明'] = 'vps2vpn 一键部署工具保存的登录信息。只在你自己的电脑上，不要发给别人。'
-  if ($mainHost -and $mainHost -ne $Server) { $rec['main'] = $mainHost }
+  if ($mainHost -and $mainHost -ne (Get-RecordKey $Server $Port)) { $rec['main'] = $mainHost }
   return $rec
 }
 
 function Save-Record($rec) {
   if (-not (Test-Path -LiteralPath $Records)) { New-Item -ItemType Directory -Force $Records | Out-Null; Restrict-Path $Records }
-  $p = Get-RecordPath $Server
-  $tmp = $p + '.' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.tmp'
+  $rp = if ($rec['ssh_port']) { [int]$rec['ssh_port'] } else { $Port }
+  $path = Get-RecordPath $Server $rp
+  $tmp = $path + '.' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.tmp'
   try {
     [IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject $rec -Depth 8), (New-Object Text.UTF8Encoding($false)))
     Restrict-Path $tmp
-    Move-Item -LiteralPath $tmp -Destination $p -Force
-    Restrict-Path $p
+    Move-Item -LiteralPath $tmp -Destination $path -Force
+    Restrict-Path $path
   } catch {
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     throw
   }
-  return $p
+  return $path
 }
 
 # ---------------------------------------------------------------- firewall check from the outside
@@ -743,8 +748,11 @@ $script:mainHosts = @('')
 [void]$cbMain.Items.Add('单独使用（第一台，或不想和别的服务器共用账号）')
 foreach ($r in Get-Records) {
   if (-not $r.admin_password) { continue }
-  [void]$cbMain.Items.Add("加到 $($r.host) 下面（共用账号，原来的订阅里自动多出这台）")
-  $script:mainHosts += "$($r.host)"
+  $rp = if ($r.ssh_port) { [int]$r.ssh_port } else { 22 }
+  $rkey = Get-RecordKey $r.host $rp
+  $rlabel = if ($rp -ne 22) { "$($r.host):$rp" } else { "$($r.host)" }
+  [void]$cbMain.Items.Add("加到 $rlabel 下面（共用账号，原来的订阅里自动多出这台）")
+  $script:mainHosts += $rkey
 }
 $cbMain.SelectedIndex = 0
 
@@ -804,7 +812,7 @@ function Fill-Result($p, $st) {
   }
   if ($rec['main']) {
     $msg = switch ($st.Join) {
-      'ok' { "已加入主服务器 $($rec['main'])：你在那边的订阅里会自动多出这台服务器（在 VPN 软件里点一下「更新订阅」）。" }
+      'ok' { "已加入主服务器 $($rec['main'] -replace '__(\d+)$', ':$1')：你在那边的订阅里会自动多出这台服务器（在 VPN 软件里点一下「更新订阅」）。" }
       'totp' { '主服务器开了两步验证，没法自动加入。请打开主服务器面板 → 多服务器 → 粘贴加入码（点下面的按钮复制）。' }
       'wait' { $st.JoinMsg }
       default { '没能自动加入主服务器：' + $st.JoinMsg + ' 可以打开主服务器面板 → 多服务器 → 粘贴加入码。' }
@@ -966,7 +974,7 @@ $btn.Add_Click({
     $script:Port = $p
     $script:main = $script:mainHosts[[Math]::Max(0, $cbMain.SelectedIndex)]
     Assert-Target $script:Server $script:User $script:Port
-    if ($script:main -and $script:main -eq $script:Server) { throw '不能把服务器加到它自己下面。请选「单独使用」。' }
+    if ($script:main -and $script:main -eq (Get-RecordKey $script:Server $script:Port)) { throw '不能把服务器加到它自己下面。请选「单独使用」。' }
     if (-not $script:keyFile -and -not $tbPw.Text) { throw '拖入密钥文件，或者填密码。' }
     Check-Prereqs
     $kp = $null
