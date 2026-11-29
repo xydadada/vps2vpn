@@ -5,6 +5,7 @@ not a promise: these services also look at payment details, the account and how 
 """
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -21,6 +22,40 @@ UNSUPPORTED = {'CN', 'HK', 'MO', 'RU', 'BY', 'IR', 'KP', 'SY', 'CU'}
 SITES = ('claude', 'claude_api', 'chatgpt', 'gemini')
 LABEL = {'claude': 'Claude', 'claude_api': 'Claude API', 'chatgpt': 'ChatGPT', 'gemini': 'Gemini'}
 MARK = {'ok': '✓', 'blocked': '✗', 'unreachable': '✗', 'unknown': '?'}
+IP_TEXT_FIELDS = ('city', 'region', 'org', 'timezone', 'isp')
+
+
+def _text(value, limit=128):
+    return ''.join(c for c in value if c.isprintable()).strip()[:limit] if isinstance(value, str) else ''
+
+
+def _country(value):
+    value = _text(value).upper()
+    return value if re.fullmatch(r'[A-Z]{2}', value) else ''
+
+
+def _metadata(value):
+    """Optional provider fields cannot interrupt deployment or invent a network type."""
+    if not isinstance(value, dict):
+        return {}
+    result = {key: _text(value.get(key)) for key in IP_TEXT_FIELDS if key in value}
+    result['country'] = _country(value.get('country'))
+    for key in ('hosting', 'proxy', 'mobile'):
+        if type(value.get(key)) is bool:
+            result[key] = value[key]
+    if result.get('mobile') is True:
+        result['kind'] = 'mobile'
+    elif result.get('hosting') is True:
+        result['kind'] = 'hosting'
+    elif result.get('hosting') is False and result.get('mobile') is False:
+        result['kind'] = 'residential'
+    return result
+
+
+def _site(value):
+    if not isinstance(value, dict) or type(value.get('status')) is not str or value['status'] not in MARK:
+        return {'status': 'unknown', 'note': 'incomplete check'}
+    return {'status': value['status'], 'note': _text(value.get('note'), 300)}
 
 
 def _req(url, method='GET', data=None, headers=None, timeout=12):
@@ -123,8 +158,7 @@ def ip_info():
         try:
             j = json.loads(body)
             if isinstance(j, dict):
-                info.update(country=j.get('country', ''), city=j.get('city', ''), region=j.get('region', ''),
-                            org=j.get('org', ''), timezone=j.get('timezone', ''))
+                info.update(_metadata(j))
         except ValueError:
             pass
     # ip-api.com's free tier is plain http; it only learns the server's own address.
@@ -134,14 +168,14 @@ def ip_info():
             j = json.loads(body)
             if isinstance(j, dict) and j.get('status') == 'success':
                 if not info.get('country'):
-                    info['country'] = j.get('countryCode', '')
-                info.update(isp=j.get('isp', ''), hosting=bool(j.get('hosting')), proxy=bool(j.get('proxy')),
-                            mobile=bool(j.get('mobile')))
+                    info['country'] = _country(j.get('countryCode'))
+                info['isp'] = _text(j.get('isp'))
+                for key in ('hosting', 'proxy', 'mobile'):
+                    if type(j.get(key)) is bool:
+                        info[key] = j[key]
         except ValueError:
             pass
-    if 'hosting' in info:
-        info['kind'] = ('mobile' if info.get('mobile') else 'hosting' if info.get('hosting') else 'residential')
-    return info
+    return _metadata(info)
 
 
 KIND_TEXT = {'hosting': '机房 IP（数据中心）', 'residential': '家庭宽带 IP', 'mobile': '手机网络 IP'}
@@ -166,8 +200,8 @@ COUNTRY_ZH = {'US': '美国', 'JP': '日本', 'KR': '韩国', 'SG': '新加坡',
 
 def place_name(res):
     """'悉尼', '东京', or the country when the city is not a usual one; '' when unknown."""
-    ip = (res or {}).get('ip') or {}
-    city, cc = ip.get('city', ''), (ip.get('country') or (res or {}).get('country') or '').upper()
+    ip = _metadata((res or {}).get('ip'))
+    city, cc = ip.get('city', ''), ip.get('country') or _country((res or {}).get('country'))
     return CITY_ZH.get(city) or COUNTRY_ZH.get(cc) or city or cc
 
 
@@ -179,15 +213,16 @@ def run():
         try:
             out[key] = fn()
         except Exception as e:                 # never let one check break the rest
-            out[key] = {} if key in ('ip', 'trace') else {'status': 'unknown', 'note': str(e)[:120]}
+            out[key] = {} if key in ('ip', 'trace') else {'status': 'unknown', 'note': type(e).__name__}
     t = [threading.Thread(target=job, args=('ip', ip_info), daemon=True),
          threading.Thread(target=job, args=('trace', lambda: trace('claude.ai')), daemon=True)]
     for x in t:
         x.start()
     for x in t:
         x.join(timeout=20)
-    ip = out.get('ip') if isinstance(out.get('ip'), dict) else {}
-    cc = ((out.get('trace') or {}).get('loc') or ip.get('country') or '').upper()
+    ip = _metadata(out.get('ip'))
+    trace_result = out.get('trace') if isinstance(out.get('trace'), dict) else {}
+    cc = _country(trace_result.get('loc')) or ip.get('country', '')
     checks = {'claude': lambda: check_claude(cc), 'claude_api': check_claude_api,
               'chatgpt': lambda: check_chatgpt(cc), 'gemini': lambda: check_gemini(cc)}
     t = [threading.Thread(target=job, args=(k, fn), daemon=True) for k, fn in checks.items()]
@@ -196,7 +231,7 @@ def run():
     for x in t:
         x.join(timeout=20)
     res = {'at': int(time.time()), 'country': cc, 'ip': ip,
-           'sites': {k: out.get(k) or {'status': 'unreachable', 'note': 'timeout'} for k in SITES}}
+           'sites': {k: _site(out.get(k)) for k in SITES}}
     res['advice'] = advice(res)
     try:
         paths.write_atomic(FILE, json.dumps(res, ensure_ascii=False), 0o600)
@@ -222,8 +257,11 @@ def latest():
     # place_name() uses city as a dict key and calls .upper() on the IP
     # country field. Syntactically valid JSON arrays/objects crash both.
     # A provider may legitimately return null for an unavailable field.
-    for field in ('city', 'country'):
+    for field in (*IP_TEXT_FIELDS, 'country', 'kind'):
         if ip.get(field) is not None and not isinstance(ip[field], str):
+            return None
+    for field in ('hosting', 'proxy', 'mobile'):
+        if field in ip and type(ip[field]) is not bool:
             return None
     # Merely having a status key is insufficient: malformed JSON may contain
     # lists/dicts, which later crash summary() when used as dictionary keys.
@@ -231,6 +269,8 @@ def latest():
     for name in SITES:
         site = sites.get(name)
         if not isinstance(site, dict) or type(site.get('status')) is not str or site['status'] not in allowed:
+            return None
+        if 'note' in site and not isinstance(site['note'], str):
             return None
     return res
 
