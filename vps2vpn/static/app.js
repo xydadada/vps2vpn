@@ -269,7 +269,7 @@ const tn = (k, n) => (n === 1 && T[L] && T[L][k + '_1']) || t(k);
 // protocol names as the rest of the panel writes them (the server reports its internal ids)
 const PROTO = {reality: 'VLESS + REALITY', vless: 'VLESS + REALITY', hy2: 'Hysteria 2', hysteria2: 'Hysteria 2', tuic: 'TUIC v5'};
 const protoNames = list => [...new Set((list || []).map(p => PROTO[p] || p))];
-const S = {view: 'home', data: null, days: [], timer: null, charts: {}, q: '', f: 'all', sort: 'id', sel: new Set(), sys: [], sysAt: 0, viewSeq: 0, drawerSeq: 0, refreshSeq: 0, loadSeq: 0, daysSeq: 0, sysSeq: 0, sessionSeq: 0, refreshing: false};
+const S = {view: 'home', data: null, days: [], timer: null, charts: {}, q: '', f: 'all', sort: 'id', sel: new Set(), sys: [], sysAt: 0, viewSeq: 0, pageSeq: 0, drawerSeq: 0, refreshSeq: 0, loadSeq: 0, daysSeq: 0, sysSeq: 0, sessionSeq: 0, refreshing: false};
 const GB = 1073741824;
 
 function setLang(l) {
@@ -458,9 +458,24 @@ function updateReqBadges() {
   const n = waiting();
   for (const rb of document.querySelectorAll('[data-req-badge]')) { rb.textContent = n || ''; rb.hidden = !n; rb.className = n ? 'badge' : ''; }
 }
+// A visit can return to the same page; a render can replace another render in that visit.
+function pageCurrent(name, rendering = false) {
+  const view = $('view'), visit = S.viewSeq, session = S.sessionSeq;
+  if (!view || S.view !== name) return () => false;
+  if (rendering) S.pageSeq = (S.pageSeq || 0) + 1;
+  const generation = S.pageSeq;
+  return () => view === $('view') && S.view === name && visit === S.viewSeq &&
+    session === S.sessionSeq && generation === S.pageSeq;
+}
+function drawerCurrent(sequence) {
+  const drawer = $('drawer'), session = S.sessionSeq;
+  return () => drawer && drawer === $('drawer') && sequence === S.drawerSeq && session === S.sessionSeq;
+}
 async function saveSettings(body, redraw) {
-  const seq = S.viewSeq;
-  try { await api('settings', body); toast(t('saved')); await load(); if (redraw && seq === S.viewSeq) redraw(); } catch (e) { err(e); }
+  const current = pageCurrent(S.view);
+  if (!current()) return;
+  try { await api('settings', body); if (!current()) return; toast(t('saved')); await load(); if (redraw && current()) redraw(); }
+  catch (e) { if (current()) err(e); }
 }
 async function load() {
   const seq = ++S.loadSeq, data = await api('state');
@@ -551,7 +566,7 @@ function go(v, how) {
 async function refresh(manual) {
   if (!$('view') || (S.refreshing && !manual)) return;
   S.refreshing = true;
-  const seq = ++S.refreshSeq, startView = S.view;
+  const seq = ++S.refreshSeq, startView = S.view, current = pageCurrent(S.view);
   try {
     const si = $('syncInfo'); if (si) si.textContent = t('syncing');
     await load();
@@ -573,7 +588,7 @@ async function refresh(manual) {
   updateReqBadges();
   if (S.view === 'home') updateHome();
   else if (S.view === 'users' && (manual || !document.querySelector('#view select:focus, dialog.modal[open]'))) drawUsers();
-  else if (manual && S.view === startView) go(S.view);
+  else if (manual && current() && S.view === startView) go(S.view);
 }
 
 /* ---------------- overview ---------------- */
@@ -741,8 +756,11 @@ function updateHome() {
 }
 
 async function changePort(line, name, redraw) {
+  const current = pageCurrent(S.view);
+  if (!current()) return;
   if (!await confirmBox(t('change_port_q')(name), t('change_port_tip'), {confirm: t('change_port')})) return;
-  try { const r = await api('change-port', {line}); toast(t('port_changed')(r.port)); await load(); if (redraw) redraw(); } catch (e) { err(e); }
+  if (!current()) return;
+  try { const r = await api('change-port', {line}); if (!current()) return; toast(t('port_changed')(r.port)); await load(); if (redraw && current()) redraw(); } catch (e) { if (current()) err(e); }
 }
 
 /* ---------------- users ---------------- */
@@ -774,6 +792,8 @@ const SORTS = {
   seen: (a, b) => (b.online ? 1 : 0) - (a.online ? 1 : 0) || b.last_seen - a.last_seen
 };
 async function bulk(action) {
+  const current = pageCurrent('users');
+  if (!current()) return;
   const ids = [...S.sel]; if (!ids.length) return;
   let value = 0;
   if (action === 'extend' || action === 'add_gb') {
@@ -783,13 +803,15 @@ async function bulk(action) {
   }
   if (action === 'delete' && !await confirmBox(t('q_bulk_del')(ids.length), t('confirm_bulk_del'), {danger: true, confirm: t('del')})) return;
   if (action === 'rotate' && !await confirmBox(t('q_bulk_rotate')(ids.length), t('confirm_bulk_rotate'), {confirm: t('b_rotate')})) return;
+  if (!current()) return;
   try {
     const r = await api('users-bulk', {ids, action, value});
+    if (!current()) return;
     toast(t('bulk_done') + ' ' + r.done);
     if (r.still_paused) toast(t('still_n').replace('{n}', r.still_paused), 'err');
     if (action === 'delete') S.sel.clear();
-    await load(); drawUsers();
-  } catch (e) { err(e); }
+    await load(); if (current()) drawUsers();
+  } catch (e) { if (current()) err(e); }
 }
 function usageBar(u) {
   const used = u.used_up + u.used_down, q = quotaBytes(u), p = q ? used / q : 0;
@@ -838,6 +860,7 @@ function renderUsersList() {
     h('div', {class: 'panel'}, head, ...(rows.length ? rows : [h('div', {class: 'empty'}, us.length ? t('no_match') : t('no_users'))])));
 }
 function drawUsers() {
+  if (S.view !== 'users' || !$('view')) return;
   if ($('uBody')) { renderUsersList(); return; }
   const search = h('input', {id: 'uSearch', type: 'search', placeholder: t('search'), value: S.q});
   let composing = false;
@@ -856,7 +879,8 @@ function drawUsers() {
 }
 
 function batchAdd() {
-  S.drawerSeq++;
+  const current = drawerCurrent(++S.drawerSeq), visit = S.viewSeq;
+  if (!current()) return;
   const f = {prefix: h('input', {type: 'text', maxlength: '24', value: L === 'zh' ? '用户' : 'user'}), count: h('input', {type: 'number', min: '1', max: '200', value: '10'}),
     quota: h('input', {type: 'number', min: '0', value: '100'}), reset: h('input', {type: 'number', min: '0', max: '31', value: '0'}),
     mode: h('select', null, h('option', {value: 'never'}, t('exp_never')), h('option', {value: 'days'}, t('exp_days')), h('option', {value: 'first'}, t('exp_first'))),
@@ -871,14 +895,17 @@ function batchAdd() {
       field(t('quota'), f.quota), field(t('reset_day'), f.reset), field(t('exp_mode'), f.mode), daysF, field(t('max_ips'), f.ips)), field(t('note'), f.note),
     h('div', {style: 'display:flex;gap:8px;justify-content:flex-end'}, h('button', {class: 'btn ghost', type: 'button', onclick: closeDrawer}, t('cancel')), save));
   form.onsubmit = async e => {
-    e.preventDefault(); save.disabled = true;
+    e.preventDefault(); if (!current()) return; save.disabled = true;
     const days = Number(f.days.value || 0);
     try {
       const r = await api('users-batch', {prefix: f.prefix.value.trim(), count: Number(f.count.value), quota_gb: Number(f.quota.value || 0), reset_day: Number(f.reset.value || 0),
         max_ips: Number(f.ips.value || 0), note: f.note.value, expire_days: f.mode.value === 'days' ? days : 0, expire_after_days: f.mode.value === 'first' ? days : 0});
-      toast(t('batch_made') + ' ' + r.ids.length); closeDrawer(); await load();
+      if (!current()) return;
+      await load(); if (!current()) return;
+      toast(t('batch_made') + ' ' + r.ids.length); closeDrawer();
+      if (visit !== S.viewSeq) return;
       S.sel = new Set(r.ids); S.f = 'all'; if (S.view === 'users') drawUsers(); else go('users');
-    } catch (er) { err(er); save.disabled = false; }
+    } catch (er) { if (current()) err(er); save.disabled = false; }
   };
   $('drawer').replaceChildren(h('div', {class: 'dr-h'}, h('span', {class: 'ava', style: 'background:var(--accent)'}, icon('users')),
       h('div', null, h('b', null, t('batch_add'))), h('button', {class: 'btn ghost icon', onclick: closeDrawer}, icon('x'))),
@@ -903,19 +930,20 @@ function closeDrawer(fromBack) {
 
 async function openUser(id, first) {
   const u = S.data.users.find(x => x.id === id); if (!u) return;
-  const seq = ++S.drawerSeq;
+  const seq = ++S.drawerSeq, current = drawerCurrent(seq);
   let links;
-  try { links = await api('user-links?id=' + id); } catch (e) { if (seq === S.drawerSeq) err(e); return; }
-  if (seq !== S.drawerSeq || !$('drawer')) return;
+  try { links = await api('user-links?id=' + id); } catch (e) { if (current()) err(e); return; }
+  if (!current() || !$('drawer')) return;
   const used = u.used_up + u.used_down, q = quotaBytes(u);
   const histBox = h('div', {class: 'chart h160'});
   const devBox = h('div');
   const pwIn = h('input', {type: 'password', autocomplete: 'new-password', placeholder: t('pw_ph'), 'aria-label': t('pw_ph')});
   const ringBox = h('div', {class: 'ring-box'}, h('div', {class: 'chart'}), h('div', {class: 'lbl'}, h('b', null, q ? fmt.pct(used / q) : '∞'), h('small', null, t('used'))));
   const act = async (btn, fn, ok) => {
+    if (!current()) return;
     if (btn) btn.disabled = true;
-    try { const r = await fn(); if (r && r.still_paused) toast(t('still_' + r.still_paused), 'err'); else toast(ok || t('saved')); await load(); closeDrawer(); if (S.view === 'users') drawUsers(); }
-    catch (e) { err(e); if (btn) btn.disabled = false; }
+    try { const r = await fn(); if (!current()) return; if (r && r.still_paused) toast(t('still_' + r.still_paused), 'err'); else toast(ok || t('saved')); await load(); if (!current()) return; closeDrawer(); if (S.view === 'users') drawUsers(); }
+    catch (e) { if (current()) err(e); if (btn) btn.disabled = false; }
   };
   const actBtn = (cls, ic, label, onClick) => { const b = h('button', {class: cls}, ...(ic ? [icon(ic)] : []), label); b.onclick = () => onClick(b); return b; };
   const imp = links.import;
@@ -1009,7 +1037,8 @@ function shaperNote() {
 }
 
 function editUser(u) {
-  S.drawerSeq++;
+  const current = drawerCurrent(++S.drawerSeq);
+  if (!current()) return;
   const isNew = !u; u = u || {name: '', quota_gb: 0, expire_at: 0, reset_day: 0, note: '', max_ips: 0, expire_after_days: 0, speed_mbps: 0, throttle_mbps: 0, servers: null};
   const f = {name: h('input', {type: 'text', value: u.name, maxlength: '32'}), quota: h('input', {type: 'number', min: '0', step: 'any', value: u.quota_gb || 0}),
     exp: h('input', {type: 'date', value: u.expire_at ? (u.expire_day || dateStr(u.expire_at)) : ''}), reset: h('input', {type: 'number', min: '0', max: '31', value: u.reset_day || 0}),
@@ -1030,7 +1059,7 @@ function editUser(u) {
     field(t('note'), f.note), h('div', {class: 'acts', style: 'display:flex;gap:8px;justify-content:flex-end'},
       h('button', {class: 'btn ghost', type: 'button', onclick: closeDrawer}, t('cancel')), save));
   form.onsubmit = async e => {
-    e.preventDefault();
+    e.preventDefault(); if (!current()) return;
     let servers;
     try { servers = pick.value(); } catch (er) { return err(er); }
     save.disabled = true;
@@ -1043,10 +1072,11 @@ function editUser(u) {
       speed_mbps: Number(f.speed.value || 0), throttle_mbps: Number(f.slow.value || 0), servers};
     try {
       const r = isNew ? await api('users', body) : await api(`users/${u.id}/save`, body);
-      await load(); toast(r && r.period_ends ? t('period_ends').replace('{d}', r.period_ends) : t('saved')); closeDrawer();
+      if (!current()) return;
+      await load(); if (!current()) return; toast(r && r.period_ends ? t('period_ends').replace('{d}', r.period_ends) : t('saved')); closeDrawer();
       if (S.view === 'users') drawUsers();
       if (isNew && r.id) openUser(r.id);
-    } catch (er) { err(er); save.disabled = false; }
+    } catch (er) { if (current()) err(er); save.disabled = false; }
   };
   $('drawer').replaceChildren(h('div', {class: 'dr-h'}, h('span', {class: 'ava', style: 'background:var(--accent)'}, icon(isNew ? 'plus' : 'edit')),
       h('div', null, h('b', null, isNew ? t('add_user') : u.name), h('small', null, isNew ? '' : '#' + u.id)),
@@ -1058,14 +1088,18 @@ function editUser(u) {
 
 /* ---------------- members: requests, invite codes, member center ---------------- */
 async function drawMembers() {
-  const s = S.data.settings, view = $('view'), seq = S.viewSeq;
+  const current = pageCurrent('members', true);
+  if (!current()) return;
+  const redraw = () => { if (current()) return drawMembers(); };
+  const s = S.data.settings, view = $('view');
   view.replaceChildren(h('div', {class: 'skeleton', style: 'height:200px'}));
   let inv, req, fb;
   try { [inv, req, fb] = await Promise.all([api('invites'), api('requests'), api('feedback').catch(() => null)]); }
-  catch (e) { if (seq === S.viewSeq && S.view === 'members') view.replaceChildren(retryBox(e.message, drawMembers)); return err(e); }
-  if (seq !== S.viewSeq || S.view !== 'members') return;
+  catch (e) { if (current()) { view.replaceChildren(retryBox(e.message, redraw)); err(e); } return; }
+  if (!current()) return;
   const pend = req.requests.filter(r => r.status === 'pending'), done = req.requests.filter(r => r.status !== 'pending').slice(0, 10);
   const decide = async (r, ok) => {
+    if (!current()) return;
     let body = {};
     if (ok) {
       const gb = await modal({title: t('approve') + ' · ' + r.name, text: (r.reason ? r.reason + ' · ' : '') + t('approve_tip'), input: true, type: 'number', value: String(r.add_gb), confirm: t('approve')});
@@ -1074,7 +1108,8 @@ async function drawMembers() {
       const ans = await modal({title: t('reject') + ' · ' + r.name, input: true, placeholder: t('answer'), confirm: t('reject'), danger: true});
       if (ans == null) return; body = {answer: ans};
     }
-    try { await api(`requests/${r.id}/${ok ? 'approve' : 'reject'}`, body); toast(t('saved')); await load(); updateReqBadges(); drawMembers(); } catch (e) { err(e); }
+    if (!current()) return;
+    try { await api(`requests/${r.id}/${ok ? 'approve' : 'reject'}`, body); if (!current()) return; toast(t('saved')); await load(); if (!current()) return; updateReqBadges(); redraw(); } catch (e) { if (current()) err(e); }
   };
   const reqRows = pend.map(r => h('div', {class: 'tl-row'}, h('b', null, r.name), h('b', {class: 'num'}, '+' + r.add_gb + ' GB'),
     h('span', {class: 'muted'}, fmt.time(r.created_at) + (r.reason ? ' · ' + r.reason : '')),
@@ -1089,6 +1124,7 @@ async function drawMembers() {
   const pick = serverPicker(null);
   const mk = h('button', {class: 'btn primary'}, icon('key'), t('inv_make'));
   mk.onclick = async () => {
+    if (!current()) return;
     let servers;
     try { servers = pick.value(); } catch (er) { return err(er); }
     mk.disabled = true;
@@ -1097,8 +1133,9 @@ async function drawMembers() {
       const r = await api('invites', {kind: 'admin', quota_gb: numOrNull(f.quota.value), expire_days: numOrNull(f.life.value), max_uses: numOrNull(f.uses.value),
         valid_days: numOrNull(f.valid.value), reset_day: numOrNull(f.reset.value), note: f.note.value,
         speed_mbps: Number(f.speed.value || 0), throttle_mbps: Number(f.slow.value || 0), servers});
-      await copyText(r.invite.code + (r.invite.register_url ? '\n' + r.invite.register_url : ''), t('copy_code')); drawMembers();
-    } catch (e) { err(e); mk.disabled = false; }
+      if (!current()) return;
+      await copyText(r.invite.code + (r.invite.register_url ? '\n' + r.invite.register_url : ''), t('copy_code')); redraw();
+    } catch (e) { if (current()) err(e); mk.disabled = false; }
   };
   const invRows = inv.invites.map(i => h('div', {class: 'tl-row'}, h('code', {class: 'code-chip'}, i.code),
     h('span', {class: 'muted'}, (i.kind === 'admin' ? t('inv_admin') : i.inviter_name) + ' · ' + (i.quota_gb ? i.quota_gb + ' GB' : t('unlimited')) +
@@ -1109,12 +1146,14 @@ async function drawMembers() {
       ' · ' + fmt.time(i.valid_until)),
     h('span', {class: 'tl-acts'}, chip(i.status === 'unused' ? 'ok' : 'off', t('st_' + i.status)),
       i.status === 'unused' ? h('button', {class: 'btn sm', title: t('copy_link'), onclick: () => copyText(i.register_url || i.code, t('copy_link'))}, icon('link')) : null,
-      i.status === 'unused' ? h('button', {class: 'btn sm', onclick: async e => { const b = e.currentTarget; if (await confirmBox(t('q_revoke'), t('revoke_tip')(i.code), {danger: true, confirm: t('revoke')})) { b.disabled = true; try { await api(`invites/${i.id}/revoke`, {}); drawMembers(); } catch (er) { err(er); b.disabled = false; } } }}, t('revoke')) : null)));
+      i.status === 'unused' ? h('button', {class: 'btn sm', onclick: async e => { const b = e.currentTarget; if (await confirmBox(t('q_revoke'), t('revoke_tip')(i.code), {danger: true, confirm: t('revoke')})) { if (!current()) return; b.disabled = true; try { await api(`invites/${i.id}/revoke`, {}); redraw(); } catch (er) { if (current()) err(er); b.disabled = false; } } }}, t('revoke')) : null)));
   const cb = k => { const e = h('input', {type: 'checkbox', checked: !!s[k]}); e.onchange = () => saveSettings({[k]: e.checked}); return check(t(k), e); };
-  const fbAct = async (x, a, body) => { try { await api(`feedback/${x.id}/${a}`, body || {}); toast(t('saved')); await load(); updateReqBadges(); drawMembers(); } catch (e) { err(e); } };
+  const fbAct = async (x, a, body) => { if (!current()) return; try { await api(`feedback/${x.id}/${a}`, body || {}); if (!current()) return; toast(t('saved')); await load(); if (!current()) return; updateReqBadges(); redraw(); } catch (e) { if (current()) err(e); } };
   const fbDetail = async (x, box, btn) => {
+    if (!current()) return;
     if (box.firstChild) { box.replaceChildren(); btn.textContent = t('fb_view'); return; }
-    let d; try { d = await api('feedback/' + x.id); } catch (e) { return err(e); }
+    let d; try { d = await api('feedback/' + x.id); } catch (e) { if (current()) err(e); return; }
+    if (!current()) return;
     btn.textContent = t('fb_hide');
     const steps = (d.diagnosis && Array.isArray(d.diagnosis.steps)) ? d.diagnosis.steps : [];
     const ans = h('textarea', {rows: '2', maxlength: '500', style: 'width:100%;resize:vertical', placeholder: t('fb_answer_ph')});
@@ -1165,18 +1204,22 @@ async function drawMembers() {
 
 /* ---------------- servers: join code, joined servers, monthly traffic ---------------- */
 async function drawServers() {
-  const s = S.data.settings, view = $('view'), seq = S.viewSeq;
+  const current = pageCurrent('servers', true);
+  if (!current()) return;
+  const redraw = () => { if (current()) return drawServers(); };
+  const s = S.data.settings, view = $('view');
   view.replaceChildren(h('div', {class: 'skeleton', style: 'height:200px'}));
   let sv;
   try { sv = await api('servers'); }
-  catch (e) { if (seq === S.viewSeq && S.view === 'servers') view.replaceChildren(retryBox(e.message, drawServers)); return err(e); }
+  catch (e) { if (current()) { view.replaceChildren(retryBox(e.message, redraw)); err(e); } return; }
+  if (!current()) return;
   // a panel too old to have it, or a joined server (its own status is set on the main server): no status panel
   const ns = sv.node_master ? null : await api('node-status').catch(() => null);
-  if (seq !== S.viewSeq || S.view !== 'servers') return;
+  if (!current()) return;
   const code = h('input', {type: 'text', placeholder: 'v2v1.…', autocomplete: 'off'}), name = h('input', {type: 'text', maxlength: '24'});
   const add = h('button', {class: 'btn primary'}, icon('plus'), t('add_server'));
-  add.onclick = async () => { add.disabled = true; try { await api('servers', {code: code.value.trim(), name: name.value.trim()}); toast(t('saved')); await load(); drawServers(); } catch (e) { err(e); add.disabled = false; } };
-  const act = async (btn, id, a, body) => { if (btn) btn.disabled = true; try { const r = await api(`servers/${id}/${a}`, body || {}); if (r && r.released === false) toast(t('remove_unreached')); await load(); drawServers(); } catch (e) { err(e); if (btn) btn.disabled = false; } };
+  add.onclick = async () => { if (!current()) return; add.disabled = true; try { await api('servers', {code: code.value.trim(), name: name.value.trim()}); if (!current()) return; toast(t('saved')); await load(); if (!current()) return; redraw(); } catch (e) { if (current()) err(e); add.disabled = false; } };
+  const act = async (btn, id, a, body) => { if (!current()) return; if (btn) btn.disabled = true; try { const r = await api(`servers/${id}/${a}`, body || {}); if (!current()) return; if (r && r.released === false) toast(t('remove_unreached')); await load(); if (!current()) return; redraw(); } catch (e) { if (current()) err(e); if (btn) btn.disabled = false; } };
   const rows = sv.servers.map(x => h('div', {class: 'tl-row'},
     h('b', null, x.name), h('span', {class: 'muted'}, x.host + ' · ' + protoNames(x.protocols).join(' / ') + ' · ' + x.users + ' ' + tn('users_n', x.users) +
       (x.health && x.health.mem_total ? ' · ' + t('mem') + ' ' + Math.round(x.health.mem_used * 100 / x.health.mem_total) + '%' : '') +
@@ -1200,14 +1243,14 @@ async function drawServers() {
     st.value = x.state;
     const sync = () => { note.disabled = until.disabled = st.value === 'ok'; }; st.onchange = sync; sync();
     const b = h('button', {class: 'btn sm'}, icon('check'), t('save'));
-    b.onclick = async () => { b.disabled = true;
-      try { await api('node-status', {id: x.id, state: st.value, note: note.value, until_local: st.value === 'ok' ? '' : until.value}); toast(t('saved')); drawServers(); }
-      catch (e) { err(e); b.disabled = false; } };
+    b.onclick = async () => { if (!current()) return; b.disabled = true;
+      try { await api('node-status', {id: x.id, state: st.value, note: note.value, until_local: st.value === 'ok' ? '' : until.value}); if (!current()) return; toast(t('saved')); redraw(); }
+      catch (e) { if (current()) err(e); b.disabled = false; } };
     return h('div', {class: 'stack', style: 'gap:6px'}, h('b', null, x.name + (x.id === 'main' ? t('st_this') : '')),
       h('div', {class: 'form-grid g3'}, field(t('st_state'), st), field(t('st_note'), note), field(t('st_until'), until)), h('div', null, b));
   };
   const statusPanel = ns ? panel(t('node_status'), null, null, tip(t('node_status_tip')), h('div', {class: 'stack'},
-    (() => { const e = h('input', {type: 'checkbox'}); e.checked = !!ns.on; e.onchange = () => saveSettings({client_node_status: e.checked}, drawServers); return check(t('client_node_status'), e); })(),
+    (() => { const e = h('input', {type: 'checkbox'}); e.checked = !!ns.on; e.onchange = () => saveSettings({client_node_status: e.checked}, redraw); return check(t('client_node_status'), e); })(),
     ...(ns.on ? ns.servers.map(stRow) : []))) : null;
   const sm = S.data.server_month || {}, used = (sm.rx || 0) + (sm.tx || 0), cap = s.server_cap_gb * GB;
   const capIn = h('input', {type: 'number', min: '0', value: s.server_cap_gb || 0}), dayIn = h('input', {type: 'number', min: '1', max: '31', value: s.server_reset_day || 1});
@@ -1215,8 +1258,9 @@ async function drawServers() {
   const resetKeyBtn = h('button', {class: 'btn'}, icon('key'), t('reset_key'));
   resetKeyBtn.onclick = async () => {
     if (!await confirmBox(t('q_reset_key'), t('reset_key_tip'), {danger: true, confirm: t('reset_key')})) return;
+    if (!current()) return;
     resetKeyBtn.disabled = true;
-    try { await api('node-key', {}); await load(); drawServers(); } catch (e) { err(e); resetKeyBtn.disabled = false; }
+    try { await api('node-key', {}); if (!current()) return; await load(); if (!current()) return; redraw(); } catch (e) { if (current()) err(e); resetKeyBtn.disabled = false; }
   };
   view.replaceChildren(h('section', {class: 'page'},
     sv.node_master ? h('div', {class: 'alert'}, icon('server'), t('managed_by') + sv.node_master) : null,
@@ -1225,14 +1269,14 @@ async function drawServers() {
       h('div', {class: 'form-grid'}, field(t('paste_code'), code), field(t('server_name'), name)), h('div', null, add),
       (() => { const r = h('input', {type: 'number', min: '0', max: '100', step: '0.1', value: s.traffic_rate ?? 1});
         return h('div', {class: 'form-grid'}, field(t('rate_this'), r), h('div', {style: 'display:flex;align-items:flex-end;gap:8px'},
-          h('button', {class: 'btn', onclick: () => saveSettings({traffic_rate: numOrNull(r.value)}, drawServers)}, icon('check'), t('save')),
+          h('button', {class: 'btn', onclick: () => saveSettings({traffic_rate: numOrNull(r.value)}, redraw)}, icon('check'), t('save')),
           h('small', {class: 'muted'}, t('rate_tip')))); })())),
     statusPanel,
     h('div', {class: 'grid g-2'},
       panel(t('server_month'), null, null, tip(t('cap_tip')), h('div', {class: 'usage-hero'}, ring, h('div', {class: 'stack'},
         h('div', {class: 'mini-stats'}, h('div', null, h('small', null, '↓ ' + t('down')), h('b', null, fmt.bytes(sm.tx || 0))), h('div', null, h('small', null, '↑ ' + t('up_')), h('b', null, fmt.bytes(sm.rx || 0)))),
         h('div', {class: 'form-grid'}, field(t('cap'), capIn), field(t('cap_day'), dayIn)),
-        h('div', null, h('button', {class: 'btn', onclick: () => saveSettings({server_cap_gb: numOrNull(capIn.value), server_reset_day: numOrNull(dayIn.value)}, drawServers)}, icon('check'), t('save')))))),
+        h('div', null, h('button', {class: 'btn', onclick: () => saveSettings({server_cap_gb: numOrNull(capIn.value), server_reset_day: numOrNull(dayIn.value)}, redraw)}, icon('check'), t('save')))))),
       panel(t('join_code'), null, null, tip(t('join_tip')), h('div', {class: 'stack'}, h('div', {class: 'creds', style: 'max-height:90px;overflow:auto'}, sv.join_code),
         h('div', {class: 'act-grid'}, h('button', {class: 'btn primary', onclick: () => copyText(sv.join_code, t('join_code'))}, icon('copy'), t('copy_btn')), resetKeyBtn))))));
   const renewIn = h('input', {type: 'date', value: s.vps_renew_at || ''}), noteIn = h('input', {type: 'text', maxlength: '40', value: s.vps_renew_note || ''});
@@ -1240,8 +1284,8 @@ async function drawServers() {
   view.firstChild.append(panel(t('renew'), left != null ? t('renew_left')(left) : null, null, tip(t('renew_tip')), h('div', {class: 'stack'},
     h('div', {class: 'form-grid'}, field(t('renew_at'), renewIn), field(t('renew_note'), noteIn)),
     h('div', {style: 'display:flex;gap:8px;flex-wrap:wrap'},
-      h('button', {class: 'btn', onclick: () => saveSettings({vps_renew_at: renewIn.value, vps_renew_note: noteIn.value}, drawServers)}, icon('check'), t('save')),
-      s.vps_renew_at ? h('button', {class: 'btn', onclick: () => saveSettings({vps_renew_at: '', vps_renew_note: ''}, drawServers)}, t('renew_clear')) : null))));
+      h('button', {class: 'btn', onclick: () => saveSettings({vps_renew_at: renewIn.value, vps_renew_note: noteIn.value}, redraw)}, icon('check'), t('save')),
+      s.vps_renew_at ? h('button', {class: 'btn', onclick: () => saveSettings({vps_renew_at: '', vps_renew_note: ''}, redraw)}, t('renew_clear')) : null))));
   new Ring(ring.firstChild).set(cap ? used / cap : 0, cap && used / cap > .9 ? 'danger' : 'down');
 }
 
@@ -1264,17 +1308,21 @@ function probeErr(r) {
     : /SSL|certificate/i.test(e) ? 'e_tls' : 'e_other');
 }
 async function drawMonitor() {
-  const s = S.data.settings, view = $('view'), seq = S.viewSeq;
+  const current = pageCurrent('monitor', true);
+  if (!current()) return;
+  const redraw = () => { if (current()) return drawMonitor(); };
+  const s = S.data.settings, view = $('view');
   view.replaceChildren(h('div', {class: 'skeleton', style: 'height:200px'}));
   let mo, ab;
   try { [mo, ab] = await Promise.all([api('monitor'), api('abuse')]); }
-  catch (e) { if (seq === S.viewSeq && S.view === 'monitor') view.replaceChildren(retryBox(e.message, drawMonitor)); return err(e); }
-  if (seq !== S.viewSeq || S.view !== 'monitor') return;
+  catch (e) { if (current()) { view.replaceChildren(retryBox(e.message, redraw)); err(e); } return; }
+  if (!current()) return;
   const run = h('button', {class: 'btn primary'}, icon('refresh'), t('run_now'));
   run.onclick = async () => {
+    if (!current()) return;
     run.disabled = true;
-    try { await api('monitor', {}); toast('…'); setTimeout(() => { if (seq === S.viewSeq && S.view === 'monitor') drawMonitor(); }, 9000); }
-    catch (e) { err(e); run.disabled = false; }
+    try { await api('monitor', {}); if (!current()) return; toast('…'); setTimeout(() => { if (current()) redraw(); }, 9000); }
+    catch (e) { if (current()) err(e); run.disabled = false; }
   };
   const lt = mo.latest;
   const sites = (mo.sites || []).map(x => {
@@ -1289,7 +1337,7 @@ async function drawMonitor() {
   const accs = ab.accounts.filter(a => a.streams || a.ips || a.flags.length);
   const acb = k => { const e = h('input', {type: 'checkbox', checked: !!s[k]}); e.onchange = () => saveSettings({[k]: e.checked}); return check(t(k), e); };
   const scan = h('button', {class: 'btn'}, icon('shield'), t('scan_now'));
-  scan.onclick = async () => { scan.disabled = true; try { await api('abuse', {}); drawMonitor(); } catch (e) { err(e); scan.disabled = false; } };
+  scan.onclick = async () => { if (!current()) return; scan.disabled = true; try { await api('abuse', {}); redraw(); } catch (e) { if (current()) err(e); scan.disabled = false; } };
   const sep = L === 'zh' ? '：' : ': ';
   view.replaceChildren(h('section', {class: 'page'},
     panel(t('monitor'), null, run, tip(t('monitor_tip')), !lt ? h('div', {class: 'empty'}, t('no_data')) : h('div', {class: 'stack'},
@@ -1309,7 +1357,10 @@ async function drawMonitor() {
 
 /* ---------------- settings ---------------- */
 function drawSettings() {
-  const s = S.data.settings, inputs = [], seq = S.viewSeq;
+  const current = pageCurrent('settings', true);
+  if (!current()) return;
+  const redraw = () => { if (current()) return drawSettings(); };
+  const s = S.data.settings, inputs = [];
   const bind = (k, el) => { el.dataset.k = k; inputs.push(el); return el; };
   const cb = k => bind(k, h('input', {type: 'checkbox', checked: !!s[k]}));
   const inp = (k, type) => bind(k, h('input', {type: type || 'text', value: s[k] == null ? '' : s[k]}));
@@ -1321,25 +1372,27 @@ function drawSettings() {
   const target = inp('reality_target');
   const pick = h('button', {class: 'btn sm', type: 'button'}, icon('bolt'), t('test_targets'));
   pick.onclick = async () => {
+    if (!current()) return;
     pick.disabled = true; pickRes.textContent = '…';
-    try { const r = await api('check-targets'); target.value = r.best; pickRes.textContent = r.results.map(x => `${x.host}: ${x.ok ? x.ms + ' ms ✓' : '✗'}`).join(' · '); }
-    catch (e) { err(e); pickRes.textContent = ''; }
+    try { const r = await api('check-targets'); if (!current()) return; target.value = r.best; pickRes.textContent = r.results.map(x => `${x.host}: ${x.ok ? x.ms + ' ms ✓' : '✗'}`).join(' · '); }
+    catch (e) { if (current()) err(e); pickRes.textContent = ''; }
     pick.disabled = false;
   };
   const proto = (k, title, desc, ...grid) => h('div', {class: 'proto'}, check(title, cb(k)), h('em', null, desc), h('div', {class: 'form-grid'}, ...grid));
   const portBtn = (line, name) => s[line === 'reality' ? 'reality_enabled' : line + '_enabled'] ?
-    h('div', {class: 'full'}, h('button', {class: 'btn sm', type: 'button', title: t('change_port_tip'), onclick: () => changePort(line, name, drawSettings)}, icon('refresh'), t('change_port'))) : null;
+    h('div', {class: 'full'}, h('button', {class: 'btn sm', type: 'button', title: t('change_port_tip'), onclick: () => { if (current()) changePort(line, name, redraw); }}, icon('refresh'), t('change_port'))) : null;
   const certBtn = h('button', {class: 'btn sm', type: 'button'}, icon('lock'), t('cert_now'));
-  certBtn.onclick = async () => { certBtn.disabled = true; try { await api('cert', {}); toast('…'); } catch (e) { err(e); } finally { certBtn.disabled = false; } };
+  certBtn.onclick = async () => { if (!current()) return; certBtn.disabled = true; try { await api('cert', {}); if (current()) toast('…'); } catch (e) { if (current()) err(e); } finally { certBtn.disabled = false; } };
   const saveBtn = h('button', {class: 'btn primary'}, icon('check'), t('save'));
   saveBtn.onclick = async () => {
+    if (!current()) return;
     const body = {};
     for (const el of inputs) body[el.dataset.k] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? numOrNull(el.value) : el.value;
     if (!body.reality_enabled && !body.hy2_enabled && !body.tuic_enabled) return toast(t('proto_one'), 'err');
     const prevLang = L;
     saveBtn.disabled = true;
-    try { await api('settings', body); toast(t('saved')); await load(); if (seq !== S.viewSeq) return; if (L !== prevLang) await renderShell(); else drawSettings(); }
-    catch (e) { err(e); saveBtn.disabled = false; }
+    try { await api('settings', body); if (!current()) return; toast(t('saved')); await load(); if (!current()) return; if (L !== prevLang) await renderShell(); else redraw(); }
+    catch (e) { if (current()) err(e); saveBtn.disabled = false; }
   };
   $('view').replaceChildren(h('section', {class: 'page'},
     panel(t('s_proto'), null, null, h('div', null,
@@ -1404,9 +1457,10 @@ async function runDoctor(btn, box) {
 const AI_KIND = {hosting: ['机房 IP（数据中心）', 'Data-center IP'], residential: ['家庭宽带 IP', 'Home broadband IP'], mobile: ['手机网络 IP', 'Mobile IP']};
 const AI_SITES = [['claude', 'Claude'], ['claude_api', 'Claude API'], ['chatgpt', 'ChatGPT'], ['gemini', 'Gemini']];
 function aiPanel() {
-  const seq = S.viewSeq, box = h('div', {class: 'skeleton', style: 'height:120px'}), btn = h('button', {class: 'btn sm'}, icon('pulse'), t('ai_run'));
+  const current = pageCurrent('system'), box = h('div', {class: 'skeleton', style: 'height:120px'}), btn = h('button', {class: 'btn sm'}, icon('pulse'), t('ai_run'));
+  let request = 0;
   const draw = r => {
-    if (seq !== S.viewSeq || !box.isConnected) return;
+    if (!current() || !box.isConnected) return;
     box.className = ''; box.style.height = '';
     const res = r.result;
     if (!res) return box.replaceChildren(h('p', {class: 'muted', style: 'margin:0;font-size:12.5px'}, t('ai_never')));
@@ -1425,47 +1479,57 @@ function aiPanel() {
         r.servers.map(x => h('div', {class: 'muted', style: 'font-size:12.5px'}, h('b', null, x.name), '  ', x.summary || '—'))) : null,
       h('p', {class: 'muted num', style: 'margin:10px 0 0;font-size:11.5px'}, t('ai_at') + ' ' + fmt.time(res.at))].filter(Boolean));
   };
-  const get = async body => { try { draw(await api('aicheck', body)); } catch (e) { if (seq === S.viewSeq && box.isConnected) { box.className = ''; box.style.height = ''; box.replaceChildren(retryBox(e.message, () => get(body))); } } };
+  const get = async body => {
+    if (!current()) return;
+    const sequence = ++request;
+    try { const result = await api('aicheck', body); if (sequence === request) draw(result); }
+    catch (e) { if (sequence === request && current() && box.isConnected) { box.className = ''; box.style.height = ''; box.replaceChildren(retryBox(e.message, () => get(body))); } }
+  };
   btn.onclick = async () => { btn.disabled = true; box.className = 'skeleton'; box.style.height = '120px'; await get({}); btn.disabled = false; };
   get();
   return panel(t('ai'), t('ai_tip'), btn, box);
 }
 function securityPanel() {
-  const seq = S.viewSeq, totpBox = h('div', {class: 'stack'}), histBox = h('div', {class: 'skeleton', style: 'height:120px'}), sessBox = h('div');
+  const page = pageCurrent('system'), totpBox = h('div', {class: 'stack'}), histBox = h('div', {class: 'skeleton', style: 'height:120px'}), sessBox = h('div');
+  let request = 0;
   const fill = async () => {
+    if (!page()) return;
+    const sequence = ++request, current = () => page() && sequence === request && histBox.isConnected;
     let r;
     try { r = await api('security'); }
-    catch (e) { if (seq === S.viewSeq && histBox.isConnected) { histBox.className = ''; histBox.style.height = ''; histBox.replaceChildren(retryBox(e.message, fill)); } return; }
-    if (seq !== S.viewSeq || !histBox.isConnected) return;
+    catch (e) { if (current()) { histBox.className = ''; histBox.style.height = ''; histBox.replaceChildren(retryBox(e.message, fill)); } return; }
+    if (!current()) return;
     // two-step verification
     const on = r.totp;
     const enable = async btn => {
+      if (!current()) return;
       btn.disabled = true;
-      let g; try { g = await api('totp'); } catch (e) { btn.disabled = false; return err(e); }
-      if (seq !== S.viewSeq || !totpBox.isConnected) return;
+      let g; try { g = await api('totp'); } catch (e) { if (current()) { btn.disabled = false; err(e); } return; }
+      if (!current() || !totpBox.isConnected) return;
       const code = h('input', {type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '12', class: 'otp', placeholder: '000000'});
       const ok = h('button', {class: 'btn primary'}, icon('check'), t('totp_confirm'));
-      ok.onclick = async () => { ok.disabled = true; try { await api('totp', {secret: g.secret, code: code.value.replace(/\s+/g, '')}); toast(t('totp_on')); await load(); fill(); } catch (e) { err(e); ok.disabled = false; code.select(); } };
+      ok.onclick = async () => { if (!current()) return; ok.disabled = true; try { await api('totp', {secret: g.secret, code: code.value.replace(/\s+/g, '')}); if (!current()) return; toast(t('totp_on')); await load(); if (current()) fill(); } catch (e) { if (current()) { err(e); ok.disabled = false; code.select(); } } };
       code.onkeydown = e => { if (e.key === 'Enter') ok.click(); };
       totpBox.replaceChildren(h('p', {class: 'muted', style: 'margin:0;font-size:12.5px;line-height:1.8'}, t('totp_scan')),
         h('div', {class: 'totp-setup'}, h('img', {class: 'qr', alt: 'QR', src: 'api/qr?text=' + encodeURIComponent(g.uri)}),
           h('div', {class: 'stack'}, h('div', {class: 'creds', style: 'letter-spacing:.12em'}, g.secret.replace(/(.{4})/g, '$1 ').trim()),
-            field(t('totp_code'), code), h('div', {style: 'display:flex;gap:8px'}, ok, h('button', {class: 'btn ghost', onclick: fill}, t('cancel'))))));
+            field(t('totp_code'), code), h('div', {style: 'display:flex;gap:8px'}, ok, h('button', {class: 'btn ghost', onclick: () => { if (current()) fill(); }}, t('cancel'))))));
       code.focus();
     };
     const tb = h('button', {class: 'btn' + (on ? '' : ' primary')}, icon('shield'), t(on ? 'totp_disable' : 'totp_enable'));
     tb.onclick = async () => {
+      if (!current()) return;
       if (!on) return enable(tb);
       const pw = await modal({title: t('totp_disable'), text: t('totp_pw'), input: true, type: 'password', confirm: t('totp_disable'), danger: true});
-      if (pw == null) return;
+      if (pw == null || !current()) return;
       tb.disabled = true;
-      try { await api('totp', {off: true, password: pw}); toast(t('saved')); await load(); fill(); } catch (e) { err(e); tb.disabled = false; }
+      try { await api('totp', {off: true, password: pw}); if (!current()) return; toast(t('saved')); await load(); if (current()) fill(); } catch (e) { if (current()) { err(e); tb.disabled = false; } }
     };
     totpBox.replaceChildren(h('div', {class: 'sec-row'}, h('div', {class: 'sec-ic' + (on ? ' on' : '')}, icon('shield')),
       h('div', {style: 'flex:1;min-width:0'}, h('b', null, t('totp'), ' ', chip(on ? 'ok' : 'off', t(on ? 'totp_on' : 'totp_off'))), h('p', {class: 'muted'}, t('totp_tip'))), tb));
     // sessions
     const lo = h('button', {class: 'btn sm'}, icon('out'), t('logout_others'));
-    lo.onclick = async () => { lo.disabled = true; try { await api('security', {logout_others: true}); toast(t('saved')); fill(); } catch (e) { err(e); lo.disabled = false; } };
+    lo.onclick = async () => { if (!current()) return; lo.disabled = true; try { await api('security', {logout_others: true}); if (!current()) return; toast(t('saved')); fill(); } catch (e) { if (current()) { err(e); lo.disabled = false; } } };
     sessBox.replaceChildren(h('div', {class: 'sec-row'}, h('div', {class: 'sec-ic'}, icon('users')),
       h('div', {style: 'flex:1'}, h('b', null, t('sessions')), h('p', {class: 'muted'}, h('b', {class: 'num'}, r.sessions))), r.sessions > 1 ? lo : null));
     // sign-in history
@@ -1485,6 +1549,9 @@ function securityPanel() {
 }
 
 function drawSystem() {
+  const current = pageCurrent('system', true);
+  if (!current()) return;
+  const redraw = () => { if (current()) return drawSystem(); };
   const d = S.data, tg = d.settings.tg_ready;
   const docBox = h('div', null, h('div', {class: 'empty-state'}, h('span', {class: 'es-ic'}, icon('pulse')), h('p', null, t('doctor_tip')))),
     docBtn = h('button', {class: 'btn primary'}, icon('pulse'), t('doctor_run'));
@@ -1496,12 +1563,13 @@ function drawSystem() {
   const tgIntro = d.settings.tg_repair_needed ? t('tg_repair') : t('tg_tip');
   const tgCb = k => { const e = h('input', {type: 'checkbox', checked: !!d.settings[k]}); e.onchange = () => saveSettings({[k]: e.checked}); return check(t(k), e); };
   const tgOffBtn = h('button', {class: 'btn sm'}, t('tg_off'));
-  tgOffBtn.onclick = async () => { tgOffBtn.disabled = true; try { await api('telegram', {off: true}); await load(); drawSystem(); } catch (e) { err(e); tgOffBtn.disabled = false; } };
+  tgOffBtn.onclick = async () => { if (!current()) return; tgOffBtn.disabled = true; try { await api('telegram', {off: true}); if (!current()) return; await load(); if (!current()) return; redraw(); } catch (e) { if (current()) err(e); tgOffBtn.disabled = false; } };
   const tgConnBtn = h('button', {class: 'btn'}, t('tg_connect'));
   tgConnBtn.onclick = async () => {
+    if (!current()) return;
     tgConnBtn.disabled = true;
-    try { await api('telegram', {token: tgTok.value.trim(), challenge: tgPairCode}); S.tgPairCode = null; toast(t('tg_on')); await load(); drawSystem(); }
-    catch (e) { toast(e.message === 'no_chat' ? t('tg_no_chat') : e.message === 'bad_token' ? t('tg_bad') : e.message, 'err'); tgConnBtn.disabled = false; }
+    try { await api('telegram', {token: tgTok.value.trim(), challenge: tgPairCode}); if (!current()) return; S.tgPairCode = null; toast(t('tg_on')); await load(); if (!current()) return; redraw(); }
+    catch (e) { if (current()) toast(e.message === 'no_chat' ? t('tg_no_chat') : e.message === 'bad_token' ? t('tg_bad') : e.message, 'err'); tgConnBtn.disabled = false; }
   };
   const tgBody = tg ? h('div', {class: 'stack'}, h('div', null, chip('ok', t('tg_on'))), h('p', {class: 'muted', style: 'margin:0;font-size:12.5px;line-height:1.8'}, t('tg_cmds')),
       tgCb('tg_bot'), tgCb('tg_backup'), h('div', null, tgOffBtn))
@@ -1512,26 +1580,30 @@ function drawSystem() {
   const pw = {user: h('input', {type: 'text', value: d.settings.admin_user}), old: h('input', {type: 'password', autocomplete: 'current-password'}), nw: h('input', {type: 'password', autocomplete: 'new-password'})};
   const pwBtn = h('button', {class: 'btn'}, icon('lock'), t('save'));
   pwBtn.onclick = async () => {
+    if (!current()) return;
     pwBtn.disabled = true;
-    try { await api('password', {username: pw.user.value, old: pw.old.value, new: pw.nw.value}); toast(t('saved')); pw.old.value = pw.nw.value = ''; }
-    catch (e) { err(e); } finally { pwBtn.disabled = false; }
+    try { await api('password', {username: pw.user.value, old: pw.old.value, new: pw.nw.value}); if (!current()) return; toast(t('saved')); pw.old.value = pw.nw.value = ''; }
+    catch (e) { if (current()) err(e); } finally { pwBtn.disabled = false; }
   };
   const restore = h('input', {type: 'file', accept: '.json', hidden: true});
   restore.onchange = async () => {
     const f = restore.files[0]; if (!f) return;
     try {
       if (!await confirmBox(t('q_restore'), t('confirm_restore'), {danger: true, confirm: t('restore')})) return;
-      await api('restore', JSON.parse(await f.text())); toast(t('restore_ok')); await renderShell();
-    } catch (er) { err(er); }
+      const body = JSON.parse(await f.text());
+      if (!current()) return;
+      await api('restore', body); if (!current()) return; toast(t('restore_ok')); await renderShell();
+    } catch (er) { if (current()) err(er); }
     finally { restore.value = ''; }
   };
   const rulesBtn = h('button', {class: 'btn sm'}, icon('refresh'), t('rules_refresh'));
-  rulesBtn.onclick = async () => { rulesBtn.disabled = true; try { await api('rules-refresh', {}); toast('…'); } catch (e) { err(e); } finally { rulesBtn.disabled = false; } };
+  rulesBtn.onclick = async () => { if (!current()) return; rulesBtn.disabled = true; try { await api('rules-refresh', {}); if (current()) toast('…'); } catch (e) { if (current()) err(e); } finally { rulesBtn.disabled = false; } };
   const restartBtn = h('button', {class: 'btn sm'}, icon('bolt'), t('restart'));
   restartBtn.onclick = async () => {
     if (!await confirmBox(t('q_restart'), t('restart_tip'), {confirm: t('restart_ok')})) return;
+    if (!current()) return;
     restartBtn.disabled = true;
-    try { await api('restart', {}); toast(t('saved')); } catch (e) { err(e); } finally { restartBtn.disabled = false; }
+    try { await api('restart', {}); if (current()) toast(t('saved')); } catch (e) { if (current()) err(e); } finally { restartBtn.disabled = false; }
   };
   $('view').replaceChildren(h('section', {class: 'page'},
     h('div', {class: 'grid g-2-1'},
