@@ -407,6 +407,72 @@ class RuleMirrorHealth(tu.Base):
         self.assertEqual(res['key'], 'rules_age')
 
 
+class _FakeTls:
+    def __init__(self, chunks):
+        self._chunks = iter(chunks)
+
+    def sendall(self, data):
+        pass
+
+    def recv(self, n):
+        return next(self._chunks, b'')
+
+    def close(self):
+        pass
+
+
+class MonitorProbeFraming(unittest.TestCase):
+    """#193: probe must read complete headers across recv splits and skip interim 1xx responses."""
+
+    def _run_probe(self, chunks, path='/'):
+        tls = _FakeTls(chunks)
+        sock = mock.MagicMock()
+        ctx = mock.MagicMock()
+        ctx.wrap_socket.return_value = tls
+        with mock.patch.object(monitor.socket, 'getaddrinfo',
+                               return_value=[(socket.AF_INET, socket.SOCK_STREAM, 0, '', ('198.51.100.1', 443))]), \
+             mock.patch.object(monitor.socket, 'create_connection', return_value=sock), \
+             mock.patch.object(monitor.ssl, 'create_default_context', return_value=ctx):
+            return monitor.probe('example.com', path, socket.AF_INET)
+
+    def test_split_status_line_across_every_boundary(self):
+        resp = b'HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n'
+        for i in range(1, len(resp)):
+            with self.subTest(split=i):
+                r = self._run_probe([resp[:i], resp[i:]])
+                self.assertEqual((r['ok'], r['status']), (True, 204))
+
+    def test_interim_1xx_responses_are_skipped_for_final_status(self):
+        r = self._run_probe([b'HTTP/1.1 100 Continue\r\n\r\n', b'HTTP/1.1 103 Early Hints\r\nLink: <a>\r\n\r\n',
+                             b'HTTP/1.1 200 OK\r\n\r\n'])
+        self.assertEqual((r['ok'], r['status']), (True, 200))
+
+        # 100 Continue followed by 503 must report failure, not 100 success.
+        r = self._run_probe([b'HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 503 Service Unavailable\r\n\r\n'])
+        self.assertEqual((r['ok'], r['status']), (False, 503))
+
+        # 100 Continue followed by EOF with no final response fails cleanly.
+        r = self._run_probe([b'HTTP/1.1 100 Continue\r\n\r\n'])
+        self.assertFalse(r['ok'])
+        self.assertIn('error', r)
+
+    def test_trace_body_after_interim_headers_extracts_loc(self):
+        r = self._run_probe([
+            b'HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nfl=1\n',
+            b'loc=JP\n',
+        ], path='/cdn-cgi/trace')
+        self.assertEqual((r['ok'], r['status'], r.get('loc')), (True, 200, 'JP'))
+
+    def test_oversized_headers_and_bad_status_fail_bounded(self):
+        r = self._run_probe([b'HTTP/1.1 200 OK\r\nX-Pad: ' + b'a' * 20000 + b'\r\n\r\n'])
+        self.assertFalse(r['ok'])
+        r = self._run_probe([b'NOT_HTTP 200 OK\r\n\r\n'])
+        self.assertFalse(r['ok'])
+        r = self._run_probe([b'HTTP/1.1 403 Forbidden\r\n\r\n'])
+        self.assertEqual((r['ok'], r['status']), (False, 403))
+
+
+
 
 
 
