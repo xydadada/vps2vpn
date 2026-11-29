@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
 import threading
 import urllib.request
@@ -122,8 +123,45 @@ def _version(v):
     return t + (0,) * (4 - len(t))
 
 
-def _platform(m):
-    return m.group(2) or m.group(3)
+def _slot(name):
+    return name[SELF_UPDATING.fullmatch(name).end(1):]
+
+
+def cached_signature_ok(folder, name):
+    if not SELF_UPDATING.fullmatch(name):
+        return False
+    try:
+        if any(os.path.islink(os.path.join(folder, n)) for n in (name, name + '.sig')):
+            return False
+        flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+        with os.fdopen(os.open(os.path.join(folder, name), flags), 'rb') as installer, \
+                os.fdopen(os.open(os.path.join(folder, name + '.sig'), flags), 'rb') as signature:
+            before, sig_before = os.fstat(installer.fileno()), os.fstat(signature.fileno())
+            if (not stat.S_ISREG(before.st_mode) or not stat.S_ISREG(sig_before.st_mode)
+                    or not 0 < before.st_size <= MAX_INSTALLER or sig_before.st_size > MAX_SIG):
+                return False
+            sig = signature.read(MAX_SIG + 1)
+            if len(sig) > MAX_SIG:
+                return False
+            digest, size = hashlib.sha256(), 0
+            while True:
+                chunk = installer.read(65536)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > MAX_INSTALLER:
+                    return False
+                digest.update(chunk)
+            after, sig_after = os.fstat(installer.fileno()), os.fstat(signature.fileno())
+            identity = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+            if identity(before) != identity(after) or identity(sig_before) != identity(sig_after):
+                return False
+            if (identity(after) != identity(os.stat(os.path.join(folder, name), follow_symlinks=False))
+                    or identity(sig_after) != identity(os.stat(os.path.join(folder, name + '.sig'), follow_symlinks=False))):
+                return False
+            return size == before.st_size and signature_ok(name, digest.hexdigest(), size, sig)
+    except (OSError, ValueError):
+        return False
 
 
 def _get(url, limit, timeout=30):
@@ -214,31 +252,41 @@ def sync(s, log=print, folder=None, api=RELEASE_API):
                 wanted[name] = _version(m.group(1))
         if not wanted:
             return None
-        newest = max(wanted.values())
-        held = held_version(folder)
-        if held is not None and held > newest:
-            return None
         # One platform's installer at newest does not mean its siblings arrived. Each build (the name after its
         # version) counts as here when this folder holds it signed at that version, however it is written
         # (1.0 = 1.0.0).
-        have = {}
+        have, highest = {}, {}
+        owned = set(_manifest(folder))
+        for n in owned:
+            m = SELF_UPDATING.fullmatch(n)
+            if m:
+                highest[_slot(n)] = max(highest.get(_slot(n), ()), _version(m.group(1)))
         try:
             names = os.listdir(folder)
         except OSError:
             names = []
         for n in names:
             m = SELF_UPDATING.fullmatch(n)
-            if m and os.path.isfile(os.path.join(folder, n + '.sig')):
-                slot = n[m.end(1):]
-                have[slot] = max(have.get(slot, ()), _version(m.group(1)))
+            if m and (n in owned or os.path.isfile(os.path.join(folder, n + '.sig'))):
+                slot, version = _slot(n), _version(m.group(1))
+                highest[slot] = max(highest.get(slot, ()), version)
+                if cached_signature_ok(folder, n):
+                    have[slot] = max(have.get(slot, ()), version)
+        latest_slots = {}
+        for name, version in wanted.items():
+            latest_slots[_slot(name)] = max(latest_slots.get(_slot(name), ()), version)
         missing = {name for name, v in wanted.items()
-                   if v == newest and have.get(name[SELF_UPDATING.fullmatch(name).end(1):], ()) < newest}
+                   if v == latest_slots[_slot(name)] and have.get(_slot(name), ()) < v
+                   and highest.get(_slot(name), ()) <= v}
         if not missing:
             return None
         os.makedirs(folder, exist_ok=True)
         published = []
         failed = False
         for name in sorted(missing):
+            if name not in owned and any(os.path.lexists(os.path.join(folder, n)) for n in (name, name + '.sig')):
+                log('client update %s: an unmanaged file already exists; left unchanged' % name)
+                continue
             # Each platform on its own: one that fails must neither hold back the others nor leave what was
             # already published out of the manifest (which is what later syncs clean up by).
             try:
@@ -257,6 +305,7 @@ def sync(s, log=print, folder=None, api=RELEASE_API):
             try:
                 paths.write_atomic(sig_tmp, sig.strip() + '\n')
                 os.chmod(tmp, 0o600)
+                _save_manifest(folder, _manifest(folder) + [name])
                 os.replace(tmp, os.path.join(folder, name))
                 os.replace(sig_tmp, os.path.join(folder, name + '.sig'))
             except OSError as e:
@@ -280,11 +329,11 @@ def sync(s, log=print, folder=None, api=RELEASE_API):
         # Remove only what an earlier sync brought in and this one superseded, on the platforms it published:
         # a release with no Android build (or one whose APK failed this time) leaves the older APK in place.
         mine = _manifest(folder)
-        renewed = {_platform(SELF_UPDATING.fullmatch(n)) for n in published}
+        renewed = {_slot(n): _version(SELF_UPDATING.fullmatch(n).group(1)) for n in published}
         keep = []
         for n in mine:
             m = SELF_UPDATING.fullmatch(n)
-            if n in published or not m or _platform(m) not in renewed or _version(m.group(1)) >= newest:
+            if n in published or not m or _slot(n) not in renewed or _version(m.group(1)) >= renewed[_slot(n)]:
                 keep.append(n)
                 continue
             for p in (n, n + '.sig'):
