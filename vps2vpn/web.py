@@ -1756,7 +1756,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     members.check_password(pw)
                 except members.Refused as e:
                     return self.json({'error': str(e)}, 400)
-            db.update_user(uid, login_hash=secure.hash_password(pw) if pw else '')
+            # set by the admin: not something a holder of the link could have chosen
+            db.update_user(uid, login_hash=secure.hash_password(pw) if pw else '', login_by_link=0)
             db.end_member_session(None, uid)
             return self.json({'ok': True})
         else:
@@ -2041,7 +2042,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with db.transaction():
                 stale = not self._member_auth_current(u, by_link)
                 if not stale:
-                    db.update_user(u['id'], login_hash=new_hash)
+                    # Through the link, anyone holding it could have chosen this password: a new link asked for
+                    # through the link ends it (db.rotate_user). Changed with the old one, it keeps the old mark:
+                    # knowing a password the link set proves no more than the link did.
+                    if by_link:
+                        db.update_user(u['id'], login_hash=new_hash, login_by_link=1)
+                    else:
+                        db.update_user(u['id'], login_hash=new_hash)
                     db.end_member_session(None, u['id'])
                     if not by_link:
                         fresh['Set-Cookie'] = self.member_cookie(db.new_member_session(u['id']))
@@ -2068,7 +2075,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with db.transaction():
                 stale = not self._member_auth_current(u, by_link)
                 if not stale:
-                    db.rotate_user(u['id'])
+                    cleared = db.rotate_user(u['id'], by_link=by_link)
                     devices.forget_others(u['id'], self.headers.get('X-V2V-Device', '').strip().lower())
                     nu = db.user(u['id'])
                     headers = None if by_link else {'Set-Cookie': self.member_cookie(db.new_member_session(u['id']))}
@@ -2076,8 +2083,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.json({'error': 'account credentials changed; retry'}, 409)
             apply_async()
             jobs.log('%s changed their own subscription link' % nu['name'])
-            return self.json({'ok': True, 'sub_url': '%s/s/%s' % (self.base_url(s), nu['sub_token']),
-                              'base': '/s/%s/' % nu['sub_token'] if by_link else ''}, headers=headers)
+            return self.json(dict({'ok': True, 'sub_url': '%s/s/%s' % (self.base_url(s), nu['sub_token']),
+                                   'base': '/s/%s/' % nu['sub_token'] if by_link else ''},
+                                  **({'login_cleared': True} if cleared else {})), headers=headers)
         if api == 'report':
             # Sent by the vps2vpn app when a line keeps failing (or works again); shown to the admin.
             try:
@@ -2201,7 +2209,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     wait = 0 if stale else devices.kick_allowed(u['id'])
                     if not stale and not wait:
                         keep = this or str(d.get('device_id') or '').strip().lower()
-                        db.rotate_user(u['id'])
+                        cleared = db.rotate_user(u['id'], by_link=by_link)
                         nu = db.user(u['id'])
                         devices.forget_others(u['id'], keep)
                         headers = None if by_link else {'Set-Cookie': self.member_cookie(db.new_member_session(u['id']))}
@@ -2212,11 +2220,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.json({'error': 'too many new links, wait an hour', 'code': 'rate_limited'}, 429,
                                      headers={'Retry-After': str(wait)})
                 if by_link:
-                    devices.remember_kick(old, rid, u['id'], nu['sub_token'])
+                    devices.remember_kick(old, rid, u['id'], nu['sub_token'], login_cleared=cleared)
             apply_async()
             jobs.log('%s changed their own subscription link (kick other devices)' % nu['name'])
-            return self.json({'ok': True, 'sub_url': '%s/s/%s' % (self.base_url(s), nu['sub_token']),
-                              'base': '/s/%s/' % nu['sub_token'] if by_link else ''}, headers=headers)
+            return self.json(dict({'ok': True, 'sub_url': '%s/s/%s' % (self.base_url(s), nu['sub_token']),
+                                   'base': '/s/%s/' % nu['sub_token'] if by_link else ''},
+                                  **({'login_cleared': True} if cleared else {})), headers=headers)
         m = re.fullmatch(r'devices/([0-9a-f-]{36})/(revoke|unrevoke)', api)
         if m and devices.UUID_RE.fullmatch(m.group(1)):
             if not devices.set_revoked(u['id'], m.group(1), m.group(2) == 'revoke'):
@@ -2235,12 +2244,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.not_found()
             if not isinstance(rid, str) or not devices.REQUEST_ID_RE.fullmatch(rid):
                 return self.not_found()
-        hit = devices.replayed_kick(old_token, rid)
+        hit = devices.replayed_kick(old_token, rid, with_cleared=True)
         cur = db.user(hit[0]) if hit else None
         if not cur or cur['sub_token'] != hit[1]:
             return self.not_found()
-        return self.json({'ok': True, 'sub_url': '%s/s/%s' % (self.base_url(s), cur['sub_token']),
-                          'base': '/s/%s/' % cur['sub_token'], 'replayed': True})
+        return self.json(dict({'ok': True, 'sub_url': '%s/s/%s' % (self.base_url(s), cur['sub_token']),
+                               'base': '/s/%s/' % cur['sub_token'], 'replayed': True},
+                              **({'login_cleared': True} if hit[2] else {})))
 
     def member_view(self, s, u, by_link):
         base = self.base_url(s)

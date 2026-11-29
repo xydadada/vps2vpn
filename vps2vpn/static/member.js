@@ -42,7 +42,7 @@ const T = {
     expiring: '账号将在 {d} 天后到期（{date}），需要续期请联系管理员。', low: '流量即将用完：仅剩 {left}。', slowed: '本期流量已用完，已降速到 {mbps} Mbps，下次重置或增加流量后恢复。', slowed_nr: '流量已用完，已降速到 {mbps} Mbps。这个账号不按月重置，增加流量后恢复：可以在下方申请，或联系管理员。', capped: '这个账号限速 {mbps} Mbps。',
     security: '账号安全', rotate: '更换订阅链接', rotate_tip: '链接不慎发给了他人？更换后旧链接立即失效，每台设备都需要重新导入。',
     rotate_q: '更换后旧链接立即失效，所有设备都需要重新导入。', rotated: '已更换，请重新导入到 App',
-    rotate_q_link: '更换后，当前页面的网址也会失效。如果还没有设置密码，建议先在上方设置；否则请务必保存好新链接。',
+    rotate_q_link: '更换后，当前页面的网址也会失效，请务必保存好新链接。通过链接设置的登录密码也会一起作废，需要在新页面重新设置。',
     new_link: '新的订阅链接', new_link_tip: '旧链接已失效。请复制并保存新链接，然后在每台设备上重新导入。', copy_short: '复制', close: '关闭',
     wx: '在微信 / QQ 中无法打开 App。请点击右上角 ···，选择「在浏览器打开」；或点击「复制订阅链接」，再到 App 中导入。'
   },
@@ -85,7 +85,7 @@ const T = {
     expiring: 'The account expires in {d} days ({date}); ask the admin to extend it.', low: 'Almost out of data: {left} left.', slowed: 'This period\'s data is used up: slowed down to {mbps} Mbps until the next reset or more data.', slowed_nr: 'The data is used up: slowed down to {mbps} Mbps. This account has no monthly reset; more data brings full speed back (ask below or ask the admin).', capped: 'This account is limited to {mbps} Mbps.',
     security: 'Account security', rotate: 'New subscription link', rotate_tip: 'Shared your link by mistake? Get a new one; the old link stops working at once. Re-import it on every device.',
     rotate_q: 'The old link stops working immediately and every device must re-import.', rotated: 'Done. Import the new link into your apps.',
-    rotate_q_link: 'The address of this very page stops working too. Set a password above first if you have none, or make sure to save the new link.',
+    rotate_q_link: 'The address of this very page stops working too, so save the new link. A password set through a link is cleared as well; set it again on the new page.',
     new_link: 'Your new subscription link', new_link_tip: 'The old link no longer works. Copy and keep this one, and re-import it on every device.', copy_short: 'Copy', close: 'Close',
     wx: 'Apps cannot be opened from inside WeChat / QQ. Tap ··· at the top right and choose "Open in browser", or copy the subscription link into your app.'
   }

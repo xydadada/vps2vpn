@@ -103,7 +103,10 @@ MIGRATIONS = {
               ('speed_mbps', 'REAL NOT NULL DEFAULT 0'),             # speed cap at all times (0 = none)
               ('throttle_mbps', 'REAL NOT NULL DEFAULT 0'),          # quota used up: slow down to this (0 = stop)
               ('throttled', 'INTEGER NOT NULL DEFAULT 0'),           # ...and it is slowed down right now
-              ('extra_gb', 'REAL NOT NULL DEFAULT 0')],              # approved top-up for the current period only
+              ('extra_gb', 'REAL NOT NULL DEFAULT 0'),               # approved top-up for the current period only
+              # 1: the member-centre password was set through the subscription link (anyone holding the link can do
+              # that), so a new link asked for through the link ends it too (0.2.53)
+              ('login_by_link', 'INTEGER NOT NULL DEFAULT 0')],
     'invites': [('servers', "TEXT NOT NULL DEFAULT ''"),           # what accounts made with the code get
                 ('speed_mbps', 'REAL NOT NULL DEFAULT 0'),
                 ('throttle_mbps', 'REAL NOT NULL DEFAULT 0')],
@@ -524,7 +527,7 @@ def update_user(uid, **kv):
     for k, v in kv.items():
         if k not in USER_FIELDS + ('disabled_reason', 'used_up', 'used_down', 'last_reset', 'last_seen', 'login_hash',
                                    'invited_by', 'invite_deduct', 'remote_id', 'uuid', 'hy2_pass', 'paused_until', 'extra_gb',
-                                   'throttled'):
+                                   'throttled', 'login_by_link'):
             raise KeyError(k)
         sets.append(k + '=?')
         args.append(v)
@@ -581,8 +584,12 @@ def record_sub_fetch(u, ua, now=None):
     return True
 
 
-def rotate_user(uid):
+def rotate_user(uid, by_link=False):
     """Rotate account secrets and revoke all old member sessions atomically.
+
+    `by_link`: the new link was asked for with the old link itself (the member's link page, the app's kick). Whoever
+    else holds the old link could have set the member-centre password through it, so a password set that way ends
+    too; otherwise they would sign in by name and read the new link. Returns True when it did.
 
     A stolen subscription token grants access to the link-based member area,
     including password setup and login. Rotating only the URL/proxy keys
@@ -592,6 +599,10 @@ def rotate_user(uid):
         c.execute('UPDATE users SET uuid=?, hy2_pass=?, sub_token=? WHERE id=?',
                   (secure.new_uuid(), secure.token(18), secure.token(18), uid))
         c.execute('DELETE FROM member_sessions WHERE user_id=?', (uid,))
+        cleared = by_link and c.execute(
+            "UPDATE users SET login_hash='', login_by_link=0 WHERE id=? AND login_by_link=1 AND login_hash!=''",
+            (uid,)).rowcount > 0
+    return bool(cleared)
 
 
 def delete_user(uid):
@@ -861,7 +872,7 @@ def export_all():
 IMPORT_DEFAULTS = {'enabled': 1, 'note': '', 'disabled_reason': '', 'last_reset': '', 'login_hash': '', 'sub_ua': '',
                    'servers': '', 'extra_gb': 0}
 _IMPORT_INT = ('expire_at', 'reset_day', 'used_up', 'used_down', 'enabled', 'last_seen', 'created_at', 'invited_by',
-               'remote_id', 'max_ips', 'paused_until', 'expire_after_days', 'sub_fetched_at', 'throttled')
+               'remote_id', 'max_ips', 'paused_until', 'expire_after_days', 'sub_fetched_at', 'throttled', 'login_by_link')
 _IMPORT_REAL = ('quota_gb', 'invite_deduct', 'speed_mbps', 'throttle_mbps', 'extra_gb')
 _IMPORT_TEXT = ('name', 'uuid', 'hy2_pass', 'sub_token', 'disabled_reason', 'note', 'last_reset', 'login_hash',
                 'sub_ua', 'servers')
@@ -1017,6 +1028,8 @@ def _check_import_user(u, i):
         raise ValueError('user %d: invalid enabled or reset day' % i)
     if u.get('throttled', 0) not in (0, 1):
         raise ValueError('user %d: invalid throttled' % i)
+    if u.get('login_by_link', 0) not in (0, 1):
+        raise ValueError('user %d: invalid login_by_link' % i)
     _check_import_limits(u, 'user %d' % i)
 
 
@@ -1092,7 +1105,8 @@ def import_all(data):
     cols = ('id', 'name', 'uuid', 'hy2_pass', 'sub_token', 'quota_gb', 'expire_at', 'reset_day', 'used_up',
             'used_down', 'enabled', 'disabled_reason', 'note', 'last_seen', 'last_reset', 'created_at',
             'login_hash', 'invited_by', 'invite_deduct', 'remote_id', 'max_ips', 'paused_until', 'expire_after_days',
-            'sub_fetched_at', 'sub_ua', 'servers', 'speed_mbps', 'throttle_mbps', 'throttled', 'extra_gb')
+            'sub_fetched_at', 'sub_ua', 'servers', 'speed_mbps', 'throttle_mbps', 'throttled', 'extra_gb',
+            'login_by_link')
     table_cols = {'invites': INVITE_COLS, 'requests': REQUEST_COLS}
     with transaction() as c:
         c.execute('DELETE FROM settings')
