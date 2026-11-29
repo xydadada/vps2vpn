@@ -8,6 +8,7 @@
 # Without a checkout next to it, the panel code is the latest tagged release, checked against the
 # release's SHA256 file before anything is unpacked. Developers can opt in to an unverified branch:
 #   V2V_REF=main bash install.sh
+# If the release cannot be downloaded with its checksum, nothing is installed unless V2V_ALLOW_UNVERIFIED=1.
 # Every upgrade first snapshots the database and the previous code (last 3 kept) and prints how to roll back.
 #
 # Supported: Debian 11+, Ubuntu 20.04+, RHEL/Rocky/Alma/CentOS Stream 8+, Fedora, openSUSE, Arch; x86_64 and arm64.
@@ -18,6 +19,13 @@ HYSTERIA_VERSION="app/v2.14.0"
 SINGBOX_VERSION="v1.14.4"   # TUIC v5 server; release hashes pinned below (sing-box publishes no checksum file)
 SINGBOX_SHA256_amd64="699a1b510aa4396b2176d32d1181920399ebf1e267835da6f3b598d0f7c24968"
 SINGBOX_SHA256_arm64="436441f76ee2f7fe21b5b2d426d3cb261a480455a704865789ad533e4273ec26"
+# Xray and Hysteria are pinned too: their checksum files come from the same release as the binary, so on their own
+# they only catch a damaged download, not a replaced one. Bumping XRAY_VERSION / HYSTERIA_VERSION means updating
+# these four values (sha256 of Xray-linux-64.zip / Xray-linux-arm64-v8a.zip, hysteria-linux-amd64 / -arm64).
+XRAY_SHA256_amd64="23cd9af937744d97776ee35ecad4972cf4b2109d1e0fe6be9930467608f7c8ae"
+XRAY_SHA256_arm64="4d30283ae614e3057f730f67cd088a42be6fdf91f8639d82cb69e48cde80413c"
+HYSTERIA_SHA256_amd64="fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2"
+HYSTERIA_SHA256_arm64="e7c52241299fe85aba11e9d36e85d8d88ddbb5799ac0e33d272219d20e313bab"
 REPO="${V2V_REPO:-xydadada/vps2vpn}"          # where the panel code is downloaded from when not run from a checkout
 PINNED_TAG="v0.2.52"   # release used when GitHub's API cannot be reached; bump it with every release
 REF="${V2V_REF:-${V2V_BRANCH:-}}"   # development only: install this branch/tag/commit instead, UNVERIFIED
@@ -217,6 +225,13 @@ fetch_panel_code() {  # tmp -> panel code unpacked under tmp (tmp/vps2vpn)
       [ -n "$want" ] && [ "$want" = "$got" ] \
         || die "vps2vpn $tag checksum mismatch (expected ${want:-nothing}, got $got): refusing to install it"
       say "checksum OK: $got / 文件校验通过"
+    elif [ "${V2V_ALLOW_UNVERIFIED:-}" != 1 ]; then
+      # A failed download (a network glitch, a GitHub hiccup) must not quietly install code nobody checked, as
+      # root. Unverified fallbacks only when asked for.
+      die "release $tag could not be downloaded with its checksum; nothing was installed. Run the command again in
+  a few minutes. To install an unverified copy anyway:  V2V_ALLOW_UNVERIFIED=1 bash install.sh
+  无法下载带校验的 vps2vpn $tag，没有安装任何东西。请过几分钟再运行一次安装命令。
+  坚持安装未经校验的版本：V2V_ALLOW_UNVERIFIED=1 bash install.sh"
     elif try_fetch "https://github.com/$REPO/archive/refs/tags/$tag.tar.gz" "$tmp/src.tgz"; then
       # releases made before the release workflow existed carry no tarball: use GitHub's archive of the same tag
       warn "release $tag has no $name; installing GitHub's archive of tag $tag, UNVERIFIED (no checksum)"
@@ -325,10 +340,13 @@ install_cores() {
     local base="https://github.com/XTLS/Xray-core/releases/download/$XRAY_VERSION"
     fetch "$base/$XRAY_ASSET" "$tmp/xray.zip"
     fetch "$base/$XRAY_ASSET.dgst" "$tmp/xray.dgst"
-    local want got
-    want=$(grep -i '^SHA2-256=' "$tmp/xray.dgst" | head -1 | awk '{print $2}')
+    local want got listed
+    case "$SB_ARCH" in amd64) want="$XRAY_SHA256_amd64" ;; arm64) want="$XRAY_SHA256_arm64" ;; *) want="" ;; esac
+    listed=$(grep -i '^SHA2-256=' "$tmp/xray.dgst" | head -1 | awk '{print $2}')
     got=$(sha256sum "$tmp/xray.zip" | awk '{print $1}')
-    [ -n "$want" ] && [ "$want" = "$got" ] || die "Xray checksum mismatch (expected $want, got $got)"
+    # the pin decides; the release's own checksum file must agree with it as well
+    [ -n "$want" ] && [ "$want" = "$got" ] && [ "$listed" = "$got" ] \
+      || die "Xray checksum mismatch (pinned ${want:-nothing}, release lists ${listed:-nothing}, got $got)"
     unzip -qo "$tmp/xray.zip" xray geoip.dat geosite.dat -d "$tmp/x"
     install -m 0755 "$tmp/x/xray" "$LIB/xray.new" && mv -f "$LIB/xray.new" "$LIB/xray"
     install -m 0644 "$tmp/x/geoip.dat" "$LIB/geoip.dat"
@@ -341,10 +359,12 @@ install_cores() {
     local base="https://github.com/apernet/hysteria/releases/download/$HYSTERIA_VERSION"
     fetch "$base/$HY_ASSET" "$tmp/hysteria"
     fetch "$base/hashes.txt" "$tmp/hashes.txt"
-    local want got
-    want=$(awk -v f="$HY_ASSET" '{n=$2; sub(/^.*\//, "", n); if (n == f) {print $1; exit}}' "$tmp/hashes.txt")
+    local want got listed
+    case "$SB_ARCH" in amd64) want="$HYSTERIA_SHA256_amd64" ;; arm64) want="$HYSTERIA_SHA256_arm64" ;; *) want="" ;; esac
+    listed=$(awk -v f="$HY_ASSET" '{n=$2; sub(/^.*\//, "", n); if (n == f) {print $1; exit}}' "$tmp/hashes.txt")
     got=$(sha256sum "$tmp/hysteria" | awk '{print $1}')
-    [ -n "$want" ] && [ "$want" = "$got" ] || die "Hysteria checksum mismatch (expected $want, got $got)"
+    [ -n "$want" ] && [ "$want" = "$got" ] && [ "$listed" = "$got" ] \
+      || die "Hysteria checksum mismatch (pinned ${want:-nothing}, release lists ${listed:-nothing}, got $got)"
     install -m 0755 "$tmp/hysteria" "$LIB/hysteria.new" && mv -f "$LIB/hysteria.new" "$LIB/hysteria"
     echo "$HYSTERIA_VERSION" > "$LIB/.hysteria-version"
   fi
