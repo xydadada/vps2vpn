@@ -85,13 +85,29 @@ def package():
 
 
 # --- saved servers (only on this computer) ---------------------------------------------------
-def record_path(host):
-    return os.path.join(RECORDS, re.sub(r'[^A-Za-z0-9._-]', '_', host) + '.json')
+def _split_record_key(host, port=None):
+    if port is not None:
+        return host, int(port or 22)
+    if '__' in host:
+        h, p = host.rsplit('__', 1)
+        if p.isdigit() and 1 <= int(p) <= 65535:
+            return h, int(p)
+    return host, 22
 
 
-def load_record(host):
+def record_key(host, port=22):
+    p = int(port or 22)
+    return host if p == 22 else '%s__%d' % (host, p)
+
+
+def record_path(host, port=None):
+    h, p = _split_record_key(host, port)
+    return os.path.join(RECORDS, re.sub(r'[^A-Za-z0-9._-]', '_', record_key(h, p)) + '.json')
+
+
+def load_record(host, port=None):
     try:
-        with open(record_path(host), encoding='utf-8') as f:
+        with open(record_path(host, port), encoding='utf-8') as f:
             record = json.load(f)
         return record if isinstance(record, dict) else {}
     except (OSError, ValueError):
@@ -136,10 +152,12 @@ def safe_url(url, schemes=None, host=None):
     return url
 
 
-def save_record(host, rec):
+def save_record(host, rec, port=None):
     os.makedirs(RECORDS, exist_ok=True)
     restrict(RECORDS)
-    p = record_path(host)
+    if port is None and isinstance(rec, dict) and rec.get('ssh_port'):
+        port = rec['ssh_port']
+    p = record_path(host, port)
     fd, tmp = tempfile.mkstemp(dir=RECORDS, prefix='.tmp-')
     try:
         try:
@@ -162,7 +180,7 @@ def save_record(host, rec):
 def merge_record(job, res):
     """Remember this server. An upgrade has no new password, so the one saved earlier is kept."""
     a = res.get('auto') or {}
-    rec = load_record(job['host'])
+    rec = load_record(job['host'], job.get('port', 22))
     rec.update({k: a[k] for k in ('panel', 'pin', 'join_code', 'name', 'user', 'sub_url', 'qr_url', 'links', 'checks', 'ai')
                 if a.get(k) is not None})
     if rec.get('panel'):
@@ -623,9 +641,10 @@ def run_job(job):
 def finish(job, res, say):
     rec = merge_record(job, res)
     main = load_record(job['main']) if job.get('main') else {}
-    if main and main.get('host') != job['host']:
-        rec['main'] = main['host']
-    job['record_file'] = save_record(job['host'], rec)
+    my_key = record_key(job['host'], job['port'])
+    if main and record_key(main['host'], main.get('ssh_port', 22)) != my_key:
+        rec['main'] = record_key(main['host'], main.get('ssh_port', 22))
+    job['record_file'] = save_record(job['host'], rec, job['port'])
     job['rec'] = rec
     for w in res.get('warnings') or []:
         say('! ' + w)
@@ -733,7 +752,7 @@ drop.onclick=()=>file.click();file.onchange=()=>take(file.files[0]);
 drop.addEventListener('drop',ev=>take(ev.dataTransfer.files[0]));
 (async()=>{try{const r=await fetch('/records?t='+T);if(!r.ok)return;const list=await r.json();if(!list.length)return;const s=q('#main');
  s.append(el('option',{value:'',text:'单独使用（第一台，或不想和别的服务器共用账号）'}));
- list.forEach(x=>{const o=el('option',{value:x.host,text:'加到 '+x.host+' 下面（共用账号和订阅）'+(x.can?'':' —— 没保存它的面板密码，不能自动加')});if(!x.can)o.disabled=true;s.append(o)});
+ list.forEach(x=>{const lb=x.port&&x.port!==22?x.host+':'+x.port:x.host;const o=el('option',{value:x.key||x.host,text:'加到 '+lb+' 下面（共用账号和订阅）'+(x.can?'':' —— 没保存它的面板密码，不能自动加')});if(!x.can)o.disabled=true;s.append(o)});
  q('#mainbox').hidden=false}catch{}})();
 function fallbackCopy(t,done){const a=document.createElement('textarea');a.value=t;a.style.position='fixed';a.style.opacity='0';document.body.append(a);a.select();try{document.execCommand('copy');done()}catch{}finally{a.remove()}}
 function copy(t,b){const done=()=>{if(!b.dataset.orig)b.dataset.orig=b.textContent;b.textContent='已复制';clearTimeout(b._tm);b._tm=setTimeout(()=>{b.textContent=b.dataset.orig},1500)};
@@ -743,7 +762,7 @@ function render(s){const r=s.rec||{},box=q('#res');box.hidden=false;box.replaceC
  // "success" only when it can actually be used; a blocked firewall is the most common beginner trap
  box.append(el('h2',{text:blocked?'⚠️ 装好了，还差一步':'✅ 部署成功'}));
  if(blocked)box.append(el('p',{class:'bad',text:'现在还连不上：有 '+blocked+' 个端口被云服务商的防火墙挡住了。按下面「防火墙检查」里说的放行，再点「我已放行，再检查一次」。'}));
- if(r.main){const m={ok:['ok','已加入主服务器 '+r.main+'：你在那边的订阅里会自动多出这台服务器（在 Clash / Shadowrocket 里点一下“更新订阅”）。'],
+ if(r.main){const ml=(r.main||'').replace(/__(\d+)$/,':$1');const m={ok:['ok','已加入主服务器 '+ml+'：你在那边的订阅里会自动多出这台服务器（在 Clash / Shadowrocket 里点一下“更新订阅”）。'],
   totp:['bad','主服务器开了两步验证，没法自动加入。请打开主服务器面板 → 多服务器 → 粘贴下面的加入码。'],
   wait:['bad',s.join_msg],fail:['bad','没能自动加入主服务器：'+(s.join_msg||'')+' 你可以打开主服务器面板 → 多服务器 → 粘贴下面的加入码。']}[s.join]||['mute',''];
   box.append(el('p',{class:m[0],text:m[1]}));
@@ -852,7 +871,9 @@ class H(http.server.BaseHTTPRequestHandler):
             with open(os.path.join(REPO, 'vps2vpn', 'static', path.rsplit('/', 1)[1]), 'rb') as f:
                 return self.reply(200, f.read(), SHARED_STATIC[path])
         if path == '/records':        # which servers can be the main one (no passwords sent)
-            return self.reply(200, json.dumps([{'host': r['host'], 'can': bool(r.get('admin_password') and r.get('panel'))}
+            return self.reply(200, json.dumps([{'host': r['host'], 'port': int(r.get('ssh_port') or 22),
+                                                'key': record_key(r['host'], r.get('ssh_port') or 22),
+                                                'can': bool(r.get('admin_password') and r.get('panel'))}
                                                for r in load_records()]))
         if path == '/job':
             job = self.job()
@@ -963,7 +984,7 @@ def new_job(host, user, port, main=''):
         return None, BAD_HOST_MSG
     if not re.fullmatch(r'[a-z_][a-z0-9_.-]{0,31}', user) or not port.isdigit() or not 1 <= int(port) <= 65535:
         return None, '用户名或端口格式不对'
-    if main and (main == host or not load_record(main).get('admin_password')):
+    if main and (main == record_key(host, int(port)) or not load_record(main).get('admin_password')):
         return None, '选的主服务器不能用（不能加到它自己下面，或者没保存它的面板密码）'
     return {'state': 'running', 'log': [], 'host': host, 'user': user, 'port': int(port), 'main': main}, ''
 

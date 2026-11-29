@@ -1,19 +1,24 @@
 """0.2.53: deploy/firewall/restore/record fixes (#208, #220, #227).
     python -m unittest tests.test_053_deploy -v"""
+import base64
+import http.client
+import http.server
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
 from tests import test_features as tf
-from tests.test_deploy import INSTALL_SH, TEST_BASH, _posix
+from tests.test_deploy import INSTALL_SH, ROOT_DIR, TEST_BASH, _posix, deploy
 from vps2vpn import db, jobs, paths, system
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -224,6 +229,185 @@ class SnapshotRestoreSafety(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.root, 'lib', 'app', 'vps2vpn.old')))
         self.assertFalse(os.path.exists(os.path.join(self.root, 'lib', 'app', 'vps2vpn.new')))
         self.assertFalse(os.path.exists(os.path.join(self.var, 'vps2vpn.db.restore')))
+
+
+PS_RECORDS_HARNESS = r'''param([string]$Ps1, [string]$Dir)
+$ErrorActionPreference = 'Stop'
+$errs = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($Ps1, [ref]$null, [ref]$errs)
+if ($errs.Count) { throw "deploy.ps1 does not parse: $($errs[0].Message)" }
+$want = 'Restrict-Path', 'Get-RecordKey', 'Get-RecordPath', 'Get-Record', 'Get-Records', 'Merge-Record', 'Save-Record'
+foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+  if ($want -contains $f.Name) { . ([scriptblock]::Create($f.Extent.Text)) }
+}
+$Records = $Dir
+$Server = '203.0.113.10'; $User = 'root'; $Port = 22
+$r22 = Merge-Record ([pscustomobject]@{ cloud = ''; cloud_firewall = ''; auto = [pscustomobject]@{ admin_user = 'admin'; admin_password = 'pw-22'; panel = 'https://203.0.113.10:40022/p/'; join_code = 'v2v1.22' } }) ''
+$f22 = Save-Record $r22
+$Port = 2222
+$r2222a = Merge-Record ([pscustomobject]@{ cloud = ''; cloud_firewall = ''; auto = [pscustomobject]@{ admin_user = 'admin'; admin_password = 'pw-2222'; panel = 'https://203.0.113.10:42222/p/'; join_code = 'v2v1.2222a' } }) ''
+$f2222 = Save-Record $r2222a
+$r2222b = Merge-Record ([pscustomobject]@{ cloud = ''; cloud_firewall = ''; auto = [pscustomobject]@{ panel = 'https://203.0.113.10:42222/p/'; join_code = 'v2v1.2222b' } }) (Get-RecordKey '203.0.113.10' 22)
+$null = Save-Record $r2222b
+$out = [ordered]@{
+  f22 = $f22; f2222 = $f2222; count = (Get-Records).Count
+  pw22 = (Get-Record '203.0.113.10' 22).admin_password
+  pw2222 = (Get-Record '203.0.113.10' 2222).admin_password
+  jc2222 = (Get-Record '203.0.113.10' 2222).join_code
+  main2222 = (Get-Record '203.0.113.10' 2222).main
+  main_loaded = (Get-Record (Get-Record '203.0.113.10' 2222).main).admin_password
+}
+[Console]::Out.WriteLine([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($out | ConvertTo-Json -Compress))))
+'''
+
+
+class RecordKeysByPort(unittest.TestCase):
+    """#227: records on the same host with different SSH ports use <host>__<port>.json (port 22 keeps <host>.json),
+    and deploy-mac.command writes records atomically without clobbering the old record on empty merge."""
+
+    def test_python_deployer_separates_ports_and_supports_main_across_ports(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(deploy, 'RECORDS', d):
+            self.assertTrue(deploy.record_path('203.0.113.10', 22).endswith('203.0.113.10.json'))
+            self.assertTrue(deploy.record_path('203.0.113.10', 2222).endswith('203.0.113.10__2222.json'))
+            self.assertTrue(deploy.record_path('2001:db8::1', 22).endswith('2001_db8__1.json'))
+            self.assertTrue(deploy.record_path('2001:db8::1', 2222).endswith('2001_db8__1__2222.json'))
+
+            j22 = {'host': '203.0.113.10', 'user': 'root', 'port': 22}
+            j2222 = {'host': '203.0.113.10', 'user': 'root', 'port': 2222}
+            p22 = deploy.save_record(j22['host'], deploy.merge_record(j22, {
+                'auto': {'admin_user': 'admin', 'admin_password': 'pw-22', 'panel': 'https://203.0.113.10:40022/p/',
+                         'join_code': 'v2v1.22'}}), j22['port'])
+            p2222 = deploy.save_record(j2222['host'], deploy.merge_record(j2222, {
+                'auto': {'admin_user': 'admin', 'admin_password': 'pw-2222', 'panel': 'https://203.0.113.10:42222/p/',
+                         'join_code': 'v2v1.2222a'}}), j2222['port'])
+            self.assertNotEqual(p22, p2222)
+            # upgrading :2222 without a new password preserves pw-2222 and does not touch :22
+            deploy.save_record(j2222['host'], deploy.merge_record(j2222, {
+                'auto': {'panel': 'https://203.0.113.10:42222/p/', 'join_code': 'v2v1.2222b'}}), j2222['port'])
+            self.assertEqual(deploy.load_record('203.0.113.10', 22)['admin_password'], 'pw-22')
+            self.assertEqual(deploy.load_record('203.0.113.10', 2222)['admin_password'], 'pw-2222')
+            self.assertEqual(deploy.load_record('203.0.113.10', 2222)['join_code'], 'v2v1.2222b')
+            self.assertEqual(len(deploy.load_records()), 2)
+
+            # self-join blocked on same host+port, allowed when ports differ
+            self.assertIsNone(deploy.new_job('203.0.113.10', 'root', '2222', '203.0.113.10__2222')[0])
+            job, err = deploy.new_job('203.0.113.10', 'root', '2222', '203.0.113.10')
+            self.assertEqual(err, '')
+            with mock.patch.object(deploy, 'detect_client', return_value=None), \
+                    mock.patch.object(deploy, 'recheck'):
+                deploy.finish(job, {'auto': {'panel': 'https://203.0.113.10:42222/p/', 'join_code': 'v2v1.2222c'}},
+                              lambda *a: None)
+            self.assertEqual(job['rec']['main'], '203.0.113.10')
+            self.assertEqual(deploy.load_record('203.0.113.10__2222')['admin_password'], 'pw-2222')
+
+            # /records surfaces port + key for main dropdown
+            srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), deploy.H)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                c = http.client.HTTPConnection('127.0.0.1', srv.server_address[1], timeout=10)
+                c.request('GET', '/records?t=' + deploy.TOKEN)
+                items = json.loads(c.getresponse().read())
+                c.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+            self.assertEqual(sorted((x['key'], x['port']) for x in items),
+                             [('203.0.113.10', 22), ('203.0.113.10__2222', 2222)])
+
+    @unittest.skipUnless(os.name == 'nt' and shutil.which('powershell'), 'needs Windows PowerShell')
+    def test_windows_deployer_separates_ports_and_keeps_bom(self):
+        ps1 = os.path.join(ROOT_DIR, 'deploy', 'deploy.ps1')
+        with open(ps1, 'rb') as f:
+            self.assertEqual(f.read(3), b'\xef\xbb\xbf')
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        harness = os.path.join(tmp, 'harness.ps1')
+        rec_dir = os.path.join(tmp, 'rec')
+        os.makedirs(rec_dir)
+        with open(harness, 'w', encoding='utf-8-sig') as f:
+            f.write(PS_RECORDS_HARNESS)
+        p = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                            '-File', harness, '-Ps1', ps1, '-Dir', rec_dir],
+                           capture_output=True, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace'))
+        got = json.loads(base64.b64decode(p.stdout.decode('ascii', 'replace').strip().splitlines()[-1]))
+        self.assertTrue(got['f22'].endswith('203.0.113.10.json'))
+        self.assertTrue(got['f2222'].endswith('203.0.113.10__2222.json'))
+        self.assertEqual(got['count'], 2)
+        self.assertEqual((got['pw22'], got['pw2222'], got['jc2222']), ('pw-22', 'pw-2222', 'v2v1.2222b'))
+        self.assertEqual((got['main2222'], got['main_loaded']), ('203.0.113.10', 'pw-22'))
+
+    @unittest.skipUnless(TEST_BASH, 'needs bash (on Windows set V2V_TEST_BASH to Git bash)')
+    def test_mac_deployer_port_key_atomic_write_and_empty_merge_keeps_old(self):
+        with open(os.path.join(ROOT_DIR, 'deploy-mac.command'), encoding='utf-8') as f:
+            src = f.read()
+        fn = re.search(r'(?ms)^write_atomic\(\) \{.*?^\}$', src).group(0)
+        save_block = src[src.index('REC_KEY="$HOST"'):src.index('PANEL=$(read_json')]
+        # 1) key derivation + atomic write_atomic failure leaves existing record intact
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        rec_dir = os.path.join(tmp, 'rec')
+        os.makedirs(rec_dir)
+        stubs = os.path.join(tmp, 'stubs')
+        os.makedirs(stubs)
+        existing = os.path.join(rec_dir, '203.0.113.10__2222.json')
+        with open(existing, 'w', encoding='utf-8') as f:
+            f.write('{"admin_password":"keep-me"}')
+        with open(os.path.join(stubs, 'mv'), 'w', encoding='utf-8', newline='\n') as f:
+            f.write('#!/bin/sh\nexit 1\n')
+        os.chmod(os.path.join(stubs, 'mv'), 0o755)
+        script = (
+            'set -u\n'
+            'export PATH="%s:$PATH"\n'
+            '%s\n'
+            'HOST=203.0.113.10; PORT=22; REC_DIR="%s"\n'
+            'REC_KEY="$HOST"; [ "$PORT" -eq 22 ] || REC_KEY="${HOST}__${PORT}"\n'
+            'echo "K22=$REC_KEY"\n'
+            'PORT=2222\n'
+            'REC_KEY="$HOST"; [ "$PORT" -eq 22 ] || REC_KEY="${HOST}__${PORT}"\n'
+            'echo "K2222=$REC_KEY"\n'
+            'if write_atomic "%s" "{\\"admin_password\\":\\"broken\\"}"; then echo WRITTEN; else echo FAILED; fi\n'
+        ) % (_posix(stubs), fn, _posix(rec_dir), _posix(existing))
+        p = subprocess.run([TEST_BASH, '-c', script], capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('K22=203.0.113.10\n', p.stdout)
+        self.assertIn('K2222=203.0.113.10__2222\n', p.stdout)
+        self.assertIn('FAILED\n', p.stdout)
+        with open(existing, encoding='utf-8') as f:
+            self.assertEqual(f.read(), '{"admin_password":"keep-me"}')
+        self.assertEqual(os.listdir(rec_dir), ['203.0.113.10__2222.json'])
+
+        # 2) empty MERGED (e.g. osascript fails) keeps existing record untouched
+        os.unlink(os.path.join(stubs, 'mv'))
+        with open(os.path.join(stubs, 'osascript'), 'w', encoding='utf-8', newline='\n') as f:
+            f.write('#!/bin/sh\nexit 1\n')
+        os.chmod(os.path.join(stubs, 'osascript'), 0o755)
+        b64 = base64.b64encode(b'{"auto":{"panel":"https://203.0.113.10:42222/p/"}}').decode()
+        script2 = (
+            'set -u\n'
+            'export PATH="%s:$PATH"\n'
+            '%s\n'
+            'HOST=203.0.113.10; LUSER=root; PORT=2222; REC_DIR="%s"; B64="%s"\n'
+            '%s\n'
+        ) % (_posix(stubs), fn, _posix(rec_dir), b64, save_block)
+        p = subprocess.run([TEST_BASH, '-c', script2], capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(existing, encoding='utf-8') as f:
+            self.assertEqual(f.read(), '{"admin_password":"keep-me"}')
+
+        # 3) non-empty MERGED writes atomically via write_atomic to <host>__<port>.json and preserves <host>.json
+        p22 = os.path.join(rec_dir, '203.0.113.10.json')
+        with open(p22, 'w', encoding='utf-8') as f:
+            f.write('{"admin_password":"pw-22"}')
+        with open(os.path.join(stubs, 'osascript'), 'w', encoding='utf-8', newline='\n') as f:
+            f.write('#!/bin/sh\nprintf \'{"host":"203.0.113.10","ssh_port":2222,"admin_password":"pw-2222"}\\n\'\n')
+        os.chmod(os.path.join(stubs, 'osascript'), 0o755)
+        p = subprocess.run([TEST_BASH, '-c', script2], capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(existing, encoding='utf-8') as f:
+            self.assertEqual(json.load(f)['admin_password'], 'pw-2222')
+        with open(p22, encoding='utf-8') as f:
+            self.assertEqual(f.read(), '{"admin_password":"pw-22"}')
 
 
 if __name__ == '__main__':
