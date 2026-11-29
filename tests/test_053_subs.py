@@ -10,6 +10,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -235,6 +236,127 @@ class ClientSyncArchSlots(_SyncBase):
         files = sorted(n for n in os.listdir(self.dir) if not n.startswith('.'))
         self.assertEqual(files, [amd10, amd10 + '.sig', arm10, arm10 + '.sig'])
         self.assertEqual(set(clientsync._manifest(self.dir)), {amd10, arm10})
+
+
+def _serve_raw(responses):
+    """One-shot loopback HTTP server returning raw byte payloads from a list or callable(path)."""
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(('127.0.0.1', 0))
+    srv.listen(8)
+    port = srv.getsockname()[1]
+    stop = threading.Event()
+
+    def run():
+        idx = 0
+        while not stop.is_set():
+            srv.settimeout(0.2)
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with conn:
+                conn.settimeout(2)
+                try:
+                    req = conn.recv(4096).decode('latin-1', 'replace')
+                except OSError:
+                    continue
+                path = req.split(' ', 2)[1] if ' ' in req else '/'
+                if callable(responses):
+                    payload = responses(path, idx)
+                else:
+                    payload = responses[min(idx, len(responses) - 1)]
+                idx += 1
+                try:
+                    conn.sendall(payload)
+                except OSError:
+                    pass
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+
+    def close():
+        stop.set()
+        try:
+            srv.close()
+        except OSError:
+            pass
+        th.join(timeout=2)
+
+    return 'http://127.0.0.1:%d' % port, close
+
+
+class RuleFetchIntegrity(tu.Base):
+    """#196: short non-chunked reads, oversized Content-Length, and HTTPException must trigger fallback."""
+
+    def test_short_read_oversized_and_truncated_chunked_fall_back_to_cdn(self):
+        good_body = b'+.alpha.example\n+.beta.example\n+.gamma.example\n'
+        short_body = b'+.alpha.example\n+.beta.example\n'
+        good_resp = (b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s'
+                     % (len(good_body), good_body))
+        bad_responses = [
+            # Short non-chunked response with valid Shadowrocket domain prefix
+            b'HTTP/1.1 200 OK\r\nContent-Length: 99\r\nConnection: close\r\n\r\n' + short_body,
+            # Truncated chunked response (missing 0\r\n\r\n terminator)
+            b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n%x\r\n%s\r\n'
+            % (len(short_body), short_body),
+            # Malformed HTTP status line -> HTTPException wrapped as OSError
+            b'GARBAGE\r\n\r\n',
+            # Conflicting Content-Length headers
+            b'HTTP/1.1 200 OK\r\nContent-Length: 10\r\nContent-Length: 20\r\nConnection: close\r\n\r\n0123456789',
+        ]
+        for bad in bad_responses:
+            with self.subTest(bad=bad[:32]):
+                base, close = _serve_raw(lambda p, i, b=bad: b if '/main' in p else good_resp)
+                try:
+                    with mock.patch.object(rules, 'upstream_url',
+                                           side_effect=lambda name, fmt, cdn=False:
+                                           '%s/%s' % (base, 'cdn' if cdn else 'main')):
+                        out = rules.fetch_converted('private', 'shadowrocket')
+                finally:
+                    close()
+                self.assertEqual(out, b'DOMAIN-SUFFIX,alpha.example\nDOMAIN-SUFFIX,beta.example\nDOMAIN-SUFFIX,gamma.example\n')
+
+    def test_valid_chunked_and_close_delimited_responses_still_succeed(self):
+        body = b'+.valid.example\n'
+        chunked = (b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n'
+                   b'%x\r\n%s\r\n0\r\n\r\n' % (len(body), body))
+        close_delim = b'HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n' + body
+        for resp in (chunked, close_delim):
+            base, close = _serve_raw([resp])
+            try:
+                self.assertEqual(rules._fetch(base + '/ok'), body)
+            finally:
+                close()
+
+    def test_oversized_content_length_rejected_before_reading_full_body(self):
+        # Declared Content-Length above MAX_RULE_DOWNLOAD_BYTES fails immediately even if body is small.
+        resp = b'HTTP/1.1 200 OK\r\nContent-Length: 999999\r\nConnection: close\r\n\r\nsmall'
+        base, close = _serve_raw([resp])
+        try:
+            with mock.patch.object(rules, 'MAX_RULE_DOWNLOAD_BYTES', 128):
+                with self.assertRaises(OSError):
+                    rules._fetch(base + '/big')
+        finally:
+            close()
+
+    def test_both_mirrors_short_read_preserves_existing_rule_file(self):
+        paths.ensure_dirs()
+        dst = rules.local_file('private', 'shadowrocket')
+        old = b'DOMAIN-SUFFIX,kept.example\n'
+        paths.write_atomic(dst, old, 0o644)
+        short = b'HTTP/1.1 200 OK\r\nContent-Length: 99\r\nConnection: close\r\n\r\n+.partial.example\n+.second.example\n'
+        base, close = _serve_raw([short])
+        try:
+            with mock.patch.object(rules, 'SETS', {'private': ('geosite', 'private')}), \
+                 mock.patch.object(rules, 'FORMATS', ('shadowrocket',)), \
+                 mock.patch.object(rules, 'upstream_url', side_effect=lambda name, fmt, cdn=False: base + '/r'):
+                self.assertEqual(rules.refresh(log=lambda _: None), 0)
+        finally:
+            close()
+        self.assertEqual(pathlib.Path(dst).read_bytes(), old)
+
 
 
 
