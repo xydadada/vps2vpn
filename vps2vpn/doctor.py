@@ -211,11 +211,18 @@ def versions():
 
 
 def rule_mirror():
-    age = rules.mirror_age()
+    st = rules.mirror_status()
+    age = st['age']
+    fix = 'press "Update routing rules now"; the server needs to reach github.com'
+    if not st['present']:
+        return [_check('rules', False, 'never', fix, 'rules_never')]
+    if st['missing']:
+        return [_check('rules', False,
+                       'partial: %d of %d rule files (%d missing)' % (st['present'], st['expected'], st['missing']),
+                       fix, 'rules_partial', present=st['present'], expected=st['expected'], missing=st['missing'])]
     return [_check('rules', age is not None and age < 3 * 86400,
-                   'updated %s hours ago' % (age // 3600) if age is not None else 'never',
-                   'press "Update routing rules now"; the server needs to reach github.com',
-                   'rules_age' if age is not None else 'rules_never', h=age // 3600 if age is not None else 0)]
+                   'updated %s hours ago' % (age // 3600),
+                   fix, 'rules_age', h=age // 3600)]
 
 
 def speed_limits():
@@ -335,6 +342,7 @@ ZH_DETAIL = {
     'mem': '已用 {pct}%',
     'xray_ver': '当前 {v}，测试过的版本 {want}',
     'rules_age': _hours_zh,
+    'rules_partial': '只下载了一部分（{present}/{expected}，缺少 {missing} 个文件）',
     'rules_never': '从未更新',
     'limits_ok': '{n} 个账号在网卡 {dev} 上限速',
     'limits_partial': '限速没有完全生效（网卡 {dev}）',

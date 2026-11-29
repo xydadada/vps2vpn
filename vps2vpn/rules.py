@@ -7,6 +7,7 @@ rewritten into Shadowrocket's rule-set syntax (DOMAIN-SUFFIX / DOMAIN / IP-CIDR 
 import http.client
 import ipaddress
 import os
+import stat
 import threading
 import time
 import urllib.request
@@ -331,23 +332,35 @@ def refresh(log=print):
     return ok
 
 
-def mirror_age():
-    try:
-        files = [f for f in os.listdir(paths.RULES) if not f.startswith('.') and not f.endswith('.tmp')]
-    except OSError:
-        return None
+def mirror_status():
+    """Snapshot over the expected SETS x FORMATS rule files: {expected, present, missing, age}."""
+    now = time.time()
+    expected = len(SETS) * len(FORMATS)
     mtimes = []
-    for f in files:
-        try:                              # a file can vanish between listdir and stat (refresh running)
-            mtimes.append(os.path.getmtime(os.path.join(paths.RULES, f)))
-        except OSError:
-            continue
-    return int(time.time() - min(mtimes)) if mtimes else None
+    missing = 0
+    for name in SETS:
+        for fmt in FORMATS:
+            p = local_file(name, fmt)
+            try:
+                st = os.stat(p)
+            except OSError:
+                missing += 1
+                continue
+            if not stat.S_ISREG(st.st_mode) or st.st_size <= 0:
+                missing += 1
+                continue
+            mtimes.append(st.st_mtime)
+    age = max(0, int(now - min(mtimes))) if mtimes else None
+    return {'expected': expected, 'present': len(mtimes), 'missing': missing, 'age': age}
+
+
+def mirror_age():
+    return mirror_status()['age']
 
 
 def incomplete():
-    """True while some rule file was never fetched (a first download that got only part of them)."""
-    return any(not os.path.exists(local_file(name, fmt)) for name in SETS for fmt in FORMATS)
+    """True while some expected rule file is missing or empty."""
+    return mirror_status()['missing'] > 0
 
 
 _refresh_lock = threading.Lock()
