@@ -702,6 +702,24 @@ class AbuseRealityCoverage(tu.Base):
         self.assertIn("ab.coverage.length ? 'abuse_none'", src)
 
 
+class TcpFirstWording(unittest.TestCase):
+    """#184: tcp_first text must clarify Clash/vps2vpn app vs sing-box list-order-only behavior."""
+
+    def test_zh_and_en_tcp_first_mention_clash_our_app_and_singbox(self):
+        app_path = os.path.join(os.path.dirname(doctor.__file__), 'static', 'app.js')
+        with open(app_path, encoding='utf-8') as f:
+            src = f.read()
+        zh, en = src[:src.index('\n  en: {')], src[src.index('\n  en: {'):]
+        zh_line = next(l for l in zh.splitlines() if 'tcp_first:' in l)
+        en_line = next(l for l in en.splitlines() if 'tcp_first:' in l)
+        for token in ('vps2vpn', 'Clash', 'sing-box', 'Reality'):
+            self.assertIn(token, zh_line)
+            self.assertIn(token, en_line)
+        self.assertIn('只把 Reality 排在前面', zh_line)
+        self.assertIn('only list Reality first', en_line)
+
+
+
 
 
 
