@@ -23,9 +23,7 @@ def _mk(name, quota=0, **kv):
     return db.user(uid)
 
 
-class PassRuleReservedName(tu.Base):
-    """#180: PASS-RULE is pre-registered in mihomo, so server groups must avoid it."""
-
+class _SubBase(tu.Base):
     def _two_servers(self, main, remote='Example-B', language='en', uid=None):
         u = db.user(uid) if uid else _mk('ann', 10)
         info = cluster.public_info(dict(db.settings(), public_host='198.51.100.5', node_name=remote))
@@ -45,10 +43,26 @@ class PassRuleReservedName(tu.Base):
         tags = [o['tag'] for o in sb['outbounds']]
         self.assertEqual(len(tags), len(set(tags)), tags)
         sr = subscription.shadowrocket(s, u, 'https://example.com')
-        group_part = sr.split('[Proxy Group]')[1].split('\n[')[0]
-        heads = [line.split(' = ')[0] for line in group_part.splitlines() if ' = ' in line]
+        proxy_part = sr.split('[Proxy]\n')[1].split('\n[Proxy Group]')[0]
+        proxies = [line.split(' = ', 1)[0] for line in proxy_part.splitlines() if ' = ' in line]
+        self.assertEqual(len(proxies), len(set(proxies)), proxies)
+        group_part = sr.split('[Proxy Group]\n')[1].split('\n[')[0]
+        heads = [line.split(' = ', 1)[0] for line in group_part.splitlines() if ' = ' in line]
         self.assertEqual(len(heads), len(set(heads)), heads)
+        self.assertFalse(set(heads) & set(proxies), (heads, proxies))
+        self.assertFalse(set(heads) & {'DIRECT', 'REJECT'}, heads)
+        for line in group_part.splitlines():
+            if ' = ' not in line:
+                continue
+            rhs = line.split(' = ', 1)[1]
+            members = [p.strip() for p in rhs.split(',')[1:] if '=' not in p]
+            for m in members:
+                self.assertTrue(m in proxies or m in heads or m in ('DIRECT', 'REJECT'), (line, m))
         return clash
+
+
+class PassRuleReservedName(_SubBase):
+    """#180: PASS-RULE is pre-registered in mihomo, so server groups must avoid it."""
 
     def test_pass_rule_on_main_or_remote_is_renamed_in_groups(self):
         self.assertIn('PASS-RULE', subscription.CLIENT_RESERVED)
@@ -76,3 +90,39 @@ class PassRuleReservedName(tu.Base):
         ns = subscription.nodes(db.settings(), u)
         self.assertTrue(all(n['name'].startswith('PASS-RULE ') for n in ns))
         self._assert_unique(db.settings(), u)
+
+
+class ShadowrocketNormalizedUniqueness(_SubBase):
+    """#182: _sr_label maps ',' -> ' ' and '=' -> '-'; uniqueness checks must compare normalized forms."""
+
+    def test_normalized_server_collisions_stay_unique(self):
+        for main, remote in (
+            ('East,Edge', 'East Edge'),
+            ('East Edge', 'East,Edge'),
+            ('East=Edge', 'East-Edge'),
+            ('East-Edge', 'East=Edge'),
+        ):
+            with self.subTest(main=main, remote=remote):
+                s, u = self._two_servers(main, remote)
+                self._assert_unique(s, u)
+                db.delete_user(u['id'])
+
+    def test_normalized_group_collisions_with_entries_and_reserved(self):
+        for main, remote in (
+            ('Tokyo', 'Tokyo,Reality'),
+            ('Proxy,', 'Example-B'),
+            ('Example-A', 'DIRECT,'),
+            ('Auto,', 'Example-B'),
+        ):
+            with self.subTest(main=main, remote=remote):
+                s, u = self._two_servers(main, remote)
+                self._assert_unique(s, u)
+                db.delete_user(u['id'])
+
+    def test_non_colliding_server_keeps_normalized_name(self):
+        s, u = self._two_servers('East,Edge', 'West,Edge')
+        self._assert_unique(s, u)
+        sr = subscription.shadowrocket(s, u, 'https://example.com')
+        self.assertIn('East Edge = fallback,', sr)
+        self.assertIn('West Edge = fallback,', sr)
+
