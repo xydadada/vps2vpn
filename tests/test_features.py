@@ -529,6 +529,7 @@ class ScaleHelpers(tu.Base):
                     mock.patch.object(sched.ipwatch, 'check', side_effect=blocked), \
                     mock.patch.object(jobs, 'backup', return_value=os.path.join(paths.VAR, 'x.json')), \
                     mock.patch.object(jobs, 'collect'), \
+                    mock.patch.object(jobs.cores, 'apply'), \
                     mock.patch.object(jobs, 'enforce', return_value=False) as enforce, \
                     mock.patch.object(sched, 'due', side_effect=lambda name, every: name in ('collect', 'cert', 'backup', 'ip')):
                 with open(os.path.join(paths.VAR, 'x.json'), 'wb') as f:
@@ -2908,20 +2909,20 @@ class FewerRestarts(tu.Base):
 
     def test_certificate_renewal_does_not_restart_the_quic_cores(self):
         db.set_settings(hy2_enabled=True, tuic_enabled=True)
+        self.running = {cores.XRAY_UNIT, cores.HY2_UNIT, cores.TUIC_UNIT}
+        mk('synthetic')
+        cores.write_configs()
+        self.calls[:] = []
         sched = jobs.Scheduler()
-        with mock.patch.object(certs, 'renew_if_needed', lambda s, log=print: 'ok'), \
-                mock.patch.object(cores, 'apply') as apply:
+        with mock.patch.object(certs, 'renew_if_needed', return_value='ok'):
             sched.renew_cert(db.settings())
-        apply.assert_not_called()
         self.assertEqual(self.restarted(), [])
         self.assertEqual(db.settings()['cert_status'], 'ok')
-        # a certificate in other files (self-signed -> Let's Encrypt) changes the configs: apply them
-        seq = iter([(paths.SELF_CRT, paths.SELF_KEY), (paths.ACME_CRT, paths.ACME_KEY)])
-        with mock.patch.object(certs, 'renew_if_needed', lambda s, log=print: 'ok'), \
-                mock.patch.object(certs, 'current', lambda host=None: next(seq)), \
-                mock.patch.object(cores, 'apply') as apply:
+        # A different certificate source changes the published configs and only the QUIC cores restart.
+        with mock.patch.object(certs, 'renew_if_needed', return_value='ok'), \
+                mock.patch.object(certs, 'current', return_value=(paths.ACME_CRT, paths.ACME_KEY)):
             sched.renew_cert(db.settings())
-        apply.assert_called_once_with()
+        self.assertEqual(self.restarted(), [cores.HY2_UNIT, cores.TUIC_UNIT])
 
 
 

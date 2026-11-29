@@ -537,24 +537,31 @@ def backup(keep=14):
 
 
 def watchdog(s):
-    """Restart a proxy core that died and tell the owner (systemd also restarts, this catches the rest)."""
-    for unit, on in ((cores.XRAY_UNIT, s['reality_enabled']), (cores.HY2_UNIT, s['hy2_enabled']),
-                     (cores.TUIC_UNIT, s['tuic_enabled'])):
-        if on and system.unit_active(unit) is False:
-            # No traffic collection first: the core is not running, its counters are already gone.
-            log('%s is down, restarting' % unit)
-            system.systemctl('restart', unit)
-            time.sleep(2)
-            ok = system.unit_active(unit)
-            # A core that keeps crashing but comes back each time: every 6 hours is enough (it was hourly, all
-            # night). One that does not come back is told every hour.
-            notify.send('%s was down; restart %s / %s 挂了，已%s' % (unit, 'worked' if ok else 'FAILED', unit,
-                                                                 '自动重启' if ok else '重启失败，请登录面板体检'),
-                        key=('down-' if ok else 'down-failed-') + unit, every=6 * 3600 if ok else 3600)
-    if paths.LIVE and s['hy2_enabled'] and s['hy2_hop'] and shutil.which('nft'):
-        if system.run(['nft', 'list', 'table', 'inet', system.NFT_TABLE]).returncode != 0:
-            res = system.port_hopping(s)
-            log('port hopping table missing; restored (%s)' % res)
+    """Observe failures, then let the sole lifecycle writer reconcile the latest saved settings.
+
+    The caller's snapshot may predate a completed protocol disable. It must never directly restart an
+    old config or restore old hopping/shaper state. apply also detects disabled-but-running services.
+    """
+    current = db.settings()
+    down = [unit for unit, flag in cores._ENABLED.items()
+            if current[flag] and system.unit_active(unit) is False]
+    error = None
+    try:
+        cores.apply()
+    except Exception as e:
+        error = e
+        log('core reconciliation failed: %s' % e)
+    current = db.settings()
+    for unit in down:
+        if not current[cores._ENABLED[unit]]:
+            continue
+        ok = system.unit_active(unit)
+        if ok is None:
+            continue                  # unknown is not confirmation of success or failure
+        notify.send('%s was down; restart %s / %s 挂了，已%s' % (unit, 'worked' if ok else 'FAILED', unit,
+                                                             '自动重启' if ok else '重启失败，请登录面板体检'),
+                    key=('down-' if ok else 'down-failed-') + unit, every=6 * 3600 if ok else 3600)
+    return error is None
 
 
 DEVICE_PAUSE = 600
@@ -868,7 +875,7 @@ class Scheduler:
         self.cert_backoff_until = 0.0
         self.apply_owed, self.apply_wait, self.apply_at = False, 0, 0.0   # a failed apply, tried again later
         # a core the last panel process (or `vps2vpn apply`) left behind its config is restarted at once (#166)
-        self.apply_owed = cores.restart_pending()
+        self.apply_owed = True       # also reconcile a DB commit made before the old process requested apply
         self.backup_wait, self.backup_at = 0, 0.0
         self.stop = threading.Event()
         self.ipwatch = IpWatch()
@@ -962,9 +969,8 @@ class Scheduler:
             renew_reminder(s)
             expiry_reminders()
         if self.due('watchdog', 300) and paths.LIVE:
-            watchdog(s)
-            # tc state is lost on reboot or when the network card changes; cheap when nothing changed
-            shaper.apply(cores.limits(cores.active_users()), log)
+            if not watchdog(s):
+                self.apply_owed, self.apply_at = True, 0.0
         if self.due('ip', 6 * 3600) or self.ipwatch.seen:
             # Asks outside servers for our address, which can take several timeouts: beside the quota pass.
             # One at a time, so IpWatch's state has a single writer; cores.apply takes its own lock.
@@ -994,7 +1000,6 @@ class Scheduler:
     def renew_cert(self, s):
         """Renew the certificate when due and hand it to the cores."""
         cert_host = s['domain'] or s['public_host']
-        before = certs.current(cert_host)
         res = certs.renew_if_needed(s, log=log)
         if res and res != 'ok':
             self.cert_backoff_until = time.monotonic() + 6 * 3600    # stay well under Let's Encrypt's failure limits
@@ -1006,9 +1011,10 @@ class Scheduler:
                 notify.send('certificate renewal failing: %s / 证书续期失败' % res[:200], key='cert', every=86400)
         elif res == 'ok':
             db.set_settings(cert_status='ok')
-        if certs.current(cert_host) != before:
-            cores.apply()            # other files: the configs change and the cores restart
-        elif res == 'ok':
+        # Comparing desired paths before/after issuance misses a certificate that had already expired
+        # before this call. Compare against the published configs through the normal reconciler instead.
+        cores.apply()                # unchanged files do not restart cores; pending failures remain retryable
+        if res == 'ok':
             # Same files, new certificate: both QUIC servers pick it up by themselves, no restart (which
             # would drop every connection). Checked for the pinned versions:
             # - Hysteria app/v2.14.0 serves through tls.Config.GetCertificate = LocalCertificateLoader, which

@@ -83,7 +83,7 @@ class InterruptedApplyOwesRestarts(tu.Base):
             ctl = m[-1]
             with self.assertRaises(OSError):
                 cores.apply()
-            self.assertEqual(cores._restart_owed, {cores.XRAY_UNIT, cores.HY2_UNIT})
+            self.assertEqual(cores._restart_owed, {cores.XRAY_UNIT, cores.HY2_UNIT, cores.TUIC_UNIT})
             ctl.assert_not_called()
             cores.apply()
             self.assertEqual({c.args[1] for c in ctl.call_args_list if c.args[0] == 'restart'},
@@ -144,7 +144,7 @@ class OwedRestartsSurviveAPanelRestart(tu.Base):
             self.assertTrue(jobs.Scheduler().apply_owed)
             self.assertEqual(self.run_apply([], 0), [cores.XRAY_UNIT])       # files unchanged, still restarted
             self.assertFalse(os.path.exists(cores._owed_file()))
-            self.assertFalse(jobs.Scheduler().apply_owed)
+            self.assertTrue(jobs.Scheduler().apply_owed)  # startup checks DB changes even without old journal debt
 
     def test_a_reboot_forgets_it(self):
         with mock.patch.object(cores, '_restart_owed', set()), mock.patch.object(cores, '_owed_loaded', [True]), \

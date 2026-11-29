@@ -16,6 +16,12 @@ import uuid
 
 from . import certs, db, paths, shaper, system
 
+try:
+    import fcntl
+except ImportError:               # Windows is supported for offline tests
+    fcntl = None
+
+
 XRAY_UNIT = 'vps2vpn-xray'
 HY2_UNIT = 'vps2vpn-hysteria'
 TUIC_UNIT = 'vps2vpn-tuic'
@@ -232,7 +238,7 @@ def _placeholder(s):
     return hashlib.sha256(('vps2vpn-placeholder:' + s['stats_secret']).encode()).hexdigest()[:32]
 
 
-def write_configs(s=None, errors=None, changed=None):
+def write_configs(s=None, errors=None, changed=None, before_write=None):
     """Render the core configs. Returns the paths that changed; a config a core rejects is reported in `errors`.
     Each path is added to `changed` as soon as it is written, so a caller still knows which files are new when a
     later one fails."""
@@ -271,6 +277,8 @@ def write_configs(s=None, errors=None, changed=None):
                 errors.append('%s rejected the new config, kept the old one: %s' % (
                     os.path.basename(cmd[0]), (r.stdout + r.stderr)[-400:]))
                 continue
+        if before_write is not None:
+            before_write(path)       # durable intent before the running core can fall behind its file
         paths.write_atomic(path, text, 0o640, group)
         changed.append(path)
     return changed
@@ -476,8 +484,8 @@ def restart_pending():
     return bool(_restart_owed or _owed_on_disk())
 
 
-def _sync_owed():
-    """Record _restart_owed on disk. Best effort: the set in memory still works when the disk does not."""
+def _sync_owed(strict=False):
+    """Persist intent strictly before a side effect; completing/clearing it can be retried later."""
     try:
         if _restart_owed:
             text = json.dumps({'boot': _boot_id(), 'units': sorted(_restart_owed)})
@@ -491,15 +499,39 @@ def _sync_owed():
         elif os.path.exists(_owed_file()):
             os.remove(_owed_file())
     except OSError as e:
+        if strict:
+            raise
         print('could not record pending core restarts: %s' % e, flush=True)
 
 
+@contextlib.contextmanager
+def _process_apply_lock():
+    """Panel and CLI use one writer for config publication, lifecycle and the pending journal."""
+    if fcntl is None:
+        yield
+        return
+    paths.ensure_dirs()
+    fd = os.open(os.path.join(paths.VAR, '.apply.lock'), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def _owe_before_write(path):
+    unit = next(unit for config, unit in _CONFIG_UNITS if config == path)
+    _restart_owed.add(unit)
+    _sync_owed(strict=True)
+
+
 def apply(s=None, force=False):
-    """Write configs and restart only what changed. Safe to call any time."""
-    with _apply_lock:
-        if not _owed_loaded[0]:
-            _owed_loaded[0] = True
-            _restart_owed.update(_owed_on_disk())
+    """Write configs and reconcile their services, serialized across threads and Linux processes."""
+    with _apply_lock, _process_apply_lock():
+        # Another writer may have failed since this process last applied. Its debt is not a one-time read.
+        _owed_loaded[0] = True
+        _restart_owed.update(_owed_on_disk())
         try:
             return _apply(s, force)
         finally:
@@ -514,7 +546,7 @@ def _apply(s, force):
     owed_before = set(_restart_owed)
     changed = []
     try:
-        changed = write_configs(s, errors, changed)
+        changed = write_configs(s, errors, changed, before_write=_owe_before_write)
     finally:
         # a new file is owed its restart from the moment it is written, even if this call stops half way (#166)
         _restart_owed.update(unit for path, unit in _CONFIG_UNITS if path in changed and units[unit])
@@ -539,6 +571,8 @@ def _apply(s, force):
     start = [u for u, on in units.items() if on and (u in restart or system.unit_active(u) is False)]
     # owed until each restart has worked: a systemctl that times out on one unit leaves the others untouched
     _restart_owed.update(start)
+    _restart_owed.update(u for u, on in units.items() if not on)
+    _sync_owed(strict=True)           # stop/start intent must survive a hard exit too
     _save_before_restart(s, start + [u for u, on in units.items() if not on])
     for unit, on in units.items():
         if not on:
@@ -550,11 +584,14 @@ def _apply(s, force):
                 # so apply_async tries again (#171). A unit that is not running at all is not one.
                 errors.append('%s did not stop: %s' % (unit, (r.stderr or r.stdout or '').strip()[-200:]))
         elif unit in start:
-            system.systemctl('enable', unit)
+            enabled = system.systemctl('enable', unit)
+            if enabled.returncode != 0:
+                errors.append('%s could not be enabled: %s' % (
+                    unit, (enabled.stderr or enabled.stdout or '').strip()[-200:]))
             r = system.systemctl('restart', unit)
             if r.returncode != 0:      # surfaces as an error, and apply_async retries with backoff
                 errors.append('%s did not start: %s' % (unit, (r.stderr or r.stdout or '').strip()[-200:]))
-            else:
+            elif enabled.returncode == 0:
                 _restart_owed.discard(unit)
     # after the cores: they now mark exactly the accounts these classes are for
     # A host that cannot shape at all (no tc / IFB, a container) is reported by the health check
