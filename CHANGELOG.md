@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.53
+
+Fixes from the outside review issues and the security review: upgrades, restarts, multi-server sync, accounts and slow requests. The panel looks the same.
+按外部审查的 issue 和安全审查修了一批问题：升级、重启、多服务器同步、账号，以及慢速请求。面板外观不变。
+
+- Web: a request's line and headers must arrive within 20 seconds and 32 KB (431 otherwise), and a body within 30 seconds plus its length at 16 KB/s. A client sending one byte every few seconds can no longer hold a worker for ever; a handful of addresses could take all of them before.
+  网页：请求行和头部要在 20 秒内、32 KB 以内到齐（否则返回 431），请求体要在 30 秒加上按 16 KB/s 算的时间内到齐。每隔几秒发一个字节的连接不能再一直占着工作线程；以前几个地址就能把它们全部占满。
+- Upgrades: a refused `systemctl restart` or `enable` rolls the upgrade back even while the old panel is still running, and the script prints which step failed; a fresh install says so too (#164).
+  升级：`systemctl restart` 或 `enable` 失败时，即使旧面板还在运行也会退回上一个版本，并打印是哪一步失败；全新安装失败时也会说明是哪一步（#164）。
+- Services: when applying a config stops half way, the cores whose config was already written are still restarted later; this is kept on disk until the machine reboots, so a panel restart in between does not forget it. Switching a protocol off while its core keeps running is an error and is retried (#166, #171).
+  服务：写配置写到一半中断时，已经写好配置的核心之后仍会重启；这件事记在磁盘上，直到机器重启，中途重启面板也不会忘。关掉某个协议而它的核心还在运行时，会报错并重试（#166、#171）。
+- Multi-server: a sync request checked just before the node key was changed is refused (#170).
+  多服务器：节点密钥更换前刚通过验证的同步请求会被拒绝（#170）。
+- Accounts: changing an owner's reset day no longer clears the traffic of accounts carved from their quota, and a member invite code uses the inviter's current reset day (#173). The scheduler no longer turns an account an admin just disabled back on, or relabels it as "quota" (#172).
+  账号：改重置日时，从这个额度分出去的账号不会被清零；会员邀请码按邀请人当前的重置日注册（#173）。调度器不会把管理员刚停用的账号重新启用，也不会把它改记成「流量用完」（#172）。
+- Address and certificate: changing the server address and writing its self-signed certificate take turns under one lock, so two changes at the same time cannot leave an address with another address's certificate (#163).
+  地址和证书：改服务器地址和写自签证书排队进行，同时发生两次修改时不会留下地址和证书对不上的情况（#163）。
+
 ## 0.2.52
 
 The rest of the outside review issues, the Windows and Mac deployers' install deadline, and wording fixes in the panel. The layout does not change.
