@@ -1761,6 +1761,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         d = self.body_json()
         try:
             x = cluster.add_server(str(d.get('code', '')), str(d.get('name', '')).strip())
+        except cluster.StaleOperation as e:
+            return self.json({'error': str(e)}, 409)
         except ValueError as e:
             return self.json({'error': str(e)}, 400)
         jobs.log('server added: %s' % x['name'])
@@ -1790,7 +1792,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not any(x['id'] == sid for x in db.settings()['servers']):
             return self.json({'error': 'no such server'}, 404)
         if action == 'remove':
-            released = cluster.remove_server(sid, jobs.log)
+            try:
+                released = cluster.remove_server(sid, jobs.log)
+            except cluster.StaleOperation as e:
+                return self.json({'error': str(e)}, 409)
             jobs.log('server removed%s' % ('' if released else ' (unreachable: it is told when it answers again)'))
             return self.json({'ok': True, 'released': released, 'servers': cluster.view(db.settings())})
         elif action == 'save':

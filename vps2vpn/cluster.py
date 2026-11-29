@@ -760,20 +760,46 @@ def _check_server_host(hostname):
             raise ValueError('server address must be a public IP or domain')
 
 
+class StaleOperation(ValueError):
+    """A network result belongs to the server/account set from before a restore or replacement."""
+
+
+def _manual_current(generation, original=None):
+    """Called with _lock held, immediately before committing a manual network operation."""
+    current = db.settings()
+    if generation != _generation[0]:
+        raise StaleOperation('server list changed while contacting the node; retry')
+    if original is not None:
+        live = next((x for x in current['servers'] if x['id'] == original['id']), None)
+        if not live or any(live.get(k) != original.get(k) for k in ('url', 'key', 'added_at')):
+            raise StaleOperation('server changed while contacting the node; retry')
+    return current
+
+
 def add_server(code, name=''):
     j = parse_join_code(code)
     _check_server_host(urllib.parse.urlsplit(j['url']).hostname)
-    s = db.settings()
-    if any(x['url'] == j['url'] for x in s['servers']):
-        raise ValueError('that server is already added')
-    server = {'id': secrets.token_hex(4), 'name': unique_name(name or j['name'], s), 'url': j['url'], 'key': j['key'],
-              'pin': j['pin'], 'enabled': True, 'info': {}, 'idmap': {}, 'seen': {}, 'added_at': int(time.time())}
-    if not sync_one(server, s):
-        raise ValueError('cannot reach that server: %s' % server['error'])
     with _lock:
-        s2 = db.settings()
+        generation = _generation[0]
+        s = db.settings()
+        if any(x['url'] == j['url'] for x in s['servers']):
+            raise ValueError('that server is already added')
+        server = {'id': secrets.token_hex(4), 'name': unique_name(name or j['name'], s), 'url': j['url'], 'key': j['key'],
+                  'pin': j['pin'], 'enabled': True, 'info': {}, 'idmap': {}, 'seen': {}, 'added_at': int(time.time())}
+        payload = {'master': s['node_name'] or 'main', 'master_id': s['install_id'], 'users': _pushed(server)}
+    try:
+        ans, got_pin = _request(server, payload)
+    except (SyncError, OverflowError) as e:
+        raise ValueError('cannot reach that server: %s' % e)
+    # Applying the answer may bill traffic. It belongs to the same commit as publishing the new server.
+    with _lock, db.transaction():
+        s2 = _manual_current(generation)
         if any(x['url'] == j['url'] for x in s2['servers']):
             raise ValueError('that server is already added')
+        try:
+            _apply_sync_answer(server, ans, got_pin)
+        except (SyncError, OverflowError) as e:
+            raise ValueError('cannot reach that server: %s' % e)
         server['name'] = unique_name(name or j['name'], s2)
         db.set_settings(servers=s2['servers'] + [server],
                         servers_leaving=[x for x in s2['servers_leaving'] if x['url'] != j['url']])
@@ -781,37 +807,46 @@ def add_server(code, name=''):
 
 
 def remove_server(sid, log=print):
-    """Take a joined server out. It is told first, like a sync with no accounts and a release mark: the accounts
-    this server sent it stop working there at once, it no longer counts as managed, and their last traffic is
-    billed here. Returns True when that worked. A server that cannot be reached right now (restarting, a network
-    blip) leaves subscriptions at once but is kept on a waiting list: every sync round tells it again, for up to
-    LEAVE_DAYS, and the panel shows it until then."""
-    released, why = False, ''
-    with _round_lock:              # no sync round may send the accounts back after the release
-        s = db.settings()
-        srv = next((dict(x) for x in s['servers'] if x['id'] == sid), None)
-        if srv:
-            try:
-                ans, got_pin = _request(srv, _release_body(s), timeout=8)
-                with _lock, db.transaction():
-                    _apply_sync_answer(srv, ans, got_pin, log)
-                released = True
-            except (SyncError, OverflowError) as e:
-                if _freed_there(e):
-                    released = True
-                else:
-                    why = str(e)[:200]
-                    log('server %s was not told it is removed (%s); trying again until it answers' % (srv['name'], e))
+    """Release a joined server and atomically settle/remove it, or queue a retry when unreachable.
+
+    Network I/O holds no DB/restore lock. A restore or replacement during it invalidates both successful
+    and failed answers, including the pending-release list and per-user server scope cleanup.
+    """
+    released, why, answer = False, '', None
+    with _round_lock:
         with _lock:
-            cur = db.settings()
+            generation = _generation[0]
+            s = db.settings()
+            srv = next((dict(x) for x in s['servers'] if x['id'] == sid), None)
+        if srv is None:
+            return False
+        try:
+            answer = _request(srv, _release_body(s), timeout=8)
+            released = True
+        except (SyncError, OverflowError) as e:
+            if _freed_there(e):
+                released = True
+            else:
+                why = str(e)[:200]
+        with _lock, db.transaction():
+            cur = _manual_current(generation, srv)
+            # Preserve edits made while the node was being contacted (name, rate, enabled, etc.).
+            live = dict(next(x for x in cur['servers'] if x['id'] == sid))
+            if answer is not None:
+                try:
+                    _apply_sync_answer(live, *answer, log=log)
+                except (SyncError, OverflowError) as e:
+                    released, why = False, str(e)[:200]
             changes = {'servers': [x for x in cur['servers'] if x['id'] != sid]}
-            if srv and not released:
-                keep = {k: srv[k] for k in ('id', 'name', 'url', 'key', 'pin', 'idmap', 'seen', 'rate') if k in srv}
+            if not released:
+                keep = {k: live[k] for k in ('id', 'name', 'url', 'key', 'pin', 'idmap', 'seen', 'rate') if k in live}
                 keep.update(removed_at=int(time.time()), error=why)
                 changes['servers_leaving'] = [x for x in cur['servers_leaving'] if x['id'] != sid] + [keep]
-                _leave_next[sid] = time.monotonic() + LEAVE_RETRY
             db.set_settings(**changes)
             db.forget_server(sid)
+        if not released:
+            _leave_next[sid] = time.monotonic() + LEAVE_RETRY
+            log('server %s was not told it is removed (%s); trying again until it answers' % (srv['name'], why))
     return released
 
 
