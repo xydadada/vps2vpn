@@ -4,6 +4,7 @@ Rule data comes from MetaCubeX/meta-rules-dat (built from v2fly domain-list-comm
 GeoIP data): `.mrs` files for Clash/mihomo, `.srs` files for sing-box, and `.list` text files that are
 rewritten into Shadowrocket's rule-set syntax (DOMAIN-SUFFIX / DOMAIN / IP-CIDR lines).
 """
+import http.client
 import ipaddress
 import os
 import threading
@@ -266,16 +267,47 @@ def mrs_behavior(name):
     return 'ipcidr' if SETS[name][0] == 'geoip' else 'domain'
 
 
+def _content_length(headers):
+    if not headers:
+        return None
+    raw = (headers.get_all('Content-Length') or []) if hasattr(headers, 'get_all') else (
+        [headers['Content-Length']] if 'Content-Length' in headers else [])
+    if not raw:
+        return None
+    vals = []
+    for item in raw:
+        for part in str(item).split(','):
+            s = part.strip()
+            if not s or not s.isascii() or not s.isdecimal():
+                raise OSError('invalid Content-Length')
+            vals.append(int(s))
+    if len(set(vals)) != 1:
+        raise OSError('conflicting Content-Length')
+    return vals[0]
+
+
 def _fetch(url, timeout=60):
     req = urllib.request.Request(url, headers={'User-Agent': 'vps2vpn-rules'})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        # Reading precisely the limit would silently publish a truncated
-        # binary rule set. A one-byte lookahead makes oversized responses a
-        # recoverable error so the CDN fallback or old mirror remains in use.
-        data = r.read(MAX_RULE_DOWNLOAD_BYTES + 1)
-        if len(data) > MAX_RULE_DOWNLOAD_BYTES:
-            raise OSError('rule download exceeds %d bytes' % MAX_RULE_DOWNLOAD_BYTES)
-        return data
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            headers = getattr(r, 'headers', None)
+            te_vals = ((headers.get_all('Transfer-Encoding') or []) if hasattr(headers, 'get_all')
+                       else ([headers.get('Transfer-Encoding')] if headers.get('Transfer-Encoding') else [])) if headers else []
+            chunked = bool(getattr(r, 'chunked', False)) or any('chunked' in str(v).lower() for v in te_vals)
+            expected = None if chunked else _content_length(headers)
+            if expected is not None and expected > MAX_RULE_DOWNLOAD_BYTES:
+                raise OSError('rule download exceeds %d bytes' % MAX_RULE_DOWNLOAD_BYTES)
+            # Reading precisely the limit would silently publish a truncated
+            # binary rule set. A one-byte lookahead makes oversized responses a
+            # recoverable error so the CDN fallback or old mirror remains in use.
+            data = r.read(MAX_RULE_DOWNLOAD_BYTES + 1)
+            if len(data) > MAX_RULE_DOWNLOAD_BYTES:
+                raise OSError('rule download exceeds %d bytes' % MAX_RULE_DOWNLOAD_BYTES)
+            if expected is not None and len(data) != expected:
+                raise OSError('incomplete rule download (%d of %d bytes)' % (len(data), expected))
+            return data
+    except http.client.HTTPException as e:
+        raise OSError(str(e) or type(e).__name__) from e
 
 
 def refresh(log=print):
