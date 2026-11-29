@@ -110,9 +110,13 @@ def latency(proxy=None, n=10, url=LATENCY_URL, timeout=10, errors=None):
 def download(proxy=None, streams=1, seconds=10, size=50 << 20, timeout=15, diagnostics=None, url=DOWN_URL, errors=None):
     """Mbit/s over `streams` parallel connections for `seconds` (after one second of warm-up).
     Cloudflare refuses single downloads near 100 MB, so each connection repeats 50 MB requests."""
+    if streams < 1 or seconds <= 0 or timeout <= 0:
+        raise ValueError('streams, seconds and timeout must be positive')
     op = _opener(proxy)
-    lock, total, stop = threading.Lock(), [0], time.perf_counter() + seconds + 1
-    marks, failures, retried = {}, [], [0]
+    lock, total, measured = threading.Lock(), [0], [0]
+    warm_end = time.perf_counter() + 1
+    stop = warm_end + seconds
+    failures, retried, frozen = [], [0], [False]
 
     def one():
         # One refused request (a proxy's momentary 502, a reset while several streams open at once) must not
@@ -121,17 +125,23 @@ def download(proxy=None, streams=1, seconds=10, size=50 << 20, timeout=15, diagn
         while time.perf_counter() < stop:
             try:
                 with op.open(urllib.request.Request(url % size if '%d' in url else url, headers=UA),
-                             timeout=timeout) as r:
+                             timeout=min(timeout, max(0.001, stop - time.perf_counter()))) as r:
                     read = getattr(r, 'read1', r.read)       # read1: return whatever arrived, do not wait for 64 KB
                     while time.perf_counter() < stop:
                         b = read(65536)
+                        received_at = time.perf_counter()
                         if not b:
                             break
                         with lock:
+                            if frozen[0] or received_at >= stop:
+                                break
                             total[0] += len(b)
-                            if 'warm' not in marks and time.perf_counter() > stop - seconds:
-                                marks['warm'] = (time.perf_counter(), total[0])
+                            if received_at >= warm_end:
+                                measured[0] += len(b)
             except (OSError, http.client.HTTPException) as exc:
+                reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+                if time.perf_counter() >= stop and isinstance(reason, TimeoutError):
+                    return
                 if retries and time.perf_counter() < stop:
                     retries -= 1
                     with lock:
@@ -141,23 +151,34 @@ def download(proxy=None, streams=1, seconds=10, size=50 << 20, timeout=15, diagn
                     time.sleep(0.2)
                     continue
                 with lock:
-                    _record_error(failures, 'download %dx' % streams, exc)
+                    if not frozen[0]:
+                        _record_error(failures, 'download %dx' % streams, exc)
+                    elif isinstance(exc, urllib.error.HTTPError):
+                        exc.close()
                 return
 
     ts = [threading.Thread(target=one, daemon=True) for _ in range(streams)]
     for t in ts:
         t.start()
+    cleanup_deadline = stop + timeout + 1
     for t in ts:
-        t.join(seconds + timeout + 5)
-    end = time.perf_counter()
+        t.join(max(0, cleanup_deadline - time.perf_counter()))
+    with lock:
+        frozen[0] = True
+        unfinished = sum(t.is_alive() for t in ts)
+        if unfinished:
+            failures.append('download %dx: cleanup deadline exceeded' % streams)
+        snapshot = dict(bytes=total[0], measured_bytes=measured[0], measurement_seconds=seconds,
+                        errors=list(failures), warmup_complete=measured[0] > 0,
+                        retries=retried[0], unfinished_streams=unfinished,
+                        sample_valid=measured[0] > 0 and not failures)
     if errors is not None:
-        errors.extend(message for message in failures if message not in errors)
+        errors.extend(message for message in snapshot['errors'] if message not in errors)
     if diagnostics is not None:
-        diagnostics.update(bytes=total[0], errors=failures, warmup_complete='warm' in marks, retries=retried[0])
-    if 'warm' not in marks:
-        return 0.0
-    t0, b0 = marks['warm']
-    return round((total[0] - b0) * 8 / max(0.001, end - t0) / 1e6, 1)
+        diagnostics.update(snapshot)
+    if unfinished:
+        raise RuntimeError('benchmark download workers did not stop within the cleanup budget')
+    return round(snapshot['measured_bytes'] * 8 / seconds / 1e6, 1)
 
 
 def upload(proxy=None, size=25 << 20, timeout=30, url=UP_URL, errors=None):
