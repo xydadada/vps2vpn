@@ -104,7 +104,7 @@ const T = {
     no_data: '还没有数据，请点击「立即检测」。', monitor_enabled: '自动监控（每 5 分钟）',
     abuse: '风控观察', abuse_tip: '只观察、不自动封：发现有人短时间连几百个目标（像扫描/跳板）、很多 IP 同时用一个账号（链接被转发）、大量发邮件端口连接时，记下来并发 Telegram 提醒，由你决定要不要停用。',
     abuse_guard: '开启风控观察', scan_now: '立即扫描', streams: '连接', targets: '目标', ports_n: '端口', addrs: 'IP', flags: '信号', f_fanout: '大范围扫描', f_shared: '多人共用', f_mail: '发邮件',
-    e_timeout: '超时', e_reset: '连接被重置', e_dns: '域名解析失败', e_tls: 'TLS 握手失败', e_other: '打不开', events: '最近记录', no_events: '还没有记录。', coverage: '覆盖', abuse_none: '当前没有在线连接。', ok_quiet: '正常',
+    e_timeout: '超时', e_reset: '连接被重置', e_dns: '域名解析失败', e_tls: 'TLS 握手失败', e_other: '打不开', events: '最近记录', no_events: '还没有记录。', coverage: '覆盖', abuse_none: '当前没有在线连接。', abuse_unavail: '无法读取在线连接（请检查服务是否运行）', abuse_never: '还没有扫描过。', ok_quiet: '正常',
     f_all: '全部', f_online: '在线', f_active: '正常', f_paused: '已停用', f_soon: '7 天内到期', f_low: '快用完',
     s_id: '按添加顺序', s_name: '按名字', s_used: '按用量', s_exp: '按到期日', s_seen: '按最近使用',
     selected: '已选', sel_all: '全选', clear_sel: '取消选择', b_reset: '清零流量', b_extend: '延期', b_addgb: '永久提高上限', b_rotate: '更换订阅链接',
@@ -235,7 +235,7 @@ const T = {
     no_data: 'No data yet. Click "Check now".', monitor_enabled: 'Automatic checks (every 5 minutes)',
     abuse: 'Abuse watch', abuse_tip: 'Observation only, never automatic bans: accounts that hit hundreds of targets at once (scanner/relay), are used from many addresses (shared link) or send lots of mail are logged and announced on Telegram; you decide.',
     abuse_guard: 'Abuse watch on', scan_now: 'Scan now', streams: 'Streams', targets: 'Targets', ports_n: 'Ports', addrs: 'IPs', flags: 'Signals', f_fanout: 'wide scan', f_shared: 'shared', f_mail: 'mail',
-    e_timeout: 'timed out', e_reset: 'connection reset', e_dns: 'DNS failed', e_tls: 'TLS failed', e_other: 'failed', events: 'Recent events', no_events: 'Nothing recorded yet.', coverage: 'Coverage', abuse_none: 'No open connections right now.', ok_quiet: 'normal',
+    e_timeout: 'timed out', e_reset: 'connection reset', e_dns: 'DNS failed', e_tls: 'TLS failed', e_other: 'failed', events: 'Recent events', no_events: 'Nothing recorded yet.', coverage: 'Coverage', abuse_none: 'No open connections right now.', abuse_unavail: 'Could not read online connections.', abuse_never: 'Not scanned yet.', ok_quiet: 'normal',
     f_all: 'All', f_online: 'Online', f_active: 'Active', f_paused: 'Paused', f_soon: 'Expiring in 7 days', f_low: 'Almost used up',
     s_id: 'Order added', s_name: 'Name', s_used: 'Usage', s_exp: 'Expiry', s_seen: 'Last seen',
     selected: 'Selected', sel_all: 'Select all', clear_sel: 'Clear', b_reset: 'Reset usage', b_extend: 'Extend', b_addgb: 'Raise quota', b_rotate: 'New subscription links',
@@ -1309,7 +1309,7 @@ async function drawMonitor() {
       h('div', {class: 'muted', style: 'font-size:12px'}, t('coverage') + sep + (ab.coverage.join(', ') || '—') + (ab.at ? ' · ' + fmt.time(ab.at) : '')),
       accs.length ? h('div', {class: 'tl'}, accs.map(a => h('div', {class: 'tl-row'}, h('b', null, a.name),
         h('span', {class: 'muted num'}, `${t('streams')} ${a.streams} · ${t('targets')} ${a.targets} · ${t('ports_n')} ${a.ports} · ${t('addrs')} ${a.ips}`),
-        h('span', {class: 'tl-acts'}, ...(a.flags.length ? a.flags.map(flag) : [chip('ok', t('ok_quiet'))]))))) : h('div', {class: 'muted', style: 'font-size:12.5px'}, t('abuse_none')),
+        h('span', {class: 'tl-acts'}, ...(a.flags.length ? a.flags.map(flag) : [chip('ok', t('ok_quiet'))]))))) : h('div', {class: 'muted', style: 'font-size:12.5px'}, t(ab.coverage.length ? 'abuse_none' : ab.at ? 'abuse_unavail' : 'abuse_never')),
       h('h4', {style: 'margin:8px 0 0'}, t('events')),
       ab.events.length ? h('div', {class: 'tl'}, ab.events.map(e => h('div', {class: 'tl-row'}, h('span', {class: 'num muted'}, fmt.time(e.at)), h('span', null, e.text)))) : h('div', {class: 'muted', style: 'font-size:12.5px'}, t('no_events'))))));
   for (const b of sites) for (const [cv, vals] of b._cvs) spark(cv, vals);
