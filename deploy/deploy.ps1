@@ -162,7 +162,8 @@ $OldSshMsg = "这台电脑自带的 ssh 太旧（Windows 10 自带的是 8.1 版
 function New-Payload {
   # tar the installer + panel code, then base64 on ONE line (GNU base64 -d rejects CR characters)
   $tgz = Join-Path $Work 'v.tgz'
-  & $TarExe -czf $tgz -C $Repo --exclude=__pycache__ --exclude=*.pyc install.sh vps2vpn
+  # ._name: macOS metadata (AppleDouble) that a folder copied from a Mac may carry; Python cannot compile it
+  & $TarExe -czf $tgz -C $Repo --exclude=__pycache__ --exclude=*.pyc --exclude=._* install.sh vps2vpn
   if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tgz)) { throw 'tar.exe failed to pack the files' }
   $b64 = Join-Path $Work 'v.b64'
   [IO.File]::WriteAllText($b64, [Convert]::ToBase64String([IO.File]::ReadAllBytes($tgz)) + "`n", [Text.Encoding]::ASCII)
@@ -298,8 +299,10 @@ function Test-Stalled($job, [int]$limit) {
   return $true
 }
 
+$ServerLog = '/var/log/vps2vpn-install.log'   # install.sh keeps it, and keeps going, when the connection drops
+
 function Get-StalledMsg([int]$limit) {
-  "安装超过 $([int][Math]::Ceiling($limit / 60)) 分钟还没有结束，已断开本机的连接。服务器上的安装可能还在进行：请等几分钟，再登录服务器运行  vps2vpn info  查看结果；不要马上重新部署。"
+  "安装超过 $([int][Math]::Ceiling($limit / 60)) 分钟还没有结束，已断开本机的连接。服务器上的安装可能还在进行：请等几分钟，再登录服务器运行  vps2vpn info  查看结果；不要马上重新部署。安装日志在服务器的 $($ServerLog)。"
 }
 
 function Read-New($job) {
@@ -371,9 +374,31 @@ function Remove-Secrets {
 $Sudo = { if ($User -eq 'root') { '' } else { 'sudo -n ' } }
 $ProbeCmd = { 'echo connected; uname -sm; ' + (& $Sudo) + 'id -u' }
 $InstallCmd = {
+  $sudo = & $Sudo
   $runAs = if ($User -eq 'root') { '' } else { 'sudo -n env ' }
-  'set -e; T=$(mktemp -d); trap ''rm -rf "$T"'' EXIT; base64 -d > "$T/v.tgz"; tar -xzf "$T/v.tgz" -C "$T"; ' + $runAs +
-  'V2V_AUTO=1 V2V_SRC="$T/v.tgz" bash "$T/install.sh" install'
+  # minimal RHEL images lack tar; CR characters out of install.sh first (Git core.autocrlf)
+  $needTar = 'command -v tar >/dev/null 2>&1 || { if command -v dnf >/dev/null 2>&1; then ' + $sudo +
+    'dnf install -y -q tar </dev/null; elif command -v yum >/dev/null 2>&1; then ' + $sudo + 'yum install -y -q tar </dev/null; fi; }'
+  'set -e; T=$(mktemp -d); trap ''rm -rf "$T"'' EXIT; base64 -d > "$T/v.tgz"; ' + $needTar + '; ' +
+  'tar -xzf "$T/v.tgz" -C "$T"; tr -d ''\r'' < "$T/install.sh" > "$T/i.sh"; ' + $runAs + 'V2V_AUTO=1 V2V_SRC="$T/v.tgz" bash "$T/i.sh" install'
+}
+
+function Get-InstallerError([string]$text) {
+  # The installer's own last error: its die() prints "error: ..." and indents further lines by two spaces.
+  $block = @(); $open = $false
+  foreach ($line in ($text -replace "\x1b\[[0-9;]*m", '') -split "\r?\n") {
+    $line = $line.TrimEnd()
+    if ($line.StartsWith('error:')) { $block = @($line.Substring(6).Trim()); $open = $true }
+    elseif ($open -and $line.StartsWith('  ') -and $block.Count -lt 8) { $block += $line.Trim() }
+    else { $open = $false }
+  }
+  return (@($block | Where-Object { $_ }) -join "`r`n")
+}
+
+function Get-InstallFailedMsg([string]$text) {
+  $why = Get-InstallerError $text
+  $hint = if ($why -match 'newer than the') { "→ 请下载最新的部署工具再运行。`r`n" } else { '' }   # the server runs a newer version
+  $(if ($why) { "安装没有完成：$why`r`n" } else { '' }) + $hint + "安装过程出错了，详情见上面的日志（服务器上也有一份：$($ServerLog)）。"
 }
 
 function Check-Prereqs {
@@ -652,7 +677,7 @@ if ($Headless) {
     $x = Read-New $j; $j.Text += $x; Write-Host (Get-ShowLines $j $x $true)
     $res = Get-Result $j.Text
     Remove-Secrets
-    if ($j.Proc.ExitCode -ne 0 -or -not $res) { throw "installer failed (exit $($j.Proc.ExitCode))" }
+    if ($j.Proc.ExitCode -ne 0 -or -not $res) { throw "installer failed (exit $($j.Proc.ExitCode)): $(Get-InstallerError $j.Text)" }
     $st = Complete-Deploy $res $Main $true
     $sum = [ordered]@{ ok = $true; record_file = $st.File; saved_password = [bool]$st.Rec['admin_password']
       has_sub_url = [bool]$st.Rec['sub_url']; client = $(if ($st.Client) { $st.Client.name } else { '' })
@@ -843,6 +868,10 @@ function Fill-Result($p, $st) {
   Add-Label ('地址：' + $rec['panel']) $y 22 $null $p | Out-Null; $y += 24
   $pwText = if ($rec['admin_password']) { '用户名：' + $rec['admin_user'] + '      密码：已保存（点「复制密码」）' } else { '用户名和密码：用你自己设置的那个' }
   Add-Label $pwText $y 22 $null $p | Out-Null; $y += 28
+  if (-not $rec['admin_password']) {
+    # set up before (a deploy that was cut off, or the web wizard): this computer has no password for it
+    Add-Label '这台电脑上没有保存这台服务器的面板密码。忘了的话，登录服务器运行  sudo vps2vpn reset-password  设一个新密码。' $y 40 $red $p | Out-Null; $y += 44
+  }
   $p.Controls.Add((New-Btn '打开面板' 20 $y 120 {
     $u = "$($script:st.Rec['panel'])"
     if (Test-SafeUrl $u @('https')) { Start-Process $u }
@@ -919,7 +948,7 @@ $timer.Add_Tick({
     $script:job = Start-Ssh $script:sshArgs (& $InstallCmd) (New-Payload)
   } else {
     $show = Get-ShowLines $j $t $true; if ($show) { Say $show }
-    if ($j.Proc.ExitCode -eq 0 -and (Get-Result $j.Text)) { Finish $true '' } else { Finish $false '安装过程出错了，详情见上面的日志。' }
+    if ($j.Proc.ExitCode -eq 0 -and (Get-Result $j.Text)) { Finish $true '' } else { Finish $false (Get-InstallFailedMsg $j.Text) }
   }
 })
 
