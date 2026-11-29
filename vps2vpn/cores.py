@@ -629,7 +629,8 @@ class TuicMeter:
     Open connections carry their user (the outbound tag) and byte counts; the panel samples them every
     couple of seconds. A connection that opens and closes between two samples is only visible in the
     server-wide totals, so that remainder is split between users in proportion to what they were recently
-    seen using (or given to the only user, when there is one). Per-user sums therefore match the server total."""
+    seen using (or given to the only user, when there is one). Attribution is an estimate. Every direction
+    spends only its observed global byte budget: later per-connection reads may run ahead of that budget."""
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -640,7 +641,8 @@ class TuicMeter:
         self.total = None          # (up, down) server-wide at the last sample
         self.share = {}            # uid -> recent bytes (decaying): how to split the remainder
         self.acc = {}              # uid -> (up, down) not yet handed to collect_traffic
-        self.pending = [0, 0]      # remainder nobody could be credited with yet
+        self.pending = [0, 0]      # confirmed global byte budget not yet assigned
+        self.unconfirmed = {}      # uid -> direct bytes whose global total has not caught up yet
 
     @staticmethod
     def poll(s, timeout=3):
@@ -680,62 +682,91 @@ class TuicMeter:
             return False
         if not isinstance(d, dict):
             return False
-        total = (_count(d.get('uploadTotal', 0)), _count(d.get('downloadTotal', 0)))
+        # A cumulative counter has three states: valid zero, valid positive, and unknown. Never turn an
+        # unknown value into zero and advance the baseline, which would bill the next good total twice.
+        def counter(v):
+            return type(v) is int and 0 <= v < (1 << 60)
+        total = (d.get('uploadTotal'), d.get('downloadTotal'))
         raw = d.get('connections')
-        # A non-list snapshot is invalid, not a genuine zero-connection poll.
-        # Advancing total/conns here loses the running per-connection baseline
-        # and can double-bill a persistent connection on the next valid poll.
-        if raw is not None and not isinstance(raw, list):
+        if not all(counter(v) for v in total) or not isinstance(raw, list):
             return False
-        raw = raw or []
-        # Connection IDs become dictionary keys. A malformed JSON array/object
-        # ID is unhashable and must not abort quota accounting for valid users.
-        listed = [c for c in (raw if isinstance(raw, list) else ())
-                  if isinstance(c, dict) and
-                  ((type(c.get('id')) is int and c['id'] >= 0) or
-                   (isinstance(c.get('id'), str) and 0 < len(c['id']) <= 128))]
-        if self.total is None:
-            # First reading: only record a baseline. Bytes that open connections carried before we started
-            # watching are not credited to anyone a second time.
-            conns = {}
-            for c in listed:
-                uid = self.owner(c)
-                if uid is not None:
-                    conns[c['id']] = (uid, _count(c.get('upload', 0)), _count(c.get('download', 0)))
-            self.total, self.conns = total, conns
-            return True
-        seen, conns = {}, {}
-        for c in listed:
+        reset = self.total is None or any(total[i] < self.total[i] for i in (0, 1))
+        conns, identities = {}, set()
+        for c in raw:
+            if not isinstance(c, dict):
+                continue
+            cid = c.get('id')
+            if not ((type(cid) is int and cid >= 0) or (isinstance(cid, str) and 0 < len(cid) <= 128)):
+                continue
+            if cid in identities:
+                return False             # two baselines for one connection are not a trustworthy snapshot
+            identities.add(cid)
             uid = self.owner(c)
             if uid is None:
+                if not reset and cid in self.conns:
+                    conns[cid] = self.conns[cid]
                 continue
-            up, down = _count(c.get('upload', 0)), _count(c.get('download', 0))
-            _, up0, down0 = self.conns.get(c['id'], (uid, 0, 0))
-            conns[c['id']] = (uid, up, down)
+            up, down = c.get('upload'), c.get('download')
+            if not counter(up) or not counter(down):
+                if not reset and cid in self.conns:
+                    conns[cid] = self.conns[cid]  # keep a known bad row's last good baseline, not a fake zero
+                continue
+            previous = self.conns.get(cid)
+            if not reset and previous and previous[0] != uid:
+                return False             # a live ID changing owner cannot safely name either account
+            conns[cid] = (uid, up, down)
+        if reset:
+            # A real restart may reset one or both directions. No pending estimate or unconfirmed bytes
+            # from the old process may consume the new process's budget. Already confirmed acc survives.
+            self.total, self.conns = total, conns
+            self.pending, self.unconfirmed, self.share = [0, 0], {}, {}
+            return True
+        seen = {}
+        for cid, (uid, up, down) in conns.items():
+            _, up0, down0 = self.conns.get(cid, (uid, 0, 0))
             a, b = seen.get(uid, (0, 0))
             seen[uid] = (a + max(0, up - up0), b + max(0, down - down0))
-        for uid, (a, b) in seen.items():
-            self._add(uid, a, b)
         for uid in set(self.share) | set(seen):
             val = self.share.get(uid, 0.0) * 0.9 + sum(seen.get(uid, (0, 0)))
             if val < 1.0:
                 self.share.pop(uid, None)
             else:
                 self.share[uid] = val
-        if total[0] >= self.total[0] and total[1] >= self.total[1]:
-            self.pending[0] += max(0, total[0] - self.total[0] - sum(v[0] for v in seen.values()))
-            self.pending[1] += max(0, total[1] - self.total[1] - sum(v[1] for v in seen.values()))
+        for i in (0, 1):
+            self.pending[i] += total[i] - self.total[i]
         self.total, self.conns = total, conns
+        claims = {uid: [self.unconfirmed.get(uid, (0, 0))[i] + seen.get(uid, (0, 0))[i] for i in (0, 1)]
+                  for uid in set(self.unconfirmed) | set(seen) if users is None or uid in users}
+        paid = {uid: [0, 0] for uid in claims}
+        for i in (0, 1):
+            wanted = sum(v[i] for v in claims.values())
+            budget = min(self.pending[i], wanted)
+            prefix = already = 0
+            for uid in sorted(claims):
+                prefix += claims[uid][i]
+                # Integer cumulative allocation spends the budget exactly without float rounding or
+                # preferring whichever user happened to occur first in the core's JSON array.
+                allocation = budget * prefix // wanted if wanted else 0
+                paid[uid][i] = allocation - already
+                claims[uid][i] -= paid[uid][i]
+                already = allocation
+            self.pending[i] -= budget
+        self.unconfirmed = {uid: v for uid, v in claims.items() if any(v)}
+        for uid, (a, b) in paid.items():
+            self._add(uid, a, b)
         weights = {k: v for k, v in self.share.items() if v > 0 and (users is None or k in users)}
         if not weights and users is not None and len(users) == 1:
             weights = {next(iter(users)): 1}
         if any(self.pending) and weights:
             w, given = float(sum(weights.values())), [0, 0]
             for uid, v in weights.items():
-                a, b = int(self.pending[0] * v / w), int(self.pending[1] * v / w)
+                # Budget is shared by all users, including estimated short-flow attribution. A late direct
+                # observation cannot spend those bytes again: it waits for genuinely new global evidence.
+                a = min(self.pending[0] - given[0], int(self.pending[0] * v / w))
+                b = min(self.pending[1] - given[1], int(self.pending[1] * v / w))
                 self._add(uid, a, b)
                 given[0], given[1] = given[0] + a, given[1] + b
-            self.pending = [self.pending[0] - given[0], self.pending[1] - given[1]]   # rounding is carried, not lost
+            self.pending = [self.pending[0] - given[0], self.pending[1] - given[1]]
         return True
 
     def sample(self, s, data=None, users=None):
