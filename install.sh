@@ -766,9 +766,24 @@ check_panel_port() {
   fi
 }
 
-restore_previous_app() {   # after a failed upgrade: the previous code back in place and running (best effort)
-  rm -rf "$LIB/app/vps2vpn" && mv "$LIB/app/vps2vpn.old" "$LIB/app/vps2vpn" || true
-  systemctl restart vps2vpn 2>/dev/null || true
+restore_previous_app() {   # report success only after the old code is back and the panel is active
+  local state failed
+  systemctl stop vps2vpn || { warn "rollback could not stop the panel"; return 1; }
+  state=$(systemctl show --property=ActiveState --value vps2vpn) || return 1
+  case "$state" in inactive|failed) ;; *) warn "rollback could not verify the panel stopped"; return 1 ;; esac
+  failed=$(mktemp -d "$LIB/app/vps2vpn.failed.XXXXXX") || return 1
+  if [ -e "$LIB/app/vps2vpn" ]; then
+    mv "$LIB/app/vps2vpn" "$failed/vps2vpn" || return 1
+  fi
+  if ! mv "$LIB/app/vps2vpn.old" "$LIB/app/vps2vpn"; then
+    # Preserve both code copies. Do not destroy the previous package just to
+    # manufacture a live directory after a failed filesystem operation.
+    if [ -d "$failed/vps2vpn" ]; then mv "$failed/vps2vpn" "$LIB/app/vps2vpn" || true; fi
+    warn "rollback could not restore the previous code"
+    return 1
+  fi
+  systemctl restart vps2vpn || { warn "rollback could not restart the previous panel"; return 1; }
+  systemctl is-active --quiet vps2vpn || { warn "rollback panel is not active"; return 1; }
 }
 
 PANEL_UP_TRIES=60
@@ -829,8 +844,10 @@ do_install() {
   local auto=""; [ "${V2V_AUTO:-}" = 1 ] && auto="--auto"
   if ! json=$(PYTHONPATH="$LIB/app" "$PY" -m vps2vpn init --acme $auto $port | tail -1) || [ -z "$json" ]; then
     if [ -d "$LIB/app/vps2vpn.old" ]; then          # an upgrade failed during init: put the previous version back
-      restore_previous_app
-      die "the new version failed to initialize, so the previous version was restored${SNAPSHOT:+ (database too: sudo bash $SNAPSHOT/restore.sh)}"
+      if restore_previous_app; then
+        die "the new version failed to initialize, so the previous version was restored${SNAPSHOT:+ (database too: sudo bash $SNAPSHOT/restore.sh)}"
+      fi
+      die "the new version failed to initialize and rollback did not complete; preserved code and snapshots need recovery"
     fi
     die "vps2vpn init failed"
   fi
@@ -839,18 +856,21 @@ do_install() {
   systemctl enable vps2vpn >/dev/null 2>&1 || activation="systemctl enable vps2vpn failed"
   systemctl restart vps2vpn || activation="${activation:+$activation; }systemctl restart vps2vpn failed"
   setup_done=$(printf '%s' "$json" | "$PY" -c 'import json,sys; print(1 if json.load(sys.stdin).get("setup_done") else 0)' 2>/dev/null || echo 0)
-  if [ "$setup_done" = 1 ]; then          # configured (upgrade or --auto): write configs for the new version
-    PYTHONPATH="$LIB/app" "$PY" -m vps2vpn apply --force >/dev/null 2>&1 || true
-  fi
   if [ -n "$activation" ] || ! panel_up "$json"; then
     journalctl -u vps2vpn -n 30 --no-pager || true
     [ -z "$activation" ] || warn "$activation"
     if [ -d "$LIB/app/vps2vpn.old" ]; then          # an upgrade broke the panel: put the previous version back
-      restore_previous_app
-      die "the new version failed to start, so the previous version was restored${SNAPSHOT:+ (database too: sudo bash $SNAPSHOT/restore.sh)}"
+      if restore_previous_app; then
+        die "the new version failed to start, so the previous version was restored${SNAPSHOT:+ (database too: sudo bash $SNAPSHOT/restore.sh)}"
+      fi
+      die "the new version failed to start and rollback did not complete; preserved code and snapshots need recovery"
     fi
     die "panel failed to start (the log above says why)
   面板没能启动，原因在上面的日志里。可以再运行一次安装命令试试；想看完整日志就运行  journalctl -u vps2vpn -n 50  看完整日志。"
+  fi
+  if [ "$setup_done" = 1 ]; then          # never apply new code after a failed activation
+    PYTHONPATH="$LIB/app" "$PY" -m vps2vpn apply --force >/dev/null 2>&1 \
+      || warn "panel is active, but core configuration apply failed; run vps2vpn doctor"
   fi
   show_result "$json"
   if [ -n "$SNAPSHOT" ]; then
