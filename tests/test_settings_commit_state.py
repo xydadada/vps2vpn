@@ -23,6 +23,12 @@ class SettingsCommitState(_Web):
         barrier = threading.Barrier(2)
         validate = web.validate_settings
         answers, errors = [], []
+        response_lock_states = []
+        original_json = web.Handler.json
+
+        def checked_json(handler, *args, **kwargs):
+            response_lock_states.append(db._lock._is_owned())
+            return original_json(handler, *args, **kwargs)
 
         def gated(data, state):
             result = validate(data, state)
@@ -35,7 +41,8 @@ class SettingsCommitState(_Web):
             except BaseException as exc:
                 errors.append(exc)
 
-        with mock.patch.object(web, 'validate_settings', gated):
+        with mock.patch.object(web, 'validate_settings', gated), \
+             mock.patch.object(web.Handler, 'json', checked_json):
             threads = [threading.Thread(target=save, args=(d,)) for d in (first, second)]
             for thread in threads:
                 thread.start()
@@ -44,6 +51,7 @@ class SettingsCommitState(_Web):
             self.assertFalse(any(t.is_alive() for t in threads))
         self.assertEqual(errors, [])
         self.assertEqual(sorted(answers), [200, 400])
+        self.assertFalse(any(response_lock_states), 'HTTP response held the database lock')
         self.assertIsNone(web._settings_conflict(db.settings()))
 
     def test_cannot_concurrently_turn_off_last_two_protocols(self):

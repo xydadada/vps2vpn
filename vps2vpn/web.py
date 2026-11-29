@@ -1470,12 +1470,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with db.transaction():
                 current = db.settings()
                 conflict = _settings_conflict(dict(current, **changes))
-                if conflict:
-                    return self.json({'error': conflict}, 400)
-                before = {k: v for k, v in current.items() if k in changes}
-                db.set_settings(**changes)
-                s2 = db.settings()
-            if 'public_host' in changes or 'domain' in changes:
+                if not conflict:
+                    before = {k: v for k, v in current.items() if k in changes}
+                    db.set_settings(**changes)
+                    s2 = db.settings()
+            if not conflict and ('public_host' in changes or 'domain' in changes):
                 try:
                     certs.ensure_self_signed(certs.saved_cert_host(s2))
                 except Exception as e:
@@ -1488,6 +1487,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         certs.ensure_self_signed_saved()
                     except Exception:
                         pass
+        if conflict:
+            return self.json({'error': conflict}, 400)
         if failed is not None:
             jobs.log('settings not saved: certificate for the new address failed: %s' % failed)
             return self.json({'error': 'certificate for the new address could not be written: %s' % failed}, 500)
