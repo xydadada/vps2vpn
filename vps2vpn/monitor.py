@@ -8,7 +8,6 @@ the server's own bandwidth. The last 288 rounds (24 hours) are kept.
 import http.client
 import ipaddress
 import json
-import math
 import os
 import socket
 import ssl
@@ -30,6 +29,7 @@ SPEED_URL = ('speed.cloudflare.com', '/__down?bytes=%d')
 SPEED_BYTES = 4 << 20
 SPEED_EVERY = 3600
 KEEP = 288
+MAX_TIME = 253402300799  # Last second of year 9999, also used by traffic history.
 FILE = paths.VAR + '/monitor.json'
 # ChatGPT refuses these regions (OpenAI's list of unsupported countries includes them)
 BLOCKED_REGIONS = {'CN', 'HK', 'MO', 'RU', 'IR', 'KP', 'SY', 'CU', 'BY', 'VE'}
@@ -162,7 +162,7 @@ def _recent_speed(now):
             if not sp:
                 continue
             at = sp.get('at', item.get('at', 0))
-            if sp.get('ok') and 0 <= now - at < SPEED_EVERY:
+            if sp.get('ok') is True and 0 <= now - at < SPEED_EVERY:
                 return sp
             return None
     return None
@@ -204,27 +204,91 @@ def run_once(force_speed=False):
     return entry
 
 
-def _valid_history_entry(item):
-    """Skip corrupted rows: summary() assumes every site's result is a well-formed probe."""
-    if not isinstance(item, dict) or type(item.get('at')) is not int:
-        return False
-    sites = item.get('sites')
-    if not isinstance(sites, dict):
-        return False
-    for probe in sites.values():
-        if not isinstance(probe, dict) or type(probe.get('ok')) is not bool:
-            return False
-        if probe['ok']:
-            elapsed = probe.get('total')
-            if type(elapsed) not in (int, float) or not math.isfinite(elapsed):
-                return False
-    speed = item.get('speed')
-    if speed is not None:
-        if not isinstance(speed, dict) or type(speed.get('at', item['at'])) is not int:
-            return False
-        if 'mbps' in speed and (type(speed['mbps']) not in (int, float) or not math.isfinite(speed['mbps'])):
-            return False
-    return True
+def _measurement(value):
+    # Comparison avoids arbitrary JSON integers overflowing a float conversion.
+    return type(value) in (int, float) and 0 <= value < (1 << 63)
+
+
+def _timestamp(value):
+    return type(value) is int and 0 <= value <= MAX_TIME
+
+
+def _region(value):
+    return isinstance(value, str) and len(value) == 2 and value.isascii() and value.isalpha()
+
+
+def _clean_probe(value):
+    if not isinstance(value, dict) or type(value.get('ok')) is not bool:
+        return None
+    if value['ok'] and not _measurement(value.get('total')):
+        return None
+    result = {'ok': value['ok']}
+    for key in ('total', 'dns', 'connect', 'tls', 'ttfb'):
+        if _measurement(value.get(key)):
+            result[key] = value[key]
+    status = value.get('status')
+    if type(status) is int and (status == 0 or 100 <= status <= 599):
+        result['status'] = status
+    if isinstance(value.get('ip'), str) and len(value['ip']) <= 64:
+        result['ip'] = value['ip']
+    if _region(value.get('loc')):
+        result['loc'] = value['loc']
+    if isinstance(value.get('error'), str):
+        result['error'] = value['error'][:120]
+    return result
+
+
+def _clean_speed(value, at):
+    if not isinstance(value, dict) or type(value.get('ok')) is not bool:
+        return None
+    if not _timestamp(value.get('at', at)):
+        return None
+    if value['ok'] and not _measurement(value.get('mbps')):
+        return None
+    result = {'ok': value['ok']}
+    if 'at' in value:
+        result['at'] = value['at']
+    if value['ok']:
+        result['mbps'] = value['mbps']
+    if type(value.get('bytes')) is int and _measurement(value['bytes']):
+        result['bytes'] = value['bytes']
+    if isinstance(value.get('error'), str):
+        result['error'] = value['error'][:120]
+    return result
+
+
+def _clean_history_entry(item):
+    """Keep usable samples, but only expose fields with the monitor's scalar schema."""
+    if not isinstance(item, dict) or not _timestamp(item.get('at')):
+        return None
+    if not isinstance(item.get('sites'), dict):
+        return None
+    sites = {}
+    for key, value in item['sites'].items():
+        cleaned = _clean_probe(value)
+        if isinstance(key, str) and cleaned is not None:
+            sites[key] = cleaned
+    if item['sites'] and not sites:
+        return None
+    result = {'at': item['at'], 'sites': sites}
+    if type(item.get('v6')) is bool:
+        result['v6'] = item['v6']
+    if _region(item.get('region')):
+        result['region'] = item['region']
+        if type(item.get('chatgpt_region_ok')) is bool:
+            result['chatgpt_region_ok'] = item['chatgpt_region_ok']
+    if 'speed' in item:
+        cleaned = _clean_speed(item['speed'], item['at'])
+        if cleaned is not None or item['speed'] is None:
+            result['speed'] = cleaned
+        elif not sites:
+            return None  # A corrupt speed-only row has no usable measurement.
+    return result
+
+
+def _cache_int(text):
+    # Even a digit string beyond Python's int limit must only invalidate its field.
+    return int(text) if len(text) <= 19 else None
 
 
 def _load():
@@ -232,24 +296,28 @@ def _load():
     if _hist is None:
         try:
             with open(FILE, encoding='utf-8') as f:
-                saved = json.load(f)
+                saved = json.load(f, parse_int=_cache_int)
             # A valid JSON object is still a corrupt history file. Slicing it
             # used to raise KeyError, taking the panel's monitor API down.
             if not isinstance(saved, list):
                 raise ValueError('monitor history must be an array')
-            _hist = [item for item in saved[-KEEP:] if _valid_history_entry(item)]
+            _hist = [cleaned for item in saved[-KEEP:]
+                     if (cleaned := _clean_history_entry(item)) is not None]
         except (OSError, ValueError):
             _hist = []
     return _hist
 
 
 def _append(entry):
+    entry = _clean_history_entry(entry)
+    if entry is None:
+        return
     with _lock:
         h = _load()
         h.append(entry)
         del h[:-KEEP]
         try:
-            paths.write_atomic(FILE, json.dumps(h, separators=(',', ':')), 0o600)
+            paths.write_atomic(FILE, json.dumps(h, separators=(',', ':'), allow_nan=False), 0o600)
         except OSError:
             pass
 
