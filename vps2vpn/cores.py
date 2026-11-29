@@ -271,7 +271,15 @@ def write_configs(s=None, errors=None, changed=None):
                 errors.append('%s rejected the new config, kept the old one: %s' % (
                     os.path.basename(cmd[0]), (r.stdout + r.stderr)[-400:]))
                 continue
-        paths.write_atomic(path, text, 0o640, group)
+        hook = _write_hook[0]
+        if hook is not None:
+            hook(path, True)
+        try:
+            paths.write_atomic(path, text, 0o640, group)
+        except BaseException:
+            if hook is not None:
+                hook(path, False)
+            raise
         changed.append(path)
     return changed
 
@@ -445,6 +453,8 @@ def _save_before_restart(s, units):
 _restart_owed = set()
 _owed_loaded = [False]
 _CONFIG_UNITS = ((paths.XRAY_CONFIG, XRAY_UNIT), (paths.HY2_CONFIG, HY2_UNIT), (paths.TUIC_CONFIG, TUIC_UNIT))
+_UNIT_BY_PATH = dict(_CONFIG_UNITS)
+_write_hook = [None]
 
 
 def _owed_file():
@@ -513,9 +523,25 @@ def _apply(s, force):
     units = {XRAY_UNIT: s['reality_enabled'], HY2_UNIT: s['hy2_enabled'], TUIC_UNIT: s['tuic_enabled']}
     owed_before = set(_restart_owed)
     changed = []
+
+    def mark_owed(path, writing):
+        unit = _UNIT_BY_PATH.get(path)
+        if not unit or not units.get(unit):
+            return
+        if writing:
+            mark_owed.had[unit] = unit in _restart_owed
+            _restart_owed.add(unit)
+            _sync_owed()
+        elif not mark_owed.had.get(unit):
+            _restart_owed.discard(unit)
+            _sync_owed()
+
+    mark_owed.had = {}
+    _write_hook[0] = mark_owed
     try:
         changed = write_configs(s, errors, changed)
     finally:
+        _write_hook[0] = None
         # a new file is owed its restart from the moment it is written, even if this call stops half way (#166)
         _restart_owed.update(unit for path, unit in _CONFIG_UNITS if path in changed and units[unit])
     restart = []
