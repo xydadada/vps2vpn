@@ -1035,7 +1035,7 @@ class Scheduler:
         while not self.stop.wait(2):
             try:
                 s = db.settings()
-                if s['setup_done'] and s['tuic_enabled']:
+                if s['setup_done'] and s['tuic_enabled'] and not cores.is_pre_restore(cores.TUIC_UNIT):
                     cores._tuic.sample(s, users={u['id'] for u in cores.active_users()})
             except Exception:
                 pass
