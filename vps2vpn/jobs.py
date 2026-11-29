@@ -96,11 +96,13 @@ def forget_quota_alerts(uid):
 
 def enforce(now=None):
     """Turn users off/on according to quota, expiry and reset day. Returns True if cores need new configs."""
+    messages, events = [], []
+    def record(message):
+        events.append(message)
+    def send(message, **kwargs):
+        messages.append((message, kwargs))
     with _enforce_lock:
         changed = False
-        users = db.users()
-        by_id = {u['id']: u for u in users}
-        invitees = members.invitee_index(users)       # once: per-user rebuilding was O(n^2)
         t_now = now or time.time()
         # Slowing down only means something where speed limits hold; elsewhere (a container without tc)
         # "slow down instead of stopping" would be "never stop". An account slows down where at least one server
@@ -108,112 +110,126 @@ def enforce(now=None):
         # subscription.nodes). With none it stops as before.
         try:
             st = db.settings()
-            main_slow = cores.can_slow_here(st)
+            # Probe host support outside SQLite; protocol flags are read again inside the transaction.
+            capable = cores.can_slow_here(dict(st, reality_enabled=True))
+        except Exception:
+            capable = False
+
+        # Account identity, quota, expiry, reset period and invitation shares must belong to one decision.
+        # No core/system/network/notification call is made while the database transaction is held.
+        with db.transaction():
+            st = db.settings()
+            main_slow = capable and bool(st['reality_enabled'] or st['tuic_enabled'])
             slow_servers = [x['id'] for x in st.get('servers') or []
                             if x.get('enabled', True) and cluster.server_can_slow(x.get('info'))]
-        except Exception:
-            main_slow, slow_servers = False, []
+            users = db.users()
+            by_id = {u['id']: u for u in users}
+            invitees = members.invitee_index(users)
+            def can_slow(u):
+                return ((main_slow and db.allowed_on(u, db.MAIN_SERVER))
+                        or any(db.allowed_on(u, sid) for sid in slow_servers))
 
-        def can_slow(u):
-            return ((main_slow and db.allowed_on(u, db.MAIN_SERVER))
-                    or any(db.allowed_on(u, sid) for sid in slow_servers))
-
-        def switch(u, **kv):
-            """Change on/off only if the row is still what `u` says (#172): an admin may have switched the account
-            off meanwhile. Otherwise `u` is refreshed and nothing is done; the next pass decides again."""
-            was_reason = None if u['enabled'] else u['disabled_reason']
-            if db.switch_user(u['id'], u['enabled'], was_reason, **kv):
-                u.update(kv)
-                return True
-            fresh = db.user(u['id'])
-            if fresh:
-                u.update(fresh)
-            log('%s was changed meanwhile; left as it is now' % u['name'])
-            return False
-        # Usually one pass; quota shared down an invite tree may need one more per level (stops when nothing moves).
-        for _pass in range(max(2, min(len(users), 32))):
-            pass_changed = False
-            for u in users:
-                if u['remote_id']:
-                    # an account of a main server: it decides about limits. Only expiry is applied here as well,
-                    # so an expired account stops even while the main server is unreachable.
-                    if u['enabled'] and u['expire_at'] and t_now >= u['expire_at'] and \
-                            switch(u, enabled=0, disabled_reason='expired'):
-                        log('disabled %s (expired; main server account)' % u['name'])
-                        pass_changed = True
-                    continue
-                if u['expire_after_days'] and not u['expire_at'] and (u['used_up'] + u['used_down'] > 0
-                                                                      or u['last_seen']):
-                    # "N days from first use": the clock starts with the first traffic. last_seen counts too:
-                    # on a x0 server traffic is recorded as 0 bytes, but the visit still sets last_seen.
-                    days = u['expire_after_days']
-                    u['expire_at'] = int(t_now + days * 86400)
-                    u['expire_after_days'] = 0
-                    db.update_user(u['id'], expire_at=u['expire_at'], expire_after_days=0)
-                    for cid in members.propagate_lifetime(u['id'], u['expire_at']):
-                        if cid in by_id:
-                            by_id[cid]['expire_at'] = u['expire_at']
-                            by_id[cid]['expire_after_days'] = 0
-                    log('%s used the account for the first time; expires in %d days' % (u['name'], days))
-                device_due = not u['enabled'] and u['disabled_reason'] == 'devices' and t_now >= u['paused_until']
-                action, month = reset_action(u, now)
-                if action == 'reset':
-                    db.update_user(u['id'], used_up=0, used_down=0, last_reset=month, extra_gb=0)
-                    u.update(used_up=0, used_down=0, last_reset=month, extra_gb=0)
-                    log('monthly reset: %s' % u['name'])
-                elif action == 'mark':
-                    db.update_user(u['id'], last_reset=month)
-                    u.update(last_reset=month)
-                quota = members.effective_quota(u, now=now, index=invitees)
-                reason = over_limit(u, now, quota)
-                # Quota used up on an account that slows down instead of stopping: it keeps working, held to
-                # its slow-down speed until the next reset or more quota.
-                # only an account that runs, one stopped for its quota or one whose device pause is over: switched
-                # off by hand or still paused for devices it stays so (and is not reported as slowed down)
-                slow = int(reason == 'quota' and (u['throttle_mbps'] or 0) > 0 and can_slow(u)
-                           and (u['enabled'] or u['disabled_reason'] == 'quota' or device_due))
-                if slow:
-                    reason = ''
-                if slow != (u['throttled'] or 0):
-                    db.update_user(u['id'], throttled=slow)
-                    u.update(throttled=slow)
-                    pass_changed = True
+            def switch(u, **kv):
+                """Change on/off only if the row is still what `u` says (#172): an admin may have switched the account
+                off meanwhile. Otherwise `u` is refreshed and nothing is done; the next pass decides again."""
+                was_reason = None if u['enabled'] else u['disabled_reason']
+                if db.switch_user(u['id'], u['enabled'], was_reason, **kv):
+                    u.update(kv)
+                    return True
+                fresh = db.user(u['id'])
+                if fresh:
+                    u.update(fresh)
+                record('%s was changed meanwhile; left as it is now' % u['name'])
+                return False
+            # Usually one pass; quota shared down an invite tree may need one more per level (stops when nothing moves).
+            for _pass in range(max(2, min(len(users), 32))):
+                pass_changed = False
+                for u in users:
+                    if u['remote_id']:
+                        # an account of a main server: it decides about limits. Only expiry is applied here as well,
+                        # so an expired account stops even while the main server is unreachable.
+                        if u['enabled'] and u['expire_at'] and t_now >= u['expire_at'] and \
+                                switch(u, enabled=0, disabled_reason='expired'):
+                            record('disabled %s (expired; main server account)' % u['name'])
+                            pass_changed = True
+                        continue
+                    if u['expire_after_days'] and not u['expire_at'] and (u['used_up'] + u['used_down'] > 0
+                                                                          or u['last_seen']):
+                        # "N days from first use": the clock starts with the first traffic. last_seen counts too:
+                        # on a x0 server traffic is recorded as 0 bytes, but the visit still sets last_seen.
+                        days = u['expire_after_days']
+                        u['expire_at'] = int(t_now + days * 86400)
+                        u['expire_after_days'] = 0
+                        db.update_user(u['id'], expire_at=u['expire_at'], expire_after_days=0)
+                        for cid in members.propagate_lifetime(u['id'], u['expire_at']):
+                            if cid in by_id:
+                                by_id[cid]['expire_at'] = u['expire_at']
+                                by_id[cid]['expire_after_days'] = 0
+                        record('%s used the account for the first time; expires in %d days' % (u['name'], days))
+                    device_due = not u['enabled'] and u['disabled_reason'] == 'devices' and t_now >= u['paused_until']
+                    action, month = reset_action(u, now)
+                    if action == 'reset':
+                        db.update_user(u['id'], used_up=0, used_down=0, last_reset=month, extra_gb=0)
+                        u.update(used_up=0, used_down=0, last_reset=month, extra_gb=0)
+                        record('monthly reset: %s' % u['name'])
+                    elif action == 'mark':
+                        db.update_user(u['id'], last_reset=month)
+                        u.update(last_reset=month)
+                    quota = members.effective_quota(u, now=now, index=invitees)
+                    reason = over_limit(u, now, quota)
+                    # Quota used up on an account that slows down instead of stopping: it keeps working, held to
+                    # its slow-down speed until the next reset or more quota.
+                    # only an account that runs, one stopped for its quota or one whose device pause is over: switched
+                    # off by hand or still paused for devices it stays so (and is not reported as slowed down)
+                    slow = int(reason == 'quota' and (u['throttle_mbps'] or 0) > 0 and can_slow(u)
+                               and (u['enabled'] or u['disabled_reason'] == 'quota' or device_due))
                     if slow:
-                        log('slowed %s down to %g Mbps (quota used up)' % (u['name'], u['throttle_mbps']))
-                        notify.send('%s used up %g GB: slowed down to %g Mbps / %s 流量已用完，已降速到 %g Mbps' % (
-                            u['name'], quota, u['throttle_mbps'], u['name'], u['throttle_mbps']),
-                            # with the quota: a top-up that runs out again in the same period is told again
-                            key='slow-%d-%s-%g' % (u['id'], u['last_reset'] or 'total', quota), every=40 * 86400)
-                    elif not reason:
-                        log('full speed again: %s' % u['name'])
-                if device_due:
-                    if reason:
-                        if switch(u, enabled=0, disabled_reason=reason, paused_until=0):
-                            log('device pause over: %s (now disabled: %s)' % (u['name'], reason))
-                    elif switch(u, enabled=1, disabled_reason='', paused_until=0):
-                        log('device pause over: %s' % u['name'])
+                        reason = ''
+                    if slow != (u['throttled'] or 0):
+                        db.update_user(u['id'], throttled=slow)
+                        u.update(throttled=slow)
                         pass_changed = True
-                    continue
-                # not on a slowed-down account: it was just told its quota is used up, not that 80% is
-                if u['quota_gb'] and u['enabled'] and not reason and not slow and \
-                        u['used_up'] + u['used_down'] >= 0.8 * quota * (1 << 30):
-                    notify.send('%s has used 80%% of %g GB / %s 已用掉 80%% 流量' % (u['name'], quota, u['name']),
-                                key=quota_alert_key(u, quota, t_now), every=40 * 86400)
-                if u['enabled'] and reason and switch(u, enabled=0, disabled_reason=reason):
-                    log('disabled %s (%s)' % (u['name'], reason))
-                    notify.send('%s paused: %s / %s 已停用（%s）' % (u['name'], reason, u['name'],
-                                                                 '流量用完' if reason == 'quota' else '已到期'),
-                                key='off-%d-%s' % (u['id'], reason), every=86400)
-                    pass_changed = True
-                elif not u['enabled'] and u['disabled_reason'] in ('quota', 'expired') and not reason and \
-                        switch(u, enabled=1, disabled_reason=''):
-                    log('re-enabled %s' % u['name'])
-                    pass_changed = True
-            if pass_changed:
-                changed = True
-            else:
-                break
-        return changed
+                        if slow:
+                            record('slowed %s down to %g Mbps (quota used up)' % (u['name'], u['throttle_mbps']))
+                            send('%s used up %g GB: slowed down to %g Mbps / %s 流量已用完，已降速到 %g Mbps' % (
+                                u['name'], quota, u['throttle_mbps'], u['name'], u['throttle_mbps']),
+                                # with the quota: a top-up that runs out again in the same period is told again
+                                key='slow-%d-%s-%g' % (u['id'], u['last_reset'] or 'total', quota), every=40 * 86400)
+                        elif not reason:
+                            record('full speed again: %s' % u['name'])
+                    if device_due:
+                        if reason:
+                            if switch(u, enabled=0, disabled_reason=reason, paused_until=0):
+                                record('device pause over: %s (now disabled: %s)' % (u['name'], reason))
+                        elif switch(u, enabled=1, disabled_reason='', paused_until=0):
+                            record('device pause over: %s' % u['name'])
+                            pass_changed = True
+                        continue
+                    # not on a slowed-down account: it was just told its quota is used up, not that 80% is
+                    if u['quota_gb'] and u['enabled'] and not reason and not slow and \
+                            u['used_up'] + u['used_down'] >= 0.8 * quota * (1 << 30):
+                        send('%s has used 80%% of %g GB / %s 已用掉 80%% 流量' % (u['name'], quota, u['name']),
+                                    key=quota_alert_key(u, quota, t_now), every=40 * 86400)
+                    if u['enabled'] and reason and switch(u, enabled=0, disabled_reason=reason):
+                        record('disabled %s (%s)' % (u['name'], reason))
+                        send('%s paused: %s / %s 已停用（%s）' % (u['name'], reason, u['name'],
+                                                                     '流量用完' if reason == 'quota' else '已到期'),
+                                    key='off-%d-%s' % (u['id'], reason), every=86400)
+                        pass_changed = True
+                    elif not u['enabled'] and u['disabled_reason'] in ('quota', 'expired') and not reason and \
+                            switch(u, enabled=1, disabled_reason=''):
+                        record('re-enabled %s' % u['name'])
+                        pass_changed = True
+                if pass_changed:
+                    changed = True
+                else:
+                    break
+
+    for event in events:
+        log(event)
+    for message, kwargs in messages:
+        notify.send(message, **kwargs)
+    return changed
 
 
 COLLECT_EVERY = 20     # seconds between traffic readings (cores.apply also reads right before a restart)
