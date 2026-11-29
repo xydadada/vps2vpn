@@ -10,6 +10,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import socket
 import ssl
 import threading
@@ -47,40 +48,54 @@ def probe(host, path, family, timeout=8):
     """One HTTPS request with per-step timings. Never raises."""
     r = {'ok': False}
     t0 = time.perf_counter()
+    deadline = t0 + timeout
     sock = tls = None
+
+    def remaining():
+        left = deadline - time.perf_counter()
+        if left <= 0:
+            raise TimeoutError('probe deadline exceeded')
+        return left
+
     try:
         infos = socket.getaddrinfo(host, 443, family, socket.SOCK_STREAM)
         r['dns'] = _ms(t0)
         addr = infos[0][4]
         r['ip'] = addr[0]
         t1 = time.perf_counter()
-        sock = socket.create_connection(addr[:2], timeout=timeout)
+        sock = socket.create_connection(addr[:2], timeout=remaining())
         r['connect'] = _ms(t1)
         t2 = time.perf_counter()
         ctx = ssl.create_default_context()
+        sock.settimeout(remaining())
         tls = ctx.wrap_socket(sock, server_hostname=host)
         sock = None
         r['tls'] = _ms(t2)
         t3 = time.perf_counter()
         method = 'HEAD' if path == '/' else 'GET'
+        tls.settimeout(remaining())
         tls.sendall(('%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n'
                      % (method, path, host)).encode())
-        first = tls.recv(4096)
-        r['ttfb'] = _ms(t3)
-        body = first
+        def receive(size):
+            tls.settimeout(remaining())
+            chunk = tls.recv(size)
+            if chunk and 'ttfb' not in r:
+                r['ttfb'] = _ms(t3)
+            return chunk
+
+        status, body = _final_response_head(receive)
         if path.endswith('/trace'):
             while len(body) < 16384:
-                more = tls.recv(4096)
+                more = receive(min(4096, 16384 - len(body)))
                 if not more:
                     break
                 body += more
-        line = first.split(b'\r\n', 1)[0].decode('latin-1')
-        r['status'] = int(line.split()[1]) if len(line.split()) > 1 else 0
-        r['ok'] = 100 <= r['status'] < 500 and r['status'] != 403
+        r['status'] = status
+        r['ok'] = 200 <= status < 500 and status != 403
         r['total'] = _ms(t0)
         if path.endswith('/trace'):
             for kv in body.decode('latin-1').split('\n'):
-                if kv.startswith('loc='):
+                if re.fullmatch(r'loc=[A-Za-z]{2}\r?', kv):
                     r['loc'] = kv[4:].strip()
     except (OSError, ValueError, IndexError) as e:
         r['error'] = (type(e).__name__ + ': ' + str(e))[:120]
@@ -93,6 +108,42 @@ def probe(host, path, family, timeout=8):
                 except OSError:
                     pass
     return r
+
+
+def _final_response_head(receive, limit=65536, interim_limit=8):
+    """Read complete HTTP/1.x headers across TLS records, skipping bounded 1xx replies.
+
+    The caller owns the absolute deadline and socket. Header bytes from every
+    interim response count toward one cap; a bare 100/103 is never success.
+    """
+    pending = b''
+    consumed = interim = 0
+    while True:
+        boundary = pending.find(b'\r\n\r\n')
+        if boundary < 0:
+            if consumed + len(pending) >= limit:
+                raise ValueError('HTTP headers exceed limit')
+            more = receive(min(4096, limit - consumed - len(pending)))
+            if not more:
+                raise ValueError('incomplete HTTP response headers')
+            pending += more
+            continue
+        head, pending = pending[:boundary], pending[boundary + 4:]
+        consumed += boundary + 4
+        if consumed > limit:
+            raise ValueError('HTTP headers exceed limit')
+        line = head.split(b'\r\n', 1)[0]
+        match = re.fullmatch(rb'HTTP/1\.[01] ([1-5][0-9]{2})(?: [^\r\n]*)?', line)
+        if not match:
+            raise ValueError('invalid HTTP status line')
+        status = int(match.group(1))
+        if status == 101:
+            raise ValueError('unexpected HTTP protocol switch')
+        if status >= 200:
+            return status, pending
+        interim += 1
+        if interim > interim_limit:
+            raise ValueError('too many interim HTTP responses')
 
 
 def speed(timeout=20):
