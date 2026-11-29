@@ -415,3 +415,15 @@ X-V2V-Device: 3f2c9a1e-7b1d-4c3e-9a55-0d1e2f3a4b5c
 原来的设想：
 
 没有域名时，订阅链接本身写的是 IP，服务器换 IP 后软件拉不到新订阅（`docs/logic-review.md` O-10）。vps2vpn 客户端可以存一个「备用地址」（比如会员接口返回的域名或第二个 IP），主地址连不上时用它拉订阅；或者 `api/me` 返回一个配置版本号，客户端发现变了就马上更新订阅。第三方软件做不到，只能靠管理员重新发链接，或者用域名。
+
+## 7. 客户端安装包的分平台版本
+
+`api/me.client` 的 `version` 保留为镜像中最高版本，兼容旧客户端。
+`files` 为每个 OS 选择该平台最新可用安装包；一次发布未包含 Android 时，仍可返回已有的 Android 安装包。
+新增可选 `versions`，与 `files` 使用相同的 OS 键，值是对应文件名中的实际版本：
+
+```json
+{"version":"2.0.0","files":{"windows":"https://example.com/s/REDACTED/download/vps2vpn-rs-2.0.0-windows-amd64-setup.exe","android":"https://example.com/s/REDACTED/download/vps2vpn-rs-1.9.0-android-arm64.apk"},"versions":{"windows":"2.0.0","android":"1.9.0"}}
+```
+
+客户端应按当前 OS 对应的实际版本判断是否更新，核对 `versions[os]` 与文件名版本一致；旧面板未提供该字段时，从已校验的文件名读取版本。`notes` 仍为全局版本说明，不能作为旧平台安装包的更新说明。文件名、HTTPS 链路和此元数据都不能替代安装前的 Ed25519 验签。管理员手工填写更高版本时，既有行为仍只返回手工下载入口，此时 `files` 与 `versions` 同时为空。该接口仍只给每个 OS 一个首选构建，多 CPU 架构的完整选择留待后续能力协商。
