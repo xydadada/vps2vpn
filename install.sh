@@ -272,6 +272,43 @@ sys.exit(0 if ok == "ok" else "snapshot check failed: " + ok)' "$db" "$dir/vps2v
 set -euo pipefail
 [ "\$(id -u)" = 0 ] || { echo "please run as root: sudo bash \$0" >&2; exit 1; }
 S=\$(cd "\$(dirname "\$0")" && pwd)
+# Validate and stage both inputs before stopping the panel or replacing its database.
+# Staging beside the destination also avoids a cross-filesystem move at publication time.
+T=''
+if [ -f "\$S/app.tar.gz" ]; then
+  mkdir -p "$LIB/app"
+  T=\$(mktemp -d "$LIB/app/.restore.XXXXXX"); trap 'rm -rf -- "\$T"' EXIT
+  "$PY" - "\$S/app.tar.gz" <<'RESTORE_ARCHIVE'
+import pathlib, sys, tarfile
+with tarfile.open(sys.argv[1], 'r:gz') as archive:
+    names = set()
+    for item in archive.getmembers():
+        path = pathlib.PurePosixPath(item.name)
+        if (path.is_absolute() or '..' in path.parts or not path.parts or path.parts[0] != 'vps2vpn'
+                or not (item.isfile() or item.isdir()) or str(path) in names):
+            raise SystemExit('invalid snapshot code archive; live database and code were not changed')
+        names.add(str(path))
+    if 'vps2vpn/__init__.py' not in names:
+        raise SystemExit('snapshot code package is missing; live database and code were not changed')
+RESTORE_ARCHIVE
+  tar --no-same-owner --no-same-permissions -xzf "\$S/app.tar.gz" -C "\$T"
+  "$PY" - "\$T/vps2vpn" <<'RESTORE_SYNTAX'
+import ast, pathlib, sys, tokenize
+for source in pathlib.Path(sys.argv[1]).rglob('*.py'):
+    with tokenize.open(str(source)) as stream:
+        ast.parse(stream.read(), filename=str(source))
+RESTORE_SYNTAX
+  chown -R root:root "\$T/vps2vpn"
+  find "\$T/vps2vpn" \\( -type d -exec chmod 0755 {} + \\) -o \\( -type f -exec chmod 0644 {} + \\)
+fi
+if [ -f "\$S/vps2vpn.db" ]; then
+  "$PY" - "\$S/vps2vpn.db" <<'RESTORE_DATABASE'
+import pathlib, sqlite3, sys
+with sqlite3.connect(pathlib.Path(sys.argv[1]).resolve().as_uri() + '?mode=ro', uri=True) as db:
+    if db.execute('PRAGMA quick_check').fetchall() != [('ok',)]:
+        raise SystemExit('snapshot database check failed; live database and code were not changed')
+RESTORE_DATABASE
+fi
 if ! systemctl stop vps2vpn; then
   echo "cannot stop the panel; restore cancelled without changing files / 面板未能停止，恢复已取消，文件未改动" >&2
   exit 1
@@ -289,12 +326,7 @@ if [ -f "\$S/vps2vpn.db" ]; then
   rm -f "$VAR/vps2vpn.db-wal" "$VAR/vps2vpn.db-shm"     # never replay the newer journal onto the old database
   mv -f "$VAR/vps2vpn.db.restore" "$VAR/vps2vpn.db"
 fi
-if [ -f "\$S/app.tar.gz" ]; then
-  T=\$(mktemp -d); trap 'rm -rf "\$T"' EXIT
-  tar --no-same-owner --no-same-permissions -xzf "\$S/app.tar.gz" -C "\$T"
-  chown -R root:root "\$T/vps2vpn"
-  find "\$T/vps2vpn" \\( -type d -exec chmod 0755 {} + \\) -o \\( -type f -exec chmod 0644 {} + \\)
-  mkdir -p "$LIB/app"
+if [ -n "\$T" ]; then
   rm -rf "$LIB/app/vps2vpn.old"
   if [ -d "$LIB/app/vps2vpn" ]; then mv "$LIB/app/vps2vpn" "$LIB/app/vps2vpn.old"; fi
   mv "\$T/vps2vpn" "$LIB/app/vps2vpn"

@@ -585,6 +585,83 @@ class Installer(unittest.TestCase):
         finally:
             live.close()
 
+    def _restore_preflight_fixture(self):
+        app = os.path.join(self.root, 'lib', 'app', 'vps2vpn')
+        var = os.path.join(self.root, 'var')
+        os.makedirs(app)
+        os.makedirs(var)
+        code = os.path.join(app, '__init__.py')
+        with open(code, 'w') as f:
+            f.write("VERSION = '1.0.0'\n")
+        dbf = os.path.join(var, 'vps2vpn.db')
+        live = sqlite3.connect(dbf, isolation_level=None)
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)  # retry cleanup after closing on Windows
+        self.addCleanup(live.close)
+        live.execute('PRAGMA journal_mode=WAL')
+        live.execute('PRAGMA wal_autocheckpoint=0')
+        live.execute('CREATE TABLE t (v INTEGER)')
+        live.execute('INSERT INTO t VALUES (1)')
+        rc, out = self.sh('snapshot_before_upgrade')
+        self.assertEqual(rc, 0, out)
+        live.execute('UPDATE t SET v=2')
+        with open(code, 'w') as f:
+            f.write("VERSION = '2.0.0'\n")
+        snaps = os.path.join(var, 'upgrade-snapshots')
+        return live, code, dbf, os.path.join(snaps, os.listdir(snaps)[0])
+
+    def _assert_restore_preflight_preserves_live(self, live, code, dbf, snapshot):
+        before = {}
+        for path in (code, dbf, dbf + '-wal', dbf + '-shm'):
+            with open(path, 'rb') as f:
+                before[path] = f.read()
+        rc, out = self.sh('bash "$SNAPS/%s/restore.sh"' % os.path.basename(snapshot))
+        self.assertNotEqual(rc, 0, out)
+        for path, expected in before.items():
+            with open(path, 'rb') as f:
+                self.assertEqual(f.read(), expected, path)
+        self.assertEqual(live.execute('SELECT v FROM t').fetchall(), [(2,)])
+        self.assertFalse(os.path.exists(os.path.join(self.fix, 'systemctl.log')), out)
+        self.assertFalse(any(name.startswith('.restore.') for name in os.listdir(os.path.dirname(os.path.dirname(code)))))
+
+    def test_restore_preflights_bad_archives_before_stopping_or_replacing_anything(self):
+        live, code, dbf, snapshot = self._restore_preflight_fixture()
+        archive_path = os.path.join(snapshot, 'app.tar.gz')
+        with open(archive_path, 'rb') as f:
+            original = f.read()
+
+        def archive(rows):
+            out = io.BytesIO()
+            with tarfile.open(fileobj=out, mode='w:gz') as t:
+                for name, payload, link in rows:
+                    item = tarfile.TarInfo(name)
+                    if link:
+                        item.type, item.linkname = tarfile.SYMTYPE, link
+                        t.addfile(item)
+                    else:
+                        item.size = len(payload)
+                        t.addfile(item, io.BytesIO(payload))
+            return out.getvalue()
+
+        good = ('vps2vpn/__init__.py', b"VERSION = '1.0.0'\n", '')
+        cases = [('bad gzip', b'synthetic broken archive'),
+                 ('truncated gzip', original[:-17]),
+                 ('missing package', archive([('vps2vpn/readme.txt', b'synthetic', '')])),
+                 ('invalid syntax', archive([('vps2vpn/__init__.py', b'if :\n', '')])),
+                 ('outside path', archive([good, ('../outside', b'synthetic', '')])),
+                 ('symbolic link', archive([('vps2vpn/__init__.py', b'', '../outside')])),
+                 ('duplicate entry', archive([good, good]))]
+        for name, data in cases:
+            with self.subTest(archive=name):
+                with open(archive_path, 'wb') as f:
+                    f.write(data)
+                self._assert_restore_preflight_preserves_live(live, code, dbf, snapshot)
+
+    def test_restore_preflights_a_corrupt_database_before_stopping_the_panel(self):
+        live, code, dbf, snapshot = self._restore_preflight_fixture()
+        with open(os.path.join(snapshot, 'vps2vpn.db'), 'wb') as f:
+            f.write(b'synthetic invalid SQLite database')
+        self._assert_restore_preflight_preserves_live(live, code, dbf, snapshot)
+
     def stub(self, name, body):
         path = os.path.join(self.stubs, name)
         with open(path, 'w', encoding='utf-8', newline='\n') as f:
