@@ -38,8 +38,28 @@ def _serial(fn):
     return run
 
 
+def _write(fn):
+    """Keep the business lock before the DB lock, and check authority in the write transaction.
+
+    auth_guard is optional for internal/admin callers. HTTP member callers supply a callback which raises
+    StaleAuthorization when the cookie or link used to start the request has since been revoked.
+    """
+    @functools.wraps(fn)
+    def run(*a, **kw):
+        guard = kw.pop('auth_guard', None)
+        with _lock, db.transaction():
+            if guard is not None:
+                guard()
+            return fn(*a, **kw)
+    return run
+
+
 class Refused(ValueError):
     """A rule said no; the message is shown to the person."""
+
+
+class StaleAuthorization(Refused):
+    """The request lost its authority before its write could be committed."""
 
 
 class CodeRefused(Refused):
@@ -224,7 +244,7 @@ def _num(v, low, high, label, integer=False):
     return n
 
 
-@_serial
+@_write
 def create_invite(kind, quota_gb, valid_days, max_uses=1, inviter=0, expire_days=0, reset_day=0, note='',
                   by_member=False, now=None, servers='', speed_mbps=0, throttle_mbps=0):
     now = time.time() if now is None else now
@@ -273,7 +293,7 @@ def create_invite(kind, quota_gb, valid_days, max_uses=1, inviter=0, expire_days
     return rec
 
 
-@_serial
+@_write
 def revoke_invite(iid, by_member=None):
     inv = db.invite(iid)
     if not inv or (by_member is not None and inv['inviter'] != by_member):
@@ -386,7 +406,7 @@ def invite_view(inv, names, register_url=''):
             'void': void_code(inv, now)}
 
 
-@_serial
+@_write
 def request_more(uid, add_gb, reason):
     u = db.user(uid)
     if not u:
@@ -402,7 +422,7 @@ def request_more(uid, add_gb, reason):
     return rid
 
 
-@_serial
+@_write
 def decide(rid, approve, add_gb=None, answer=''):
     answer = str(answer or '')[:200]
     explicit_gb = None if not approve or add_gb in (None, '') else _num(add_gb, 0.1, 100000, 'extra quota (GB)')

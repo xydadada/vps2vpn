@@ -411,7 +411,7 @@ def _local_hosts(s):
     return {_norm_host(h) for h in (s.get('public_host'), s.get('domain'), s.get('public_ipv6')) if h} - {''}
 
 
-def report_line(uid, line, ok, host='', now=None):
+def report_line(uid, line, ok, host='', now=None, auth_guard=None):
     """Keep endpoint state separate; alert counts distinct accounts per (line, host)."""
     if line not in LINES:
         raise ValueError('unknown line')
@@ -426,7 +426,9 @@ def report_line(uid, line, ok, host='', now=None):
         raise ValueError('host must be a host name or address')
     owner = str(uid)
     first = False
-    with _report_lock:
+    with _report_lock, db.transaction():
+        if auth_guard is not None:
+            auth_guard()
         reps = _prune(db.settings()['line_reports'] or {}, now)
         raw = reps.get(line) or {}
         mine = {}

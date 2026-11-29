@@ -870,6 +870,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.send(301, '', headers={'Location': pp + '/' + ('?' + url.query if url.query else '')})
                 return self.panel(method, path[len(pp):] or '/', s)
             return self.not_found()
+        except members.StaleAuthorization:
+            return self.json({'error': 'account credentials changed; retry'}, 409)
         except _BadRequest as e:
             try:
                 self.json({'error': str(e)[:120]}, 400)
@@ -1804,6 +1806,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """Run a members.* action; a refusal becomes a 400 with its message."""
         try:
             out = fn()
+        except members.StaleAuthorization:
+            raise
         except members.Refused as e:
             return self.json({'error': str(e)}, 400)
         if after:
@@ -1934,11 +1938,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             tok, db.settings()['member_path'], max_age)
 
     def _member_auth_current(self, u, by_link):
-        """Recheck the request's authority inside the credential-changing database transaction."""
+        """Recheck the request's authority inside the database write transaction."""
         current = db.user(u['id'])
         return (current is not None
                 and all(current[k] == u[k] for k in ('name', 'login_hash', 'sub_token', 'uuid'))
                 and (by_link or db.member_session(self.cookie('v2vm')) == u['id']))
+
+    def _member_write_guard(self, u, by_link):
+        def check():
+            if not self._member_auth_current(u, by_link):
+                raise members.StaleAuthorization('account credentials changed; retry')
+        return check
 
     def member_area(self, method, sub, s, u, base):
         """Shared by the link page (/s/<token>/, `u` from the token) and the member centre (`u` from the login)."""
@@ -2007,7 +2017,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if u is None:
             return self.json({'error': 'login required', 'code': 'login_required'}, 401)
         if api == 'feedback':
-            return self.member_feedback(method, s, u)
+            return self.member_feedback(method, s, u, by_link)
         if api == 'device' or api == 'devices' or api.startswith('devices/'):
             return self.member_devices(method, api, s, u, by_link)
         if api == 'logout' and not by_link:
@@ -2064,7 +2074,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json({'ok': True}, headers=fresh or None)
         if api == 'request' and s['member_requests']:
             def ask():
-                members.request_more(u['id'], d.get('add_gb'), d.get('reason', ''))
+                members.request_more(u['id'], d.get('add_gb'), d.get('reason', ''),
+                                     auth_guard=self._member_write_guard(u, by_link))
                 # the number as checked, not the text sent: float() also takes "10" followed by line breaks
                 # and the start of a made-up notice
                 gb = round(float(d.get('add_gb')), 2)
@@ -2073,7 +2084,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.refused(ask)
         if api == 'invite' and s['member_invites'] and s['member_enabled']:   # a code needs a sign-up page
             def make():
-                code = members.create_invite('member', d.get('quota_gb'), d.get('valid_days', 7), d.get('max_uses', 1), inviter=u['id'], note=d.get('note', ''), by_member=True)['code']
+                code = members.create_invite('member', d.get('quota_gb'), d.get('valid_days', 7), d.get('max_uses', 1), inviter=u['id'], note=d.get('note', ''), by_member=True,
+                                             auth_guard=self._member_write_guard(u, by_link))['code']
                 # The friend needs somewhere to type the code: hand back the ready sign-up link too.
                 return {'code': code, 'register_url': '%s/%s/#register=%s' % (self.base_url(s), s['member_path'], code)}
             return self.refused(make)
@@ -2099,7 +2111,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 host = d.get('host', '')
                 if not isinstance(host, str):
                     raise ValueError('host must be text')
-                jobs.report_line(u['id'], str(d.get('line', '')), as_bool(d.get('ok', False)), host)
+                jobs.report_line(u['id'], str(d.get('line', '')), as_bool(d.get('ok', False)), host,
+                                 auth_guard=self._member_write_guard(u, by_link))
+            except members.StaleAuthorization:
+                raise
             except ValueError as e:
                 return self.json({'error': str(e)}, 400)
             return self.json({'ok': True})
@@ -2108,7 +2123,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 iid = number(d.get('id', 0), True)
             except (TypeError, ValueError, OverflowError):
                 return self.json({'error': 'invalid invite id'}, 400)
-            return self.refused(lambda: members.revoke_invite(iid, by_member=u['id']))
+            return self.refused(lambda: members.revoke_invite(
+                iid, by_member=u['id'], auth_guard=self._member_write_guard(u, by_link)))
         return self.json({'error': 'unknown endpoint'}, 404)
 
     def download(self, name):
@@ -2147,12 +2163,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 left -= len(chunk)
 
-    def member_feedback(self, method, s, u):
+    def member_feedback(self, method, s, u, by_link):
         """GET: this account's last 10 with the admin's answers. POST: send one (docs/phase2-api.md section 1)."""
         if not feedback.on(s):
             return self.json({'error': 'feedback is turned off', 'code': 'feature_off'}, 503)
         if method == 'GET':
-            return self.json({'items': feedback.for_member(u['id'])})
+            return self.json({'items': feedback.for_member(u['id'], auth_guard=self._member_write_guard(u, by_link))})
         if method != 'POST':
             return self.json({'error': 'POST only', 'code': 'post_only'}, 405)
         # read up to the usual 4 MB first, so the app gets the 413 (closing on an unread body loses the answer)
@@ -2166,11 +2182,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if len(self._raw or b'') > feedback.BODY_MAX:
             return self.json(too_large, 413)
         try:
-            fid = feedback.add(u, d)
+            fid = feedback.add(u, d, auth_guard=self._member_write_guard(u, by_link))
         except feedback.Refused as e:
             return self.json({'error': str(e), 'code': e.code}, e.status,
                              headers={'Retry-After': str(e.retry)} if e.retry else None)
         row = feedback.admin_get(fid)
+        if row is None:
+            # The report was accepted; an admin deletion/prune after commit cannot make that POST fail.
+            return self.json({'ok': True, 'id': fid})
         short = (row['text'] or ('(diagnosis)' if row['diagnosis'] else '(log)'))[:50].replace('\n', ' ')
         jobs.log('feedback from %s' % u['name'])
         notify.send('feedback from %s: %s / %s 发来反馈：%s' % (u['name'], short, u['name'], short),
@@ -2199,7 +2218,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                              413 if 'too large' in str(e) else 400)
         if api == 'device':
             try:
-                revoked = devices.report(u, d, self.client_ip())
+                revoked = devices.report(u, d, self.client_ip(), auth_guard=self._member_write_guard(u, by_link))
             except devices.Refused as e:
                 return self.json({'error': str(e), 'code': e.code}, e.status,
                                  headers={'Retry-After': str(e.retry)} if e.retry else None)
@@ -2235,7 +2254,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                   **({'login_cleared': True} if cleared else {})), headers=headers)
         m = re.fullmatch(r'devices/([0-9a-f-]{36})/(revoke|unrevoke)', api)
         if m and devices.UUID_RE.fullmatch(m.group(1)):
-            if not devices.set_revoked(u['id'], m.group(1), m.group(2) == 'revoke'):
+            if not devices.set_revoked(u['id'], m.group(1), m.group(2) == 'revoke',
+                                       auth_guard=self._member_write_guard(u, by_link)):
                 return self.json({'error': 'no such device', 'code': 'not_found'}, 404)
             jobs.log('%s %s a device' % (u['name'], 'revoked' if m.group(2) == 'revoke' else 'restored'))
             return self.json({'ok': True})
