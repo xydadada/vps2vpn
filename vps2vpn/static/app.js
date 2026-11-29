@@ -271,7 +271,7 @@ const tn = (k, n) => (n === 1 && T[L] && T[L][k + '_1']) || t(k);
 // protocol names as the rest of the panel writes them (the server reports its internal ids)
 const PROTO = {reality: 'VLESS + REALITY', vless: 'VLESS + REALITY', hy2: 'Hysteria 2', hysteria2: 'Hysteria 2', tuic: 'TUIC v5'};
 const protoNames = list => [...new Set((list || []).map(p => PROTO[p] || p))];
-const S = {view: 'home', data: null, days: [], timer: null, charts: {}, q: '', f: 'all', sort: 'id', sel: new Set(), sys: [], sysAt: 0, viewSeq: 0, drawerSeq: 0, refreshSeq: 0, loadSeq: 0, daysSeq: 0, sysSeq: 0, sessionSeq: 0, refreshing: false};
+const S = {view: 'home', data: null, days: [], daysToday: null, timer: null, charts: {}, q: '', f: 'all', sort: 'id', sel: new Set(), sys: [], sysAt: 0, viewSeq: 0, drawerSeq: 0, refreshSeq: 0, loadSeq: 0, daysSeq: 0, sysSeq: 0, sessionSeq: 0, refreshing: false};
 const GB = 1073741824;
 
 function setLang(l) {
@@ -299,7 +299,7 @@ function dur(s) {
 }
 const pad2 = n => String(n).padStart(2, '0');
 const localDate = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-const last30 = () => { const d = []; for (let i = 29; i >= 0; i--) d.push(localDate(new Date(Date.now() - i * 864e5))); return d; };
+const last30 = today => dayWindow(today, 30);
 const dateStr = ts => ts ? localDate(new Date(ts * 1000)) : t('never');
 const localDay = ms => localDate(new Date(ms));
 const field = (label, input, hint) => h('label', {class: 'field'}, h('span', null, label), input, hint ? h('em', null, hint) : null);
@@ -473,8 +473,8 @@ async function load() {
 }
 async function loadDays() {
   const seq = ++S.daysSeq;
-  try { const days = (await api('traffic?days=30')).days || []; if (seq === S.daysSeq) S.days = days; }
-  catch (e) { if (seq === S.daysSeq) S.days = []; }
+  try { const r = await api('traffic?days=30'); if (seq === S.daysSeq) { S.days = r.days || []; S.daysToday = r.today || null; } }
+  catch (e) { if (seq === S.daysSeq) { S.days = []; S.daysToday = null; } }
 }
 
 async function renderShell() {
@@ -704,15 +704,16 @@ function updateHome() {
   $('kOnlineU').textContent = '/ ' + d.users.length + ' ' + tn('users_n', d.users.length);
   $('kOnlineS').replaceChildren(h('span', null, t('active_n') + ' ', h('b', null, active)), h('span', null, t('paused_n') + ' ', h('b', null, d.users.length - active)));
   const rows = S.days.map(x => ({day: x.day, upload: x.up, download: x.down}));
-  const days30 = last30(), d30 = new Set(days30), d7 = new Set(days30.slice(-7));
+  const days30 = last30(S.daysToday), d30 = new Set(days30), d7 = new Set(days30.slice(-7));
   const total = rows.filter(r => d30.has(r.day)).reduce((a, r) => a + r.upload + r.download, 0);   // the same 30 days as the chart
-  const today = localDay(Date.now()), tr = rows.find(r => r.day === today);
+  const today = days30[days30.length - 1], tr = rows.find(r => r.day === today);
   const last7 = rows.filter(r => d7.has(r.day)).reduce((a, r) => a + r.upload + r.download, 0) / 7;
   c.tw.month.set(total); $('kMonthU').textContent = 'GB';
   $('kMonthS').replaceChildren(h('span', null, t('today') + ' ', h('b', null, fmt.bytes(tr ? tr.upload + tr.download : 0))), h('span', null, t('avg7') + ' ', h('b', null, fmt.bytes(last7))));
   c.tw.mem.set(hl.mem_total ? hl.mem_used * 100 / hl.mem_total : null);
   $('kMemS').replaceChildren(h('span', null, t('load') + ' ', h('b', null, hl.load == null ? '—' : hl.load.toFixed(2))), h('span', null, (hl.cpus || '—') + ' CPU'), h('span', null, t('uptime') + ' ', h('b', null, dur(hl.uptime))));
-  if (JSON.stringify(rows) !== c.daysKey) { c.daysKey = JSON.stringify(rows); c.days.set(rows, days30); }
+  const daysKey = JSON.stringify([rows, days30]);
+  if (daysKey !== c.daysKey) { c.daysKey = daysKey; c.days.set(rows, days30); }
   // services
   const svc = (name, on, active, detail) => h('div', {class: 'svc'}, h('b', null, name),
     !on ? chip('off', t('off')) : active === true ? chip('ok', t('running')) : active === false ? chip('bad', t('stopped')) : chip('off', t('unknown')), h('small', null, detail));
@@ -985,7 +986,7 @@ async function openUser(id, first) {
   }).catch(() => {});
   if (!u.remote_id) drawDevices();
   api('users/' + u.id + '/history?days=30').then(r => {
-    if (seq === S.drawerSeq && histBox.isConnected) new DayBars(histBox).set(r.days.map(x => ({day: x.day, upload: x.up, download: x.down})), last30());
+    if (seq === S.drawerSeq && histBox.isConnected) new DayBars(histBox).set(r.days.map(x => ({day: x.day, upload: x.up, download: x.down})), last30(r.today));
   }).catch(() => {});
 }
 
