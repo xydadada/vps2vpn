@@ -1066,10 +1066,10 @@ class InstallerCodeSource(unittest.TestCase):
     def setUp(self):
         with open(INSTALL_SH, encoding='utf-8') as f:
             sh = f.read()
-        start = sh.index('install_app() {')
+        start = sh.index('stage_app() {')
         end = sh.index('    fetch_panel_code "$tmp"\n  fi\n', start) + len('    fetch_panel_code "$tmp"\n  fi\n')
         self.snippet = ('set -eu\n_TMPDIRS=()\nsay() { echo "SAY: $*"; }\nfetch_panel_code() { echo FETCH; }\n'
-                        + sh[start:end] + '}\ninstall_app\n')
+                        + sh[start:end] + '}\nstage_app\n')
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir, True)
         os.makedirs(os.path.join(self.dir, 'vps2vpn'))
