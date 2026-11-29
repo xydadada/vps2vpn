@@ -508,8 +508,14 @@ def user_by_name(name):
     return dict(rows[0]) if rows else None
 
 
+def local_day(now=None):
+    """Host-local YYYY-MM-DD, matching the daily bucket keys written by add_traffic_many."""
+    ts = time.time() if now is None else now
+    return time.strftime('%Y-%m-%d', time.localtime(ts))
+
+
 def user_traffic(uid, days=30):
-    since = time.strftime('%Y-%m-%d', time.localtime(time.time() - days * 86400))
+    since = local_day(time.time() - days * 86400)
     return [dict(r) for r in q('SELECT day, up, down FROM traffic WHERE user_id=? AND day>=? ORDER BY day', (uid, since))]
 
 
@@ -658,7 +664,7 @@ def add_traffic(uid, up, down, now=None):
 def add_traffic_many(deltas, now=None):
     """Bill non-negative byte deltas atomically without overflowing SQLite INTEGER."""
     ts = now or time.time()
-    day = time.strftime('%Y-%m-%d', time.localtime(ts))
+    day = local_day(ts)
     deltas = list(deltas)
     if not deltas:
         return
@@ -695,7 +701,7 @@ def add_traffic_many(deltas, now=None):
 
 
 def traffic_days(days=30):
-    since = time.strftime('%Y-%m-%d', time.localtime(time.time() - days * 86400))
+    since = local_day(time.time() - days * 86400)
     return [dict(r) for r in q('SELECT day, SUM(up) up, SUM(down) down FROM traffic WHERE day>=? '
                                 'GROUP BY day ORDER BY day', (since,))]
 

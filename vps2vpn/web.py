@@ -1033,7 +1033,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 days = max(1, min(400, int(self.query.get('days', 30))))
             except ValueError:
                 days = 30
-            return self.json({'days': db.user_traffic(int(m.group(1)), days)})
+            return self.json({'days': db.user_traffic(int(m.group(1)), days), 'today': db.local_day()})
         m = re.fullmatch(r'invites/(\d+)/revoke', api)
         if m:
             return self.refused(lambda: members.revoke_invite(int(m.group(1)))) if method == 'POST' else self.json({'error': 'POST only'}, 405)
@@ -1451,7 +1451,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             days = max(1, min(400, int(self.query.get('days', 30))))
         except ValueError:
             days = 30
-        return self.json({'days': db.traffic_days(days)})
+        return self.json({'days': db.traffic_days(days), 'today': db.local_day()})
 
     def api_settings(self, method, s):
         if method != 'POST':
@@ -2183,6 +2183,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # changes whenever this account's subscription would: our app refreshes it at once (logic review O-10)
             'config_version': subscription.config_version(s, u, base),
             'history': db.user_traffic(u['id'], 30),
+            'today': db.local_day(),
             'requests': db.requests(u['id'])[:10] if s['member_requests'] else [],
             'invites': [members.invite_view(i, names, reg) for i in db.invites(u['id'])][:20] if s['member_invites'] else [],
             'invitees': [{'name': x['name'], 'quota_gb': x['invite_deduct'], 'active': members.deducting(x)}

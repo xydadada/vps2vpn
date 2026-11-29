@@ -268,8 +268,7 @@ async function renderHome() {
       h('div', {class: 'grid g-2'}, ...blocks))));
   Theme.mount();
   new Ring(ringBox.firstChild).set(frac, frac > .9 ? 'danger' : 'down');
-  const dl = []; for (let i = 29; i >= 0; i--) dl.push(localDay(Date.now() - i * 864e5));
-  new DayBars(days).set(me.history.map(x => ({day: x.day, upload: x.up, download: x.down})), dl);
+  new DayBars(days).set(me.history.map(x => ({day: x.day, upload: x.up, download: x.down})), dayWindow(me.today, 30));
 }
 
 function statusAlerts(me, used, q) {

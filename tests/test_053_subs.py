@@ -18,7 +18,7 @@ from unittest import mock
 from tests import test_features as tf
 from tests import test_unit as tu
 from vps2vpn import __main__ as cli
-from vps2vpn import abuse, aicheck, clientsync, cluster, cores, db, doctor, jobs, monitor, paths, rules, subscription, system, web
+from vps2vpn import abuse, aicheck, certs, clientsync, cluster, cores, db, doctor, jobs, monitor, paths, rules, secure, subscription, system, web
 
 
 def _mk(name, quota=0, **kv):
@@ -717,6 +717,196 @@ class TcpFirstWording(unittest.TestCase):
             self.assertIn(token, en_line)
         self.assertIn('只把 Reality 排在前面', zh_line)
         self.assertIn('only list Reality first', en_line)
+
+
+class TrafficCalendarServerToday(tu.Base):
+    """#205: traffic endpoints return server host-local today and kit.js builds the 30-day window from it."""
+
+    req = tu.Web.req
+
+    def setUp(self):
+        super().setUp()
+        db.set_settings(public_host='127.0.0.1', setup_done=True, member_path='mem', panel_path='adm',
+                        admin_hash=secure.hash_password('rightpassword'))
+        certs.ensure_self_signed('127.0.0.1')
+        self.httpd = web.Server(('127.0.0.1', 0), web.Handler, web.TLSContext())
+        self.port = self.httpd.server_address[1]
+        db.set_settings(panel_port=self.port)
+        self._thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self._thread.start()
+        self.cookie = ''
+        web._fails.clear()
+        self._apply = web.apply_async
+        web.apply_async = lambda force=False: None
+
+    def tearDown(self):
+        web.apply_async = self._apply
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self._thread.join(5)
+        super().tearDown()
+
+    def j(self, *a):
+        st, body, _ = self.req(*a)
+        return st, json.loads(body or b'{}')
+
+    def test_endpoints_return_host_local_today_matching_add_traffic(self):
+        u = _mk('bob', 10)
+        fixed = time.struct_time((2026, 11, 28, 17, 0, 0, 5, 332, 0))
+        with mock.patch.object(db.time, 'localtime', return_value=fixed):
+            db.add_traffic(u['id'], 123, 456, now=1795885200)
+            today = db.local_day()
+            self.assertEqual(today, '2026-11-28')
+
+            st, _ = self.j('POST', '/adm/api/login', {'username': 'admin', 'password': 'rightpassword'})
+            self.assertEqual(st, 200)
+            st, tr = self.j('GET', '/adm/api/traffic?days=30')
+            self.assertEqual(st, 200)
+            self.assertEqual(tr['today'], '2026-11-28')
+            self.assertEqual(tr['days'][-1]['day'], '2026-11-28')
+
+            st, hist = self.j('GET', '/adm/api/users/%d/history?days=30' % u['id'])
+            self.assertEqual(st, 200)
+            self.assertEqual(hist['today'], '2026-11-28')
+            self.assertEqual(hist['days'][-1]['day'], '2026-11-28')
+
+            st, me = self.j('GET', '/s/%s/api/me' % u['sub_token'])
+            self.assertEqual(st, 200)
+            self.assertEqual(me['today'], '2026-11-28')
+            self.assertEqual(me['history'][-1]['day'], '2026-11-28')
+
+    @unittest.skipUnless(shutil.which('node'), 'needs Node.js')
+    def test_kit_day_window_and_consumers_across_timezones_and_dst(self):
+        static_dir = os.path.join(os.path.dirname(doctor.__file__), 'static')
+        kit_src = pathlib.Path(os.path.join(static_dir, 'kit.js')).read_text(encoding='utf-8')
+        app_src = pathlib.Path(os.path.join(static_dir, 'app.js')).read_text(encoding='utf-8')
+        mem_src = pathlib.Path(os.path.join(static_dir, 'member.js')).read_text(encoding='utf-8')
+        self.assertIn('last30(r.today)', app_src)
+        self.assertIn('dayWindow(me.today, 30)', mem_src)
+
+        fn_start = kit_src.index('function dayWindow(')
+        fn_end = kit_src.index('/* Day-by-day stacked bars')
+        day_window_src = kit_src[fn_start:fn_end]
+        home_start = app_src.index('function updateHome()')
+        home_end = app_src.index('function drawUsers()')
+        update_home_src = app_src[home_start:home_end]
+
+        script = day_window_src + r'''
+const assert = require('node:assert');
+// Server says 2026-11-28 while browser clock is ahead (Asia/Singapore) or across DST boundaries.
+for (const [today, first, last] of [
+  ['2026-11-28', '2026-10-30', '2026-11-28'],
+  ['2026-11-01', '2026-10-03', '2026-11-01'],
+  ['2026-03-09', '2026-02-08', '2026-03-09'],
+  ['2024-03-01', '2024-02-01', '2024-03-01'],
+  ['2027-01-05', '2026-12-07', '2027-01-05'],
+]) {
+  const w = dayWindow(today, 30);
+  assert.strictEqual(w.length, 30);
+  assert.strictEqual(new Set(w).size, 30);
+  assert.strictEqual(w[0], first);
+  assert.strictEqual(w[29], last);
+}
+
+// Fallback when `today` is absent or invalid uses browser local day without DST duplicates/skips.
+const RealDate = Date;
+function testFallbackAt(iso) {
+  const fixed = new RealDate(iso);
+  global.Date = class extends RealDate {
+    constructor(...args) { return args.length ? new RealDate(...args) : new RealDate(fixed.getTime()); }
+    static now() { return fixed.getTime(); }
+    static UTC(...args) { return RealDate.UTC(...args); }
+  };
+  try {
+    const w = dayWindow(null, 30);
+    assert.strictEqual(w.length, 30);
+    assert.strictEqual(new Set(w).size, 30);
+    const bad = dayWindow('2026-02-30', 30);
+    assert.deepStrictEqual(bad, w);
+    return w;
+  } finally {
+    global.Date = RealDate;
+  }
+}
+const wFall = testFallbackAt('2026-11-01T23:30:00-05:00');
+const expFall = new RealDate('2026-11-01T23:30:00-05:00');
+const fmtLocal = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+assert.strictEqual(wFall[29], fmtLocal(expFall));
+if (process.env.TZ === 'America/New_York') {
+  assert.strictEqual(wFall[29], '2026-11-01');
+  assert.strictEqual(wFall[28], '2026-10-31');
+}
+const wSpring = testFallbackAt('2026-03-09T00:30:00-04:00');
+const expSpring = new RealDate('2026-03-09T00:30:00-04:00');
+assert.strictEqual(wSpring[29], fmtLocal(expSpring));
+if (process.env.TZ === 'America/New_York') {
+  assert.strictEqual(wSpring[29], '2026-03-09');
+  assert.strictEqual(wSpring[28], '2026-03-08');
+}
+''' + r'''
+// Verify updateHome picks today KPI from S.daysToday and refreshes c.daysKey on midnight rollover.
+let chartCalls = [], monthShown = null, todayHtml = '';
+const elMap = new Proxy({}, {
+  get(_, k) {
+    return {
+      textContent: '',
+      replaceChildren(...kids) { if (k === 'kMonthS') todayHtml = JSON.stringify(kids); },
+    };
+  }
+});
+const $ = k => elMap[k];
+const h = (tag, attrs, ...kids) => ({tag, attrs, kids});
+const chip = (k, t) => ({chip: k, t});
+const icon = n => n;
+const go = () => {};
+const t = k => k;
+const tn = k => k;
+const dur = s => String(s);
+const GB = 1073741824;
+const loadSys = () => {};
+const fmt = {mbps: v => String(v), bytes: v => String(v)};
+const Clock = {now: () => 1000};
+const last30 = today => dayWindow(today, 30);
+const S = {
+  data: {settings: {reality_enabled: false, hy2_enabled: false, tuic_enabled: false, public_host: '198.51.100.1', server_cap_gb: 0},
+         health: {}, users: [], services: {}, cert: {trusted: false, names: []}},
+  days: [{day: '2026-11-28', up: 100, down: 900}],
+  daysToday: '2026-11-28',
+  charts: {
+    live: {push() {}},
+    tw: {down: {set() {}}, online: {set() {}}, month: {set(v) { monthShown = v; }}, mem: {set() {}}},
+    days: {set(rows, days) { chartCalls.push({rows, days}); }},
+    daysKey: '',
+  },
+};
+''' + update_home_src + r'''
+updateHome();
+assert.strictEqual(monthShown, 1000);
+assert.ok(todayHtml.includes('"1000"'), todayHtml);
+assert.strictEqual(chartCalls.length, 1);
+assert.strictEqual(chartCalls[0].days[29], '2026-11-28');
+// Same rows, same today -> no redundant redraw.
+updateHome();
+assert.strictEqual(chartCalls.length, 1);
+// Midnight rollover: same rows, new S.daysToday -> axis updates and today KPI becomes 0.
+S.daysToday = '2026-11-29';
+updateHome();
+assert.strictEqual(chartCalls.length, 2);
+assert.strictEqual(chartCalls[1].days[29], '2026-11-29');
+assert.ok(todayHtml.includes('"0"'), todayHtml);
+'''
+        for tz in ('Asia/Singapore', 'America/New_York', 'UTC'):
+            env = dict(os.environ, TZ=tz)
+            p = subprocess.run(['node', '-e', script], capture_output=True, text=True, env=env, timeout=10)
+            self.assertEqual(p.returncode, 0, f'TZ={tz}: {p.stderr}')
+
+        # Verify kit.js + app.js and kit.js + member.js parse cleanly together without identifier collisions.
+        for other in (app_src, mem_src):
+            combined = kit_src.replace("'use strict';", '') + '\n' + other.replace("'use strict';", '')
+            p = subprocess.run(['node', '-e', "const vm = require('node:vm'); new vm.Script(require('node:fs').readFileSync(0, 'utf8'));"],
+                               input=combined, capture_output=True, text=True, timeout=10)
+            self.assertEqual(p.returncode, 0, p.stderr)
+
 
 
 
