@@ -37,7 +37,7 @@ REPLAY_MAX = 2000
 
 _kicks = {}                       # user id -> [times]
 kick_lock = threading.Lock()      # one hard kick at a time: a retry racing the first one must not kick twice
-_replays = {}                     # (sha256 of the old token, request_id) -> (user id, new token, expires)
+_replays = {}                     # (sha256 of the old token, request_id) -> (user id, new token, expires, login_cleared)
 _replay_lock = threading.Lock()
 
 
@@ -137,7 +137,7 @@ def _replay_key(old_token, rid):
     return hashlib.sha256(old_token.encode()).hexdigest(), rid
 
 
-def remember_kick(old_token, rid, uid, new_token, now=None):
+def remember_kick(old_token, rid, uid, new_token, now=None, login_cleared=False):
     """After a kick with a request_id: the same retry gets the same new link for REPLAY_SECONDS."""
     if not rid:
         return
@@ -147,11 +147,12 @@ def remember_kick(old_token, rid, uid, new_token, now=None):
             del _replays[k]
         while len(_replays) >= REPLAY_MAX:
             del _replays[next(iter(_replays))]
-        _replays[_replay_key(old_token, rid)] = (uid, new_token, now + REPLAY_SECONDS)
+        _replays[_replay_key(old_token, rid)] = (uid, new_token, now + REPLAY_SECONDS, bool(login_cleared))
 
 
-def replayed_kick(old_token, rid, now=None):
-    """(user id, new token) of the kick this old link and request_id already made, or None."""
+def replayed_kick(old_token, rid, now=None, with_cleared=False):
+    """(user id, new token) of the kick this old link and request_id already made, or None.
+    With `with_cleared=True`, returns (user id, new token, login_cleared) instead."""
     if not rid:
         return None
     now = now or time.time()
@@ -159,6 +160,8 @@ def replayed_kick(old_token, rid, now=None):
         hit = _replays.get(_replay_key(old_token, rid))
     if not hit or hit[2] <= now:
         return None
+    if with_cleared:
+        return hit[0], hit[1], len(hit) > 3 and bool(hit[3])
     return hit[0], hit[1]
 
 

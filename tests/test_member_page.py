@@ -103,7 +103,7 @@ class LinkMode(Server):
         src = member_js()
         self.assertIn("modal({title: t('new_link')", src)
         self.assertIn("t(byLink ? 'rotate_q_link' : 'rotate_q')", src)
-        self.assertIn('如果还没有设置密码，建议先在上方设置', src)
+        self.assertIn('通过链接设置的登录密码也会一起作废', src)
 
 
 class ReservedQuota(Server):
