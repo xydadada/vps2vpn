@@ -580,6 +580,11 @@ def _count(v):
     return n if 0 <= n < 1 << 60 else 0
 
 
+def _cumulative_count(v):
+    """Strict non-negative counter for cumulative totals: missing or invalid values must not become 0."""
+    return v if type(v) is int and 0 <= v < (1 << 60) else None
+
+
 def collect_traffic(s=None):
     """Read and reset the per-user counters of both cores. Returns {user_id: (up, down)}."""
     s = s or db.settings()
@@ -680,7 +685,11 @@ class TuicMeter:
             return False
         if not isinstance(d, dict):
             return False
-        total = (_count(d.get('uploadTotal', 0)), _count(d.get('downloadTotal', 0)))
+        up_total = _cumulative_count(d.get('uploadTotal'))
+        down_total = _cumulative_count(d.get('downloadTotal'))
+        if up_total is None or down_total is None:
+            return False
+        total = (up_total, down_total)
         raw = d.get('connections')
         # A non-list snapshot is invalid, not a genuine zero-connection poll.
         # Advancing total/conns here loses the running per-connection baseline
@@ -723,16 +732,22 @@ class TuicMeter:
             else:
                 self.share[uid] = val
         if total[0] >= self.total[0] and total[1] >= self.total[1]:
-            self.pending[0] += max(0, total[0] - self.total[0] - sum(v[0] for v in seen.values()))
-            self.pending[1] += max(0, total[1] - self.total[1] - sum(v[1] for v in seen.values()))
+            # Totals and connection counters are read non-atomically: keep negative skew so the
+            # next sample offsets it instead of double-billing (#204).
+            self.pending[0] += total[0] - self.total[0] - sum(v[0] for v in seen.values())
+            self.pending[1] += total[1] - self.total[1] - sum(v[1] for v in seen.values())
+        else:
+            # Core restarted: drop any negative skew from the old instance while keeping positive remainder.
+            self.pending = [max(0, self.pending[0]), max(0, self.pending[1])]
         self.total, self.conns = total, conns
         weights = {k: v for k, v in self.share.items() if v > 0 and (users is None or k in users)}
         if not weights and users is not None and len(users) == 1:
             weights = {next(iter(users)): 1}
-        if any(self.pending) and weights:
+        if (self.pending[0] > 0 or self.pending[1] > 0) and weights:
             w, given = float(sum(weights.values())), [0, 0]
+            p0, p1 = max(0, self.pending[0]), max(0, self.pending[1])
             for uid, v in weights.items():
-                a, b = int(self.pending[0] * v / w), int(self.pending[1] * v / w)
+                a, b = int(p0 * v / w), int(p1 * v / w)
                 self._add(uid, a, b)
                 given[0], given[1] = given[0] + a, given[1] + b
             self.pending = [self.pending[0] - given[0], self.pending[1] - given[1]]   # rounding is carried, not lost
