@@ -16,7 +16,47 @@ from . import XRAY_VERSION, certs, cores, db, paths, rules, system
 
 
 def _check(cid, ok, detail='', fix='', key='', **args):
-    return {'id': cid, 'ok': ok, 'detail': detail, 'fix': fix if ok is not True else '', 'key': key, 'args': args}
+    result = {'id': cid, 'ok': ok, 'detail': detail, 'fix': fix if ok is not True else '', 'key': key, 'args': args}
+    result['state'] = state_of(result)
+    return result
+
+
+def state_of(result):
+    """Preserve the legacy ok tri-state while separating incomplete and optional checks."""
+    if result.get('ok') is True:
+        return 'pass'
+    if result.get('ok') is False:
+        return 'fail'
+    if result.get('state') in ('unknown', 'warning', 'skipped'):
+        return result['state']
+    if result.get('key') in ('skip_xray', 'skip_hy2'):
+        return 'skipped'
+    if result.get('key') in ('self_chosen', 'self_pending', 'self_failed', 'limits_unsupported'):
+        return 'warning'
+    return 'unknown'
+
+
+def summarize(results):
+    counts = dict.fromkeys(('pass', 'fail', 'unknown', 'warning', 'skipped'), 0)
+    for result in results:
+        counts[state_of(result)] += 1
+    state = ('fail' if counts['fail'] else 'unknown' if counts['unknown'] else
+             'warning' if counts['warning'] else 'pass' if counts['pass'] else
+             'skipped' if counts['skipped'] else 'unknown')
+    return dict(counts, state=state, total=sum(counts.values()))
+
+
+def summary_text(results, lang='en'):
+    summary = summarize(results)
+    if summary['state'] == 'pass':
+        return '体检全部正常' if lang == 'zh' else 'All good.'
+    if not summary['total'] or summary['state'] == 'skipped':
+        return '没有已完成的适用检查' if lang == 'zh' else 'No applicable checks completed.'
+    if lang == 'zh':
+        return '%d 项有问题，%d 项无法判断，%d 项提醒，%d 项已跳过' % (
+            summary['fail'], summary['unknown'], summary['warning'], summary['skipped'])
+    return '%d problem(s), %d unknown, %d warning(s), %d skipped.' % (
+        summary['fail'], summary['unknown'], summary['warning'], summary['skipped'])
 
 
 def services(s):
@@ -352,6 +392,7 @@ def localized(results, lang):
     out = []
     for r in results:
         r = dict(r)
+        r['state'] = state_of(r)
         if lang == 'en':
             r.update(name=r['id'].replace('_', ' '), orig='')
             out.append(r)
@@ -365,20 +406,19 @@ def localized(results, lang):
         if not zh and r.get('detail'):
             zh = ZH_PLAIN[r['ok']]                      # no translation: a word, and the original on hover
         r.update(name=name, orig=r.get('detail') or '', detail=zh,
-                 fix=(fix or r.get('fix') or '') if r['ok'] is False else '')
+                 fix=(fix or r.get('fix') or '') if r['state'] in ('fail', 'unknown', 'warning') else '')
         out.append(r)
     return out
 
 
 def report_text(results):
-    mark = {True: ' OK ', False: 'FAIL', None: ' -- '}
+    mark = {'pass': ' OK ', 'fail': 'FAIL', 'unknown': ' ?  ', 'warning': 'WARN', 'skipped': 'SKIP'}
     lines = []
     for r in results:
-        lines.append('[%s] %-20s %s' % (mark[r['ok']], r['id'], r['detail']))
+        lines.append('[%s] %-20s %s' % (mark[state_of(r)], r['id'], r['detail']))
         if r['fix']:
             lines.append('       fix: ' + r['fix'])
-    bad = sum(r['ok'] is False for r in results)
-    lines.append('\n%s' % ('All good.' if not bad else '%d problem(s) found.' % bad))
+    lines.append('\n' + summary_text(results))
     return '\n'.join(lines)
 
 

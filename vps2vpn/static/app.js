@@ -1391,9 +1391,12 @@ function clientPanel(s, inp) {
 async function runDoctor(btn, box) {
   btn.disabled = true; box.replaceChildren(h('div', {class: 'skeleton', style: 'height:120px'}));
   try {
-    const r = (await api('doctor', {})).results, bad = r.filter(x => x.ok === false).length;
+    const response = await api('doctor', {}), r = response.results, bad = r.filter(x => x.ok === false).length;
+    const state = response.summary?.state || (bad ? 'fail' : r.some(x => x.ok === true) && r.every(x => x.ok === true || x.state === 'skipped') ? 'pass' : 'unknown');
+    const summary = response.summary_text || (state === 'pass' ? t('doctor_ok') : bad ? bad + ' ' + tn('doctor_bad', bad) :
+      L === 'zh' ? '部分检查无法完成，不能判断全部正常' : 'Some checks are incomplete; overall health is unknown');
     const sep = L === 'zh' ? '：' : ': ';
-    box.replaceChildren(h('div', {style: 'margin-bottom:6px'}, bad ? chip('bad', bad + ' ' + tn('doctor_bad', bad)) : chip('ok', t('doctor_ok'))),
+    box.replaceChildren(h('div', {style: 'margin-bottom:6px'}, chip(state === 'pass' ? 'ok' : state === 'fail' ? 'bad' : 'warn', summary)),
       // name, detail and fix come in the panel's language; `orig` is the server's English detail (hover / click)
       ...r.map(x => h('div', {class: 'doc-row'}, h('span', {class: 'dot ' + (x.ok === true ? 'ok' : x.ok === false ? 'bad' : '')}),
         h('div', null, h('b', null, x.name || x.id), x.detail ? xdetail(x.detail, x.orig, 'doc-detail') : null,

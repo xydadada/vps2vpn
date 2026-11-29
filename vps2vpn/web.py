@@ -2278,7 +2278,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def api_doctor(self, method, s):
         if method != 'POST':
             return self.json({'error': 'POST only'}, 405)
-        return self.json({'results': doctor.localized(doctor.run_all(), s['language'])})
+        results = doctor.run_all()
+        return self.json({'results': doctor.localized(results, s['language']),
+                          'summary': doctor.summarize(results),
+                          'summary_text': doctor.summary_text(results, s['language'])})
 
     def api_telegram(self, method, s):
         """POST {token?, challenge} -> verify a private chat pairing code before saving."""

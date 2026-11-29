@@ -141,10 +141,10 @@ class DoctorInTheirLanguage(tu.Base):
         db.set_settings(language='zh')
         with mock.patch.object(doctor, 'run_all', return_value=[doctor._check('disk', False, '100 MB free', 'free it', 'disk', mb=100)]):
             out = jobs.tg_command('/doctor')
-        self.assertEqual(out, '❌ 磁盘空间：清理磁盘空间')
+        self.assertEqual(out, '❌ 1 项有问题，0 项无法判断，0 项提醒，0 项已跳过\n❌ 磁盘空间：清理磁盘空间')
         db.set_settings(language='en')
         with mock.patch.object(doctor, 'run_all', return_value=[doctor._check('disk', False, '100 MB free', 'free it', 'disk', mb=100)]):
-            self.assertEqual(jobs.tg_command('/doctor'), '❌ disk: free it')
+            self.assertEqual(jobs.tg_command('/doctor'), '❌ 1 problem(s), 0 unknown, 0 warning(s), 0 skipped.\n❌ disk: free it')
 
 
 class DoctorEndpoint(Server):
