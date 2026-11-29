@@ -561,14 +561,28 @@ def _alert(pending):
 
 
 def sync_one(server, s=None, log=print):
-    s = s or db.settings()
+    with _lock:
+        s = s or db.settings()
+        gen = _generation[0]
+        payload = {'master': s['node_name'] or 'main', 'master_id': s['install_id'], 'users': _pushed(server)}
     try:
-        ans, got_pin = _request(server, {'master': s['node_name'] or 'main', 'master_id': s['install_id'],
-                                         'users': _pushed(server)})
-        with db.transaction():
-            _apply_sync_answer(server, ans, got_pin, log)
+        ans, got_pin = _request(server, payload)
+        with _lock:
+            if _generation[0] != gen:
+                log('server sync answer dropped: the data was restored meanwhile')
+                server['error'] = 'data was restored meanwhile'
+                return False
+            with db.transaction():
+                _apply_sync_answer(server, ans, got_pin, log)
     except (SyncError, OverflowError) as e:
-        _alert([a for a in [_record_sync_error(server, e)] if a])
+        alert = None
+        with _lock:
+            if _generation[0] == gen:
+                alert = _record_sync_error(server, e)
+            else:
+                server['error'] = 'data was restored meanwhile'
+        if alert:
+            _alert([alert])
         return False
     return True
 
@@ -763,7 +777,9 @@ def _check_server_host(hostname):
 def add_server(code, name=''):
     j = parse_join_code(code)
     _check_server_host(urllib.parse.urlsplit(j['url']).hostname)
-    s = db.settings()
+    with _lock:
+        s = db.settings()
+        gen = _generation[0]
     if any(x['url'] == j['url'] for x in s['servers']):
         raise ValueError('that server is already added')
     server = {'id': secrets.token_hex(4), 'name': unique_name(name or j['name'], s), 'url': j['url'], 'key': j['key'],
@@ -771,6 +787,8 @@ def add_server(code, name=''):
     if not sync_one(server, s):
         raise ValueError('cannot reach that server: %s' % server['error'])
     with _lock:
+        if _generation[0] != gen:
+            raise ValueError('data was restored while adding the server; please try again')
         s2 = db.settings()
         if any(x['url'] == j['url'] for x in s2['servers']):
             raise ValueError('that server is already added')
@@ -786,16 +804,15 @@ def remove_server(sid, log=print):
     billed here. Returns True when that worked. A server that cannot be reached right now (restarting, a network
     blip) leaves subscriptions at once but is kept on a waiting list: every sync round tells it again, for up to
     LEAVE_DAYS, and the panel shows it until then."""
-    released, why = False, ''
+    released, why, ans, got_pin = False, '', None, ''
     with _round_lock:              # no sync round may send the accounts back after the release
-        s = db.settings()
-        srv = next((dict(x) for x in s['servers'] if x['id'] == sid), None)
+        with _lock:
+            s = db.settings()
+            srv = next((dict(x) for x in s['servers'] if x['id'] == sid), None)
+            gen, body = _generation[0], _release_body(s)
         if srv:
             try:
-                ans, got_pin = _request(srv, _release_body(s), timeout=8)
-                with _lock, db.transaction():
-                    _apply_sync_answer(srv, ans, got_pin, log)
-                released = True
+                ans, got_pin = _request(srv, body, timeout=8)
             except (SyncError, OverflowError) as e:
                 if _freed_there(e):
                     released = True
@@ -803,6 +820,17 @@ def remove_server(sid, log=print):
                     why = str(e)[:200]
                     log('server %s was not told it is removed (%s); trying again until it answers' % (srv['name'], e))
         with _lock:
+            if _generation[0] != gen:
+                log('server remove dropped: the data was restored meanwhile')
+                return False
+            if ans is not None:
+                try:
+                    with db.transaction():
+                        _apply_sync_answer(srv, ans, got_pin, log)
+                    released = True
+                except (SyncError, OverflowError) as e:
+                    why = str(e)[:200]
+                    log('server %s was not told it is removed (%s); trying again until it answers' % (srv['name'], e))
             cur = db.settings()
             changes = {'servers': [x for x in cur['servers'] if x['id'] != sid]}
             if srv and not released:
@@ -810,8 +838,9 @@ def remove_server(sid, log=print):
                 keep.update(removed_at=int(time.time()), error=why)
                 changes['servers_leaving'] = [x for x in cur['servers_leaving'] if x['id'] != sid] + [keep]
                 _leave_next[sid] = time.monotonic() + LEAVE_RETRY
-            db.set_settings(**changes)
-            db.forget_server(sid)
+            with db.transaction():
+                db.set_settings(**changes)
+                db.forget_server(sid)
     return released
 
 
