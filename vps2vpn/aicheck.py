@@ -3,6 +3,7 @@
 The checks run from the server itself, so they see what a browser behind the VPN sees. They are a guide,
 not a promise: these services also look at payment details, the account and how it is used.
 """
+import copy
 import json
 import os
 import threading
@@ -171,7 +172,11 @@ def place_name(res):
     return CITY_ZH.get(city) or COUNTRY_ZH.get(cc) or city or cc
 
 
-def run():
+_flight_lock = threading.Lock()
+_flight = None
+
+
+def _run_once():
     """Check everything (about 10 seconds), save and return the result."""
     out = {}
 
@@ -203,6 +208,37 @@ def run():
     except OSError:
         pass
     return res
+
+
+def run():
+    """Check everything (about 10 seconds), save and return the result.
+    Concurrent callers share the active run instead of running overlapping probes (#226)."""
+    global _flight
+    with _flight_lock:
+        flight = _flight
+        if flight is None:
+            flight = {'done': threading.Event(), 'result': None, 'error': None}
+            _flight = flight
+            leader = True
+        else:
+            leader = False
+    if not leader:
+        flight['done'].wait()
+        if flight['error'] is not None:
+            raise flight['error']
+        return copy.deepcopy(flight['result'])
+    try:
+        res = _run_once()
+        flight['result'] = res
+        return res
+    except BaseException as e:
+        flight['error'] = e
+        raise
+    finally:
+        with _flight_lock:
+            if _flight is flight:
+                _flight = None
+        flight['done'].set()
 
 
 def latest():
