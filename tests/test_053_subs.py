@@ -211,3 +211,30 @@ class ClientSyncIntegrity(_SyncBase):
         self.assertFalse(os.path.exists(os.path.join(self.dir, 'vps2vpn-1.2.3-windows-amd64-setup.exe')))
 
 
+class ClientSyncArchSlots(_SyncBase):
+    """#179: cleanup must group by platform/arch slot, not OS alone."""
+
+    def test_updating_one_windows_arch_keeps_older_sibling_arch(self):
+        amd9 = 'vps2vpn-1.0.9-windows-amd64-setup.exe'
+        arm9 = 'vps2vpn-1.0.9-windows-arm64-setup.exe'
+        self._release('1.0.9', {amd9: b'amd9', arm9: b'arm9'})
+        self.assertEqual(self._sync(), '1.0.9')
+
+        amd10 = 'vps2vpn-1.0.10-windows-amd64-setup.exe'
+        arm10 = 'vps2vpn-1.0.10-windows-arm64-setup.exe'
+        self._release('1.0.10', {amd10: b'amd10', arm10: b'arm10'})
+        saved_arm = self.web.pop('https://dl.example/' + arm10)
+        self.assertEqual(self._sync(), '1.0.10')
+        files = sorted(n for n in os.listdir(self.dir) if not n.startswith('.'))
+        self.assertEqual(files, sorted([arm9, arm9 + '.sig', amd10, amd10 + '.sig']))
+        self.assertEqual(set(clientsync._manifest(self.dir)), {arm9, amd10})
+
+        # Once arm64 succeeds in the next round, only the older arm64 build is removed.
+        self.web['https://dl.example/' + arm10] = saved_arm
+        self.assertEqual(self._sync(), '1.0.10')
+        files = sorted(n for n in os.listdir(self.dir) if not n.startswith('.'))
+        self.assertEqual(files, [amd10, amd10 + '.sig', arm10, arm10 + '.sig'])
+        self.assertEqual(set(clientsync._manifest(self.dir)), {amd10, arm10})
+
+
+
