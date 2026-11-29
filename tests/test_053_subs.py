@@ -5,6 +5,7 @@ import http.client
 import io
 import json
 import os
+import pathlib
 import shutil
 import socket
 import subprocess
@@ -12,6 +13,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from tests import test_features as tf
 from tests import test_unit as tu
 from vps2vpn import abuse, aicheck, clientsync, cluster, cores, db, doctor, jobs, monitor, paths, rules, subscription, system, web
 
@@ -125,4 +127,87 @@ class ShadowrocketNormalizedUniqueness(_SubBase):
         sr = subscription.shadowrocket(s, u, 'https://example.com')
         self.assertIn('East Edge = fallback,', sr)
         self.assertIn('West Edge = fallback,', sr)
+
+
+class _SyncBase(unittest.TestCase):
+    SEED = b'\x11' * 32
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.pub = tf._ed25519_sign(self.SEED, b'')[0]
+        p = mock.patch.object(clientsync, 'PUBLIC_KEY', self.pub)
+        p.start()
+        self.addCleanup(p.stop)
+        self.web = {}
+        o = mock.patch.object(clientsync.urllib.request, 'urlopen', self._open)
+        o.start()
+        self.addCleanup(o.stop)
+
+    def _open(self, req, timeout=None):
+        url = req.full_url if hasattr(req, 'full_url') else req
+        if url not in self.web:
+            raise OSError('404 ' + url)
+        return io.BytesIO(self.web[url])
+
+    def _release(self, version, files):
+        assets = []
+        for name, data in files.items():
+            self.web['https://dl.example/' + name] = data
+            assets.append({'name': name, 'browser_download_url': 'https://dl.example/' + name})
+            st = clientsync.statement(name, hashlib.sha256(data).hexdigest(), len(data))
+            sig = base64.b64encode(tf._ed25519_sign(self.SEED, st)[1]) + b'\n'
+            self.web['https://dl.example/' + name + '.sig'] = sig
+            assets.append({'name': name + '.sig', 'browser_download_url': 'https://dl.example/' + name + '.sig'})
+        self.web[clientsync.RELEASE_API] = json.dumps(
+            {'tag_name': 'v' + version, 'prerelease': False, 'assets': assets}).encode()
+
+    def _sync(self, **s):
+        return clientsync.sync(dict({'client_auto_update': True}, **s), log=lambda _: None, folder=self.dir)
+
+
+class ClientSyncIntegrity(_SyncBase):
+    """#177/#178: damaged manifest-managed installers must be re-downloaded instead of treated as present."""
+
+    def test_damaged_installer_or_sig_is_repaired_on_next_sync(self):
+        win = 'vps2vpn-1.2.3-windows-amd64-setup.exe'
+        apk = 'vps2vpn-1.2.3-android-arm64.apk'
+        good_win, good_apk = b'good-win-bin', b'good-apk-bin'
+        self._release('1.2.3', {win: good_win, apk: good_apk})
+        self.assertEqual(self._sync(), '1.2.3')
+        self.assertIsNone(self._sync())
+
+        for mutate in (
+            lambda p: pathlib.Path(p).write_bytes(b''),
+            lambda p: pathlib.Path(p).write_bytes(b'bad!' + b'x' * (len(good_win) - 4)),
+            lambda p: os.unlink(p),
+            lambda p: pathlib.Path(p + '.sig').write_bytes(b'not-base64!!!\n'),
+            lambda p: pathlib.Path(p + '.sig').write_bytes(b'A' * (clientsync.MAX_SIG + 10)),
+        ):
+            mutate(os.path.join(self.dir, win))
+            with mock.patch.object(clientsync, '_download', wraps=clientsync._download) as dl:
+                self.assertEqual(self._sync(), '1.2.3')
+                self.assertEqual(dl.call_count, 1)
+            with open(os.path.join(self.dir, win), 'rb') as f:
+                self.assertEqual(f.read(), good_win)
+            self.assertTrue(clientsync._cached_ok(self.dir, win))
+            self.assertIsNone(self._sync())
+
+        # If repair download fails, sync raises OSError instead of reporting up to date.
+        pathlib.Path(os.path.join(self.dir, win)).write_bytes(b'corrupted')
+        saved = self.web.pop('https://dl.example/' + win)
+        with self.assertRaises(OSError):
+            self._sync()
+        self.web['https://dl.example/' + win] = saved
+        self.assertEqual(self._sync(), '1.2.3')
+
+    def test_held_version_still_respects_manual_newer_installer(self):
+        with open(os.path.join(self.dir, 'vps2vpn-9.0.0-windows-amd64-setup.exe'), 'wb') as f:
+            f.write(b'manual')
+        with open(os.path.join(self.dir, 'vps2vpn-9.0.0-windows-amd64-setup.exe.sig'), 'wb') as f:
+            f.write(b'manual-sig\n')
+        self._release('1.2.3', {'vps2vpn-1.2.3-windows-amd64-setup.exe': b'older'})
+        self.assertIsNone(self._sync())
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'vps2vpn-1.2.3-windows-amd64-setup.exe')))
+
 
