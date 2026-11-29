@@ -13,8 +13,7 @@ class SettingsCommitState(_Web):
         self.assertEqual(self.req('POST', self.pp + '/api/login',
                                  {'username': 'admin', 'password': 'synthetic-password'})[0], 200)
         for patch in (mock.patch.object(system, 'open_firewall'),
-                      mock.patch.object(system, 'tune_network'),
-                      mock.patch.object(web, 'apply_async')):
+                      mock.patch.object(system, 'tune_network')):
             patch.start()
             self.addCleanup(patch.stop)
 
