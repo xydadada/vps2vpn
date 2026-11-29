@@ -186,12 +186,11 @@ def check(s=None, log=print):
         for uid, r in rep.items():
             for f in r['flags']:
                 key = 'abuse-%s-%d-%s' % (f, uid, day)
-                if db.q('SELECT 1 FROM events WHERE kind=? AND detail LIKE ?', ('abuse', key + '%')):
-                    continue
                 name = names.get(uid, '#%d' % uid)
-                db.add_event('abuse', uid, '%s | %s: %s | streams %d, targets %d, ports %d, devices %d' % (
-                    key, name, words[f][0], r['streams'], r['targets'], r['ports'], r['devices']))
-                log('abuse guard: %s %s' % (name, words[f][0]))
+                if not db.q('SELECT 1 FROM events WHERE kind=? AND detail LIKE ?', ('abuse', key + ' |%')):
+                    db.add_event('abuse', uid, '%s | %s: %s | streams %d, targets %d, ports %d, devices %d' % (
+                        key, name, words[f][0], r['streams'], r['targets'], r['ports'], r['devices']))
+                    log('abuse guard: %s %s' % (name, words[f][0]))
                 notify.send('%s: %s / %s：%s（不会自动停用，请到面板查看）' % (name, words[f][0], name, words[f][1]),
                             key=key, every=86400)
         return rep
