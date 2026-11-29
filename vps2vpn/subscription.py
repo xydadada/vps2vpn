@@ -668,7 +668,16 @@ def shadowrocket_proxy(n):
 
 def shadowrocket(s, u, base_url, sub_url=''):
     g = names(s)
-    ns = nodes(s, u)
+    taken = set(CLIENT_RESERVED) | set(g.values())
+
+    def allocate(label, fallback):
+        name = _sr_label(label) or fallback
+        while name in taken:
+            name += '_'
+        taken.add(name)
+        return name
+
+    ns = [dict(n, name=allocate(n['name'], 'Node')) for n in nodes(s, u)]
     lines, ok = [], []
     for n in ns:
         line = shadowrocket_proxy(n)
@@ -676,12 +685,13 @@ def shadowrocket(s, u, base_url, sub_url=''):
             lines.append(line)
             ok.append(n)
     pn = [_sr_name(n) for n in ok]
-    ph = _sr_label(placeholder_name(u)) if not ok else ''
+    ph = allocate(placeholder_name(u), 'Unavailable') if not ok and placeholder_name(u) else ''
     if ph:
         # Shows the reason in the app; points nowhere and the only rule is FINAL,REJECT.
         lines.append('%s = socks5, %s, %d' % (ph, PLACEHOLDER_HOST, PLACEHOLDER_PORT))
     raw_per = server_groups(ok)
-    per = [(_sr_label(label), [_sr_name(n) for n in ok if n['group'] == label]) for label, _ in raw_per]
+    group_names = {label: allocate(label, 'Server') for label, _ in raw_per}
+    per = [(group_names[label], [_sr_name(n) for n in ok if n['group'] == label]) for label, _ in raw_per]
     many = len(per) > 1
     test = 'url=http://www.gstatic.com/generate_204, interval=120, timeout=5'
     groups = ['%s = select, %s' % (g['proxy'], ', '.join(([ph] if ph else []) + [g['auto']] +
@@ -694,7 +704,7 @@ def shadowrocket(s, u, base_url, sub_url=''):
     else:
         groups.append('%s = fallback, %s, %s' % (g['auto'], ', '.join(pn) or 'REJECT', test))
     if s.get('ai_group', True):
-        ai_labels = [_sr_label(l) for l in ai_servers(ok, raw_per)] if many else []
+        ai_labels = [group_names[label] for label in ai_servers(ok, raw_per)] if many else []
         groups.append('%s = select, %s' % (g['ai'], ', '.join(ai_labels + [g['proxy']] + pn)))
     groups += ['%s = select, DIRECT, %s' % (g['cn'], g['proxy']), '%s = select, %s, DIRECT' % (g['final'], g['proxy'])]
     target = {'proxy': g['proxy'], 'direct': 'DIRECT', 'reject': 'REJECT', 'ai': g['ai'], 'cn': g['cn'],
