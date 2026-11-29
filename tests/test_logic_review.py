@@ -1,4 +1,4 @@
-"""Business-logic review of 2026-11-24 (docs/logic-review.md), the items fixed in 0.2.39:
+"""Business-logic review of 2026-11-24 (now in HISTORY.md), the items fixed in 0.2.39:
 python -m unittest tests.test_logic_review -v
 
 L-01  removing a joined server tells it: the accounts it was sent stop there, their last traffic is billed
