@@ -3,6 +3,7 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import ssl
@@ -250,19 +251,79 @@ def needed_ports(s):
     return out
 
 
-def open_firewall(s):
+def open_firewall(s, startup=False):
+    """Let our ports through a host firewall that is already on (we never switch one on). ufw and firewalld
+    keep what they are told; plain iptables rules (Oracle Cloud's Ubuntu images end INPUT with a REJECT)
+    are only in the kernel, so the panel puts its own back at every start (startup=True does only that)."""
     if not paths.LIVE:
         return []
     done = []
-    if shutil.which('ufw') and 'Status: active' in run(['ufw', 'status']).stdout:
-        for proto, port in needed_ports(s):
-            run(['ufw', 'allow', '%s/%s' % (port.replace('-', ':'), proto)])
-            done.append('ufw %s/%s' % (port, proto))
-    elif shutil.which('firewall-cmd') and run(['firewall-cmd', '--state']).stdout.strip() == 'running':
-        for proto, port in needed_ports(s):
-            run(['firewall-cmd', '--permanent', '--add-port=%s/%s' % (port, proto)])
-            done.append('firewalld %s/%s' % (port, proto))
-        run(['firewall-cmd', '--reload'])
+    try:
+        if shutil.which('ufw') and 'Status: active' in run(['ufw', 'status']).stdout:
+            if not startup:
+                for proto, port in needed_ports(s):
+                    run(['ufw', 'allow', '%s/%s' % (port.replace('-', ':'), proto)])
+                    done.append('ufw %s/%s' % (port, proto))
+        elif shutil.which('firewall-cmd') and run(['firewall-cmd', '--state']).stdout.strip() == 'running':
+            if not startup:
+                for proto, port in needed_ports(s):
+                    run(['firewall-cmd', '--permanent', '--add-port=%s/%s' % (port, proto)])
+                    done.append('firewalld %s/%s' % (port, proto))
+                run(['firewall-cmd', '--reload'])
+        else:
+            for tool in ('iptables', 'ip6tables'):
+                done += _iptables_open(tool, s)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass                        # best effort: never fail an install or a settings change over this
+    return done
+
+
+IPT_TAG = 'vps2vpn'                 # comment on every iptables rule we add, so we can find and remove ours
+
+
+def _iptables_blocks(listing):
+    """True if an INPUT chain (iptables -S INPUT) drops what it does not explicitly allow."""
+    for line in listing.splitlines():
+        w = line.split()
+        if w[:3] in (['-P', 'INPUT', 'DROP'], ['-P', 'INPUT', 'REJECT']):
+            return True
+        if w[:2] == ['-A', 'INPUT'] and ('-j REJECT' in line or '-j DROP' in line) and IPT_TAG not in line:
+            return True
+    return False
+
+
+def _iptables_ours(listing):
+    """Our own rules in `iptables -S INPUT` output, as argument lists for iptables -D."""
+    out = []
+    for line in listing.splitlines():
+        if not line.startswith('-A INPUT '):
+            continue
+        try:
+            w = shlex.split(line)
+        except ValueError:
+            continue
+        if any(a == '--comment' and b == IPT_TAG for a, b in zip(w, w[1:])):
+            out.append(w[1:])                         # drop "-A": the same spec deletes it
+    return out
+
+
+def _iptables_open(tool, s):
+    """Put ACCEPT rules for our ports at the top of INPUT when a REJECT/DROP there would stop them."""
+    if not shutil.which(tool):
+        return []
+    r = run([tool, '-w', '5', '-S', 'INPUT'], timeout=20)
+    if r.returncode != 0:
+        return []
+    for spec in _iptables_ours(r.stdout):             # ports may have moved since: start from none of ours
+        run([tool, '-w', '5', '-D'] + spec, timeout=20)
+    if not _iptables_blocks(r.stdout):
+        return []
+    done = []
+    for proto, port in needed_ports(s):
+        rule = ['INPUT', '1', '-p', proto, '-m', proto, '--dport', port.replace('-', ':'),
+                '-m', 'comment', '--comment', IPT_TAG, '-j', 'ACCEPT']
+        if run([tool, '-w', '5', '-I'] + rule, timeout=20).returncode == 0:
+            done.append('%s %s/%s' % (tool, port, proto))
     return done
 
 
