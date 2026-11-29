@@ -145,7 +145,7 @@ trap 'rm -rf "$WORK"' EXIT
 # Server keys are remembered next to the saved logins (the same file deploy.py uses), so a server whose key
 # changed since the last deploy is refused instead of trusted again. ssh splits this value on spaces and
 # expands %-tokens in it: quote it and double every %.
-REC_DIR="$HOME/vps2vpn"; mkdir -p "$REC_DIR" || exit 1; chmod 700 "$REC_DIR"
+REC_DIR="$HOME/vps2vpn"; mkdir -p "$REC_DIR" || exit 1; chmod 700 "$REC_DIR" || exit 1
 KH="$REC_DIR/known_hosts"
 KH_NAME="$HOST"; [ "$PORT" = 22 ] || KH_NAME="[$HOST]:$PORT"
 OPTS=(-F none -p "$PORT" -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=\"${KH//\%/%%}\""
@@ -214,20 +214,53 @@ read_json() {
     function run(){var r=JSON.parse(env("V2V_JSON"));var v=eval("r"+env("V2V_EXPR"));return v===undefined||v===null?"":(typeof v==="object"?JSON.stringify(v):String(v))}
   ' 2>/dev/null
 }
+write_record_atomic() {
+  (
+    local target="$1" content="$2" temporary=""
+    umask 077
+    [ ! -d "$target" ] || exit 1
+    temporary=$(mktemp "$REC_DIR/.tmp-record.XXXXXX") || exit 1
+    trap 'rm -f "$temporary"' EXIT
+    trap 'exit 1' HUP INT TERM
+    printf '%s\n' "$content" > "$temporary" && mv -f "$temporary" "$target"
+  )
+}
+record_failure() {
+  local recovery=""
+  say "$1"
+  # Keep the installer receipt separately; never replace a saved login with its raw envelope.
+  recovery=$(umask 077; mktemp "$REC_DIR/.deploy-receipt.XXXXXX") || recovery=""
+  if [ -n "$recovery" ] && printf '%s\n' "$JSON" > "$recovery"; then
+    echo "本次回执保存在本机 vps2vpn 用户文件夹中（含登录信息，请勿分享）：${recovery##*/}"
+  else
+    [ -z "$recovery" ] || rm -f "$recovery"
+    echo "本次回执也未能保存。请先修复本机文件写入问题，再通过 SSH 检查面板；必要时重置面板密码。"
+  fi
+}
+merge_ok=0
 MERGED=$(V2V_OLD="$OLD" V2V_JSON="$JSON" V2V_HOST="$HOST" V2V_USER="$LUSER" V2V_PORT="$PORT" osascript -l JavaScript -e '
   ObjC.import("Foundation");
   function env(k){var v=$.NSProcessInfo.processInfo.environment.objectForKey(k);return v?ObjC.unwrap(v):""}
   function run(){
-    var o=JSON.parse(env("V2V_OLD")),r=JSON.parse(env("V2V_JSON")),x=r.auto||{};
+    var o=JSON.parse(env("V2V_OLD")),r=JSON.parse(env("V2V_JSON"));
+    function object(v){return v!==null&&typeof v==="object"&&!Array.isArray(v)}
+    if(!object(o)||!object(r)||!object(r.auto))throw new Error("Invalid deployment record");
+    var x=r.auto;
     ["panel","pin","join_code","name","user","sub_url","qr_url","links","checks","ai"].forEach(function(k){if(x[k]!=null)o[k]=x[k]});
     if(x.admin_password){o.admin_user=x.admin_user;o.admin_password=x.admin_password}
     o.host=env("V2V_HOST");o.ssh_user=env("V2V_USER");o.ssh_port=+env("V2V_PORT");o.cloud=r.cloud||"";o.cloud_firewall=r.cloud_firewall||"";
     o.updated=new Date().toISOString().slice(0,16).replace("T"," ");o["说明"]="vps2vpn 一键部署工具保存的登录信息。只在你自己的电脑上，不要发给别人。";
     return JSON.stringify(o,null,2)
   }
-' 2>/dev/null)
-if [ -n "$MERGED" ]; then (umask 077; printf '%s\n' "$MERGED" > "$REC")
-else (umask 077; printf '%s\n' "$JSON" > "$REC"); echo "登录信息保存在 $REC"; MERGED="$OLD"; fi
+' 2>/dev/null) && merge_ok=1
+if [ "$merge_ok" != 1 ] || [ -z "$MERGED" ]; then
+  record_failure "服务器安装已结束，但本机记录合并失败。原记录未改动，请先检查保存的文件。"
+  exit 1
+fi
+if ! write_record_atomic "$REC" "$MERGED"; then
+  record_failure "服务器安装已结束，但本机记录保存失败。原记录未改动，尚未自动打开客户端。"
+  exit 1
+fi
 
 PANEL=$(read_json "$MERGED" .panel)
 SUB=$(read_json "$MERGED" .sub_url)
