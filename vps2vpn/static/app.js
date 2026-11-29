@@ -97,6 +97,7 @@ const T = {
     change_port: '更换端口', change_port_q: name => `把「${name}」更换到一个新的随机端口？`,
     change_port_tip: '端口被运营商封锁或限速时使用。更换后，大家的软件更新一次订阅即可使用（vps2vpn 客户端和多数软件会按「订阅自动更新间隔」自动更新，默认 12 小时；小火箭等未开启自动更新的软件需要手动更新）。云服务器自带防火墙的（如 AWS Lightsail、阿里云、腾讯云），还需要在云控制台放行新端口。',
     port_changed: p => `已更换到端口 ${p}。请让大家更新订阅；云防火墙也需要放行这个端口。`,
+    port_changed_fw: (p, f) => `已更换到端口 ${p}，但系统防火墙放行失败（${f}）：请手动放行。`,
     managed_by: '本机正被主服务器管理：', remote_user: '这个账号来自主服务器「{m}」，由它统一管理：流量、到期、暂停和删除都请在主服务器的面板里改，这里改了也会被下次同步覆盖。', server_month: '本机本月流量', cap: '每月流量上限 (GB，0 = 不限)', cap_day: '每月几号开始计算', cap_tip: '很多 VPS 按月限流量。到 80% 和 100% 时 Telegram 提醒你（不会自动断网）。',
     monitor: '网站连通监控', monitor_tip: '服务器每 5 分钟自己访问一次这些网站，记录能不能打开、多快。用户说「某某网站打不开」时先看这里。', run_now: '立即检测',
     region: '网站看到的地区', chatgpt_ok: 'ChatGPT 可用', chatgpt_bad: 'ChatGPT 不支持这个地区', speed: '服务器下载速度', uptime24: '24 小时可用率', median: '中位延迟',
@@ -227,6 +228,7 @@ const T = {
     change_port: 'Change port', change_port_q: name => `Move ${name} to a new random port?`,
     change_port_tip: 'For a port that gets blocked or throttled. Everyone then updates the subscription (the vps2vpn app and most others do it by themselves at the subscription refresh interval, 12 hours by default; Shadowrocket and apps without auto-update need a manual update). With a cloud firewall (AWS Lightsail, Alibaba, Tencent...) also open the new port there.',
     port_changed: p => `Moved to port ${p}. Ask everyone to update the subscription and open the port in the cloud firewall.`,
+    port_changed_fw: (p, f) => `Moved to port ${p}, but host firewall failed (${f}): open it manually.`,
     managed_by: 'This server is managed by main server: ', remote_user: 'This account comes from the main server "{m}", which manages it: change quota, expiry, pausing or deleting there. Changes made here are overwritten at the next sync.', server_month: 'This server, this month', cap: 'Monthly traffic cap (GB, 0 = none)', cap_day: 'Billing period starts on day', cap_tip: 'Many VPS plans cap monthly traffic. You get a Telegram alert at 80% and 100% (nothing is cut off).',
     monitor: 'Site reachability', monitor_tip: 'Every 5 minutes the server opens these sites itself and records whether and how fast they load. Check here first when someone says a site does not work.', run_now: 'Check now',
     region: 'Region sites see', chatgpt_ok: 'ChatGPT available', chatgpt_bad: 'ChatGPT does not serve this region', speed: 'Server download speed', uptime24: '24 h availability', median: 'median',
@@ -742,7 +744,13 @@ function updateHome() {
 
 async function changePort(line, name, redraw) {
   if (!await confirmBox(t('change_port_q')(name), t('change_port_tip'), {confirm: t('change_port')})) return;
-  try { const r = await api('change-port', {line}); toast(t('port_changed')(r.port)); await load(); if (redraw) redraw(); } catch (e) { err(e); }
+  try {
+    const r = await api('change-port', {line});
+    const ff = r.firewall_failed && r.firewall_failed.length;
+    toast(ff ? t('port_changed_fw')(r.port, r.firewall_failed.join(', ')) : t('port_changed')(r.port), ff ? 'err' : undefined);
+    await load();
+    if (redraw) redraw();
+  } catch (e) { err(e); }
 }
 
 /* ---------------- users ---------------- */
