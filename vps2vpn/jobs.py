@@ -458,7 +458,9 @@ def report_line(uid, line, ok, host='', now=None):
                 raise ValueError('too many reported hosts')
             mine[key] = [now, host]
         db.set_settings(line_reports=_prune(reps, now))
-    if not ok and first:
+    # A stored report proves observation, not successful delivery. A continuing failure retries through
+    # notify's recipient-scoped success/in-flight deduplication, even when this account already reported.
+    if not ok:
         s_now = db.settings()
         cur = _prune(s_now['line_reports'] or {}, now).get(line) or {}
         n = len({k.split('@', 1)[0] for k, v in cur.items() if _norm_host(v[1]) == host})
@@ -940,7 +942,9 @@ class Scheduler:
             server_month(s, health)
             HISTORY.sample(health)
         if s['abuse_guard'] and self.due('abuse', 60) and paths.LIVE:
-            abuse.check(s, log)
+            # Alert delivery can wait on an unavailable API; it must not hold up quota enforcement.
+            # One scan/delivery round at a time, with its own bounded notification budget.
+            self.in_background('abuse-check', abuse.check, s, log)
         if s['monitor_enabled'] and paths.LIVE and self.due('monitor', 300):
             with_speed = self.due('monitor_speed', 3600)
             if not monitor.run_in_background(log, with_speed=with_speed):

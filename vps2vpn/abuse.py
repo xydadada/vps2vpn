@@ -28,6 +28,8 @@ STREAMS_MAX = 16 << 20     # the stream dump of a busy Hysteria core is a few MB
 _last = {'at': 0, 'accounts': {}, 'coverage': []}
 _last_lock = threading.Lock()
 _check_lock = threading.Lock()     # two overlapping rounds must not both log/announce the same flag
+NOTIFY_PER_ROUND = 8              # one failed recipient must not cause an unbounded network batch
+_notify_cursor = 0                # rotate a bounded candidate list, including past successful sends
 
 
 def _hy2_streams(s):
@@ -172,7 +174,8 @@ def scan(s=None):
 
 
 def check(s=None, log=print):
-    """One round: scan, and record/announce newly flagged accounts (once a day per account and kind)."""
+    """Record observations once per day; independently retry delivery of still-present flags."""
+    global _notify_cursor
     with _check_lock:
         s = s or db.settings()
         if not s.get('abuse_guard', True):
@@ -183,18 +186,29 @@ def check(s=None, log=print):
                  'shared': ('used from many addresses at once (link shared?)', '同时有很多个 IP 在用（链接可能被转发了）'),
                  'mail': ('sends lots of mail traffic (spam?)', '大量发邮件端口连接（可能在发垃圾邮件）')}
         day = time.strftime('%Y-%m-%d')
+        candidates = []
         for uid, r in rep.items():
             for f in r['flags']:
                 key = 'abuse-%s-%d-%s' % (f, uid, day)
-                if db.q('SELECT 1 FROM events WHERE kind=? AND detail LIKE ?', ('abuse', key + '%')):
-                    continue
                 name = names.get(uid, '#%d' % uid)
-                db.add_event('abuse', uid, '%s | %s: %s | streams %d, targets %d, ports %d, devices %d' % (
-                    key, name, words[f][0], r['streams'], r['targets'], r['ports'], r['devices']))
-                log('abuse guard: %s %s' % (name, words[f][0]))
-                notify.send('%s: %s / %s：%s（不会自动停用，请到面板查看）' % (name, words[f][0], name, words[f][1]),
-                            key=key, every=86400)
-        return rep
+                if not db.q('SELECT 1 FROM events WHERE kind=? AND detail LIKE ?', ('abuse', key + ' |%')):
+                    db.add_event('abuse', uid, '%s | %s: %s | streams %d, targets %d, ports %d, devices %d' % (
+                        key, name, words[f][0], r['streams'], r['targets'], r['ports'], r['devices']))
+                    log('abuse guard: %s %s' % (name, words[f][0]))
+                candidates.append((key, '%s: %s / %s：%s（不会自动停用，请到面板查看）' % (
+                    name, words[f][0], name, words[f][1])))
+        candidates.sort()
+        due = []
+        if candidates:
+            start = _notify_cursor % len(candidates)
+            count = min(len(candidates), NOTIFY_PER_ROUND)
+            due = [candidates[(start + i) % len(candidates)] for i in range(count)]
+            _notify_cursor = (start + count) % len(candidates)
+    # The event log is not a receipt. notify tracks success per verified recipient, persists day-scale
+    # successes and releases failed reservations. No database or observation lock spans network I/O.
+    for key, message in due:
+        notify.send(message, key=key, every=86400)
+    return rep
 
 
 def latest():
