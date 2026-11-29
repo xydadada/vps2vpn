@@ -86,7 +86,7 @@ def nodes(s, u):
         n['rate'] = main_rate
         n['server_id'] = db.MAIN_SERVER
         n['maintenance'] = marked and nodestatus.of(s, db.MAIN_SERVER)['state'] == 'maintenance'
-    seen_labels = {main_label}
+    seen_labels = {_sr_label(main_label)}
     for x in s.get('servers') or []:
         info, lid = x.get('info'), (x.get('idmap') or {}).get(str(u['id']))
         if not x.get('enabled', True) or not info or lid is None or not db.allowed_on(u, x['id']):
@@ -95,9 +95,10 @@ def nodes(s, u):
             if slowed and not cluster.server_can_slow(info):
                 continue
             label = rate_label(x['name'], cluster.server_rate(x))
-            if label in seen_labels:
+            # Compare Shadowrocket-normalized labels so "A,B" and "A B" (or "A=B" and "A-B") do not collapse.
+            if _sr_label(label) in seen_labels:
                 label = rate_label('%s %s' % (x['name'], x['id'][:4]), cluster.server_rate(x))
-            while label in seen_labels:
+            while _sr_label(label) in seen_labels:
                 label += '_'
             more = server_nodes(info, info.get('tls') or {'sni': info['public_host'], 'pin': '', 'pem': ''}, label, lid, u)
         except (KeyError, TypeError, ValueError, AttributeError) as e:
@@ -105,7 +106,7 @@ def nodes(s, u):
             # server out, so the member page and the subscription still work with the others
             _warn_bad_server(x, e)
             continue
-        seen_labels.add(label)
+        seen_labels.add(_sr_label(label))
         down = marked and nodestatus.current(x.get('status'))['state'] == 'maintenance'
         for n in more:
             n['ai_score'] = info.get('ai_score', -1)
@@ -125,17 +126,19 @@ CLIENT_RESERVED = {'DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'PASS-RULE', 'COMP
 def _free_groups(s, out):
     """Renames a server's group when it would clash with a built-in group ("Auto", "节点选择"...), a name the
     client reserves, or an entry name: with two servers one name would then mean two things and mihomo rejects
-    the whole profile ("duplicate group name"). Only the group changes; entry names stay as they were."""
-    taken = set(CLIENT_RESERVED) | {v for lang in GROUP_NAMES.values() for v in lang.values()} | \
-        {n['name'] for n in out}
+    the whole profile ("duplicate group name"). Compare Shadowrocket-normalized forms so names that differ only
+    by ','/'=' vs ' '/'_'/'-' stay unique after _sr_label(). Only the group changes; entry names stay as they were."""
+    taken = {_sr_label(x) for x in set(CLIENT_RESERVED) |
+             {v for lang in GROUP_NAMES.values() for v in lang.values()} |
+             {n['name'] for n in out}}
     renamed = {}
     for n in out:
         label = n['group']
         if label not in renamed:
             free = label
-            while free in taken:
+            while _sr_label(free) in taken:
                 free += '_'
-            taken.add(free)
+            taken.add(_sr_label(free))
             renamed[label] = free
         n['group'] = renamed[label]
     return out
