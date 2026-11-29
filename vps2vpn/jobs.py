@@ -1,6 +1,7 @@
 """Background work inside the panel process: traffic accounting, limits, certificates, rule mirror,
 service watchdog, IP-change follow-up, daily backups, server monthly traffic, site monitor, abuse guard,
 multi-server sync and alerts."""
+import datetime as dt
 import ipaddress
 import json
 import math
@@ -321,12 +322,14 @@ def renew_reminder(s, now=None):
 ACCOUNT_REMIND_DAYS = (3, 1)        # Telegram heads-up to the owner this many days before an account ends
 
 
-def _days_until(ts, now):
-    """Whole calendar days from today to the day of `ts` (local time): 0 = today, 1 = tomorrow."""
-    a, b = time.localtime(now), time.localtime(ts)
-    start = time.mktime((a.tm_year, a.tm_mon, a.tm_mday, 0, 0, 0, 0, 0, -1))
-    end = time.mktime((b.tm_year, b.tm_mon, b.tm_mday, 0, 0, 0, 0, 0, -1))
-    return int(round((end - start) / 86400))
+_PANEL_ZONE = object()
+
+
+def _days_until(ts, now, tz=_PANEL_ZONE):
+    """Civil days in one captured panel time zone; a DST day need not be 86400 seconds."""
+    if tz is _PANEL_ZONE:
+        tz = clock.zone()
+    return (dt.datetime.fromtimestamp(ts, tz).date() - dt.datetime.fromtimestamp(now, tz).date()).days
 
 
 def expiry_reminders(now=None):
@@ -335,17 +338,18 @@ def expiry_reminders(now=None):
     Accounts of a main server are left to it, paused ones were already reported, and "N days from first
     use" accounts have no date yet. The key names the expiry date, so an account that is extended and
     later runs out again is reminded again. Returns [(user name, step)] for the reminders due."""
-    now = now or time.time()
+    now = time.time() if now is None else now
+    tz = clock.zone()      # one calendar for every account and every message in this pass
     out = []
     for u in db.users():
         exp = u['expire_at']
         if u['remote_id'] or not u['enabled'] or not exp or exp <= now:
             continue
-        left = _days_until(exp, now)
+        left = _days_until(exp, now, tz)
         step = next((d for d in sorted(ACCOUNT_REMIND_DAYS) if left <= d), None)
         if step is None:
             continue
-        date = time.strftime('%Y-%m-%d %H:%M', time.localtime(exp))
+        date = dt.datetime.fromtimestamp(exp, tz).strftime('%Y-%m-%d %H:%M')
         when = 'today' if left <= 0 else 'tomorrow' if left == 1 else 'in %d days' % left
         when_zh = '今天' if left <= 0 else '明天' if left == 1 else '%d 天后' % left
         notify.send('%s expires %s (%s) / %s %s到期（%s），需要续期请在面板里延长' % (
