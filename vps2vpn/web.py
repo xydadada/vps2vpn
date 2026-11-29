@@ -2262,6 +2262,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         nxt = clock.next_reset(u['reset_day'])
         reg = '%s/%s/' % (base, s['member_path'])
         online = (cores.online_detail(s) or {}).get(u['id'])
+        if online:
+            # The member side never sees whole addresses (devices list, feedback): whoever holds the link would
+            # otherwise learn where every other device of the account is, the owner's included.
+            online = dict(online, ips=[feedback.mask_ips(str(ip)) for ip in online.get('ips') or ()])
         return {
             'name': u['name'], 'enabled': bool(u['enabled']), 'disabled_reason': u['disabled_reason'],
             'used_up': u['used_up'], 'used_down': u['used_down'], 'quota_gb': u['quota_gb'],
