@@ -1,6 +1,7 @@
 """Background work inside the panel process: traffic accounting, limits, certificates, rule mirror,
 service watchdog, IP-change follow-up, daily backups, server monthly traffic, site monitor, abuse guard,
 multi-server sync and alerts."""
+import datetime
 import ipaddress
 import json
 import math
@@ -322,11 +323,10 @@ ACCOUNT_REMIND_DAYS = (3, 1)        # Telegram heads-up to the owner this many d
 
 
 def _days_until(ts, now):
-    """Whole calendar days from today to the day of `ts` (local time): 0 = today, 1 = tomorrow."""
-    a, b = time.localtime(now), time.localtime(ts)
-    start = time.mktime((a.tm_year, a.tm_mon, a.tm_mday, 0, 0, 0, 0, 0, -1))
-    end = time.mktime((b.tm_year, b.tm_mon, b.tm_mday, 0, 0, 0, 0, 0, -1))
-    return int(round((end - start) / 86400))
+    """Whole calendar days from today to the day of `ts` (panel time zone): 0 = today, 1 = tomorrow."""
+    a, b = clock.local(now), clock.local(ts)
+    return (datetime.date(b.tm_year, b.tm_mon, b.tm_mday) -
+            datetime.date(a.tm_year, a.tm_mon, a.tm_mday)).days
 
 
 def expiry_reminders(now=None):
@@ -345,7 +345,7 @@ def expiry_reminders(now=None):
         step = next((d for d in sorted(ACCOUNT_REMIND_DAYS) if left <= d), None)
         if step is None:
             continue
-        date = time.strftime('%Y-%m-%d %H:%M', time.localtime(exp))
+        date = clock.strftime('%Y-%m-%d %H:%M', exp)
         when = 'today' if left <= 0 else 'tomorrow' if left == 1 else 'in %d days' % left
         when_zh = '今天' if left <= 0 else '明天' if left == 1 else '%d 天后' % left
         notify.send('%s expires %s (%s) / %s %s到期（%s），需要续期请在面板里延长' % (
