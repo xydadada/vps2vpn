@@ -38,6 +38,11 @@ BLOCKED_REGIONS = {'CN', 'HK', 'MO', 'RU', 'IR', 'KP', 'SY', 'CU', 'BY', 'VE'}
 _lock = threading.Lock()
 _run_lock = threading.Lock()
 _hist = None
+ROUND_SECONDS = 20
+PROBE_WORKERS = 12          # a stuck resolver cannot add another batch on every five-minute round
+_worker_lock = threading.Lock()
+_workers = {}              # stable target/family key -> identity of the actually living worker
+_SPEED_WORKER = ('speed',)
 
 
 def _ms(t0):
@@ -200,34 +205,94 @@ def _recent_speed(now):
     return None
 
 
+def _start_worker(key, fn, args, publish):
+    """No queue: a living task owns its key until its real finally, even after its round expires."""
+    token = object()
+    with _worker_lock:
+        if key in _workers:
+            return None
+        if key != _SPEED_WORKER and sum(k != _SPEED_WORKER for k in _workers) >= PROBE_WORKERS:
+            return None
+        _workers[key] = token
+
+    def release():
+        with _worker_lock:
+            if _workers.get(key) is token:
+                del _workers[key]
+
+    def go():
+        try:
+            try:
+                result = fn(*args)
+            except Exception as e:
+                result = {'ok': False, 'error': 'WorkerError: ' + type(e).__name__}
+            publish(result)
+        finally:
+            release()
+
+    try:
+        worker = threading.Thread(target=go, args=(), daemon=True)
+        worker.start()
+    except BaseException:
+        release()                       # a thread that could not start owns no resource
+        raise
+    return worker
+
+
 def run_once(force_speed=False):
+    deadline = time.monotonic() + ROUND_SECONDS
     v6 = has_ipv6()
+    now = int(time.time())
     results = {}
     res_lock = threading.Lock()
+    accepting = [True]
     threads = []
+    cached_speed = None if force_speed else _recent_speed(now)
+    measured_speed = [cached_speed or {'ok': False, 'error': 'Timeout: speed deadline exceeded', 'at': now}]
 
-    def go(tid, host, path, fam, key):
-        val = probe(host, path, fam)
+    def publish(key, value):
         with res_lock:
-            results[key] = val
+            if not accepting[0] or time.monotonic() > deadline:
+                return                  # a late result belongs to neither this history nor a later round
+            if key == _SPEED_WORKER:
+                measured_speed[0] = value
+            else:
+                results[key] = value
+
+    def start(key, fn, args, result_key):
+        try:
+            worker = _start_worker(key, fn, args, lambda value: publish(result_key, value))
+        except Exception:
+            return 'WorkerError: could not start probe'
+        if worker is None:
+            return 'Busy: a previous probe is still running or worker capacity is full'
+        threads.append(worker)
+        return None
 
     for tid, label, host, path in TARGETS:
         for fam, tag in ((socket.AF_INET, '4'), (socket.AF_INET6, '6')):
             if tag == '6' and not v6:
                 continue
-            results[tid + '/' + tag] = {'ok': False, 'error': 'Timeout: probe deadline exceeded'}
-            th = threading.Thread(target=go, args=(tid, host, path, fam, tid + '/' + tag), daemon=True)
-            th.start()
-            threads.append(th)
-    deadline = time.monotonic() + 20
+            result_key = tid + '/' + tag
+            results[result_key] = {'ok': False, 'error': 'Timeout: probe deadline exceeded'}
+            error = start(('site', tid, tag), probe, (host, path, fam), result_key)
+            if error:
+                results[result_key] = {'ok': False, 'error': error}
+    if cached_speed is None:
+        error = start(_SPEED_WORKER, speed, (), _SPEED_WORKER)
+        if error:
+            measured_speed[0] = {'ok': False, 'error': error, 'at': now}
     for th in threads:
-        th.join(max(0.1, deadline - time.monotonic()))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        th.join(remaining)              # all site and speed workers share one parent-round budget
     # snapshot: a probe thread still running past the deadline must not mutate what we store/serialise
     with res_lock:
+        accepting[0] = False
         snap = dict(results)
-    now = int(time.time())
-    sp = None if force_speed else _recent_speed(now)
-    entry = {'at': now, 'v6': v6, 'sites': snap, 'speed': sp or speed()}
+        sp = measured_speed[0]
+    entry = {'at': now, 'v6': v6, 'sites': snap, 'speed': sp}
     loc = (snap.get('chatgpt/4') or {}).get('loc') or (snap.get('chatgpt/6') or {}).get('loc')
     if loc:
         entry['region'] = loc
@@ -394,9 +459,13 @@ def run_in_background(log=print, with_speed=False):
     def go():
         try:
             e = run_once(force_speed=with_speed)
-            down = [k for k, v in e['sites'].items() if not v['ok'] and k.endswith('/4')]
+            unmeasured = [k for k, v in e['sites'].items() if not v['ok'] and k.endswith('/4')
+                          and str(v.get('error', '')).startswith(('Busy:', 'WorkerError:'))]
+            down = [k for k, v in e['sites'].items() if not v['ok'] and k.endswith('/4') and k not in unmeasured]
             if down:
                 log('monitor: cannot reach %s' % ', '.join(k.split('/')[0] for k in down))
+            if unmeasured:
+                log('monitor: %d probes not measured (local worker capacity/start failure)' % len(unmeasured))
         except Exception as ex:          # never take the scheduler down
             log('monitor error: %r' % ex)
         finally:
