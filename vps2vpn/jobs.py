@@ -458,7 +458,7 @@ def report_line(uid, line, ok, host='', now=None):
                 raise ValueError('too many reported hosts')
             mine[key] = [now, host]
         db.set_settings(line_reports=_prune(reps, now))
-    if not ok and first:
+    if not ok:
         s_now = db.settings()
         cur = _prune(s_now['line_reports'] or {}, now).get(line) or {}
         n = len({k.split('@', 1)[0] for k, v in cur.items() if _norm_host(v[1]) == host})
