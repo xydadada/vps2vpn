@@ -200,6 +200,31 @@ def resources():
     return out
 
 
+def core_processes(s):
+    """Open files, memory and threads of each running core: a core that keeps sockets after their clients left
+    shows a count that keeps climbing between runs, long before it reaches its limit. Read-only, counts only."""
+    out = []
+    for name, unit, on in (('xray', cores.XRAY_UNIT, s['reality_enabled']), ('hysteria', cores.HY2_UNIT, s['hy2_enabled']),
+                           ('tuic', cores.TUIC_UNIT, s['tuic_enabled'])):
+        if not on:
+            continue
+        pid = system.unit_main_pid(unit)
+        if not pid:
+            continue        # not running: the service check above already says so
+        p = system.process_sample(pid)
+        if p is None:
+            out.append(_check('core_' + name, None, 'could not read its process information', key='core_unread'))
+            continue
+        mb = p['rss'] >> 20
+        limit = p['fd_limit']
+        ok = limit is None or p['fds'] < limit * 0.8
+        out.append(_check('core_' + name, ok, '%d open files (limit %s), %d MB, %d threads'
+                          % (p['fds'], limit if limit is not None else 'unlimited', mb, p['threads']),
+                          'journalctl -u %s -n 50   then: systemctl restart %s' % (unit, unit),
+                          'core_proc', fds=p['fds'], limit=limit if limit is not None else '不限', mb=mb, threads=p['threads']))
+    return out
+
+
 def versions():
     try:
         with open(os.path.join(os.path.dirname(paths.XRAY_BIN), '.xray-version')) as f:
@@ -259,7 +284,8 @@ def speed_limits():
 def run_all():
     s = db.settings()
     out = []
-    for fn in (services, reality_handshake, hysteria_api, udp_listening, port_hopping, certificate, kernel):
+    for fn in (services, reality_handshake, hysteria_api, udp_listening, port_hopping, certificate, kernel,
+               core_processes):
         try:
             out += fn(s)
         except Exception as e:      # a broken check must not hide the others
@@ -303,6 +329,10 @@ ZH_NAMES = {
     'services': ('服务', ''), 'reality_handshake': ('伪装网站可用', ''), 'udp_listening': ('UDP 端口归属', ''),
     'kernel': ('内核参数', ''), 'outbound': ('服务器访问外网', ''), 'resources': ('磁盘和内存', ''),
     'versions': ('内核版本', ''), 'rule_mirror': ('分流规则', ''),
+    'core_xray': ('Xray 资源占用', '打开的连接接近上限：先查看日志，再点击「重启代理服务」'),
+    'core_hysteria': ('Hysteria 2 资源占用', '打开的连接接近上限：先查看日志，再点击「重启代理服务」'),
+    'core_tuic': ('TUIC 资源占用', '打开的连接接近上限：先查看日志，再点击「重启代理服务」'),
+    'core_processes': ('内核资源占用', ''),
 }
 
 
@@ -341,6 +371,8 @@ ZH_DETAIL = {
     'net_fail': '访问外网失败',
     'disk': '剩余 {mb} MB',
     'mem': '已用 {pct}%',
+    'core_proc': '打开 {fds} 个文件（上限 {limit}），内存 {mb} MB，{threads} 个线程',
+    'core_unread': '读不到它的进程信息',
     'xray_ver': '当前 {v}，测试过的版本 {want}',
     'rules_age': _hours_zh,
     'rules_partial': '只下载了一部分（{present}/{expected}，缺少 {missing} 个文件）',
