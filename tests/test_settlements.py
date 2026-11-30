@@ -1,0 +1,123 @@
+"""#194: a leaving account's last count survives a lost sync answer:  python -m unittest tests.test_settlements -v"""
+from unittest import mock
+
+from tests import test_unit as tu          # sets VPS2VPN_ROOT / dev mode first
+from vps2vpn import cluster, db, web
+
+GB = 1 << 30
+SID = '44444444'
+INFO = {'public_host': '203.0.113.7', 'hy2_enabled': False, 'reality_enabled': False}
+GUEST = {'id': 9, 'name': 'guest', 'uuid': '11111111-2222-4333-8444-555555555555',
+         'hy2_pass': 'secretsecretsecret1', 'enabled': True}
+
+
+def _quiet(_):
+    pass
+
+
+class NodeKeepsTheLastCount(tu.Base):
+    def _sync(self, users, **extra):
+        with mock.patch.object(web, 'apply_async', lambda *a, **k: None):
+            return cluster.handle_sync(db.settings(), dict({'master': 'main', 'master_id': 'm1', 'users': users},
+                                                           **extra))
+
+    def setUp(self):
+        super().setUp()
+        self._sync([GUEST])
+        guest = next(u for u in db.users() if u['remote_id'] == 9)
+        db.update_user(guest['id'], used_up=GB, used_down=3 * GB)
+
+    def test_the_last_count_is_sent_until_the_main_server_confirms_it(self):
+        first = self._sync([])
+        self.assertEqual(first['traffic'].get('9'), [GB, 3 * GB])         # older main servers still get it once
+        [item] = first['settlements']
+        self.assertEqual((item['rid'], item['up'], item['down']), ('9', GB, 3 * GB))
+        # the answer was lost: the account is gone here, but the next answer still carries its last count
+        again = self._sync([])
+        self.assertNotIn('9', again['traffic'])
+        self.assertEqual(again['settlements'], [item])
+        done = self._sync([], settled_ack=[item['id']])
+        self.assertEqual(done['settlements'], [])
+        self.assertEqual(db.settings()['node_settlements'], [])
+
+    def test_a_release_keeps_it_for_the_same_main_server_only(self):
+        first = self._sync([], release=True)
+        self.assertEqual(len(first['settlements']), 1)
+        self.assertEqual(len(self._sync([], release=True)['settlements']), 1)     # the retried release
+        with mock.patch.object(web, 'apply_async', lambda *a, **k: None):
+            other = cluster.handle_sync(db.settings(), {'master': 'x', 'master_id': 'm2', 'users': []})
+        self.assertEqual(other['settlements'], [])                       # another main server never sees it
+
+    def test_bad_acks_are_ignored_and_the_list_is_bounded(self):
+        first = self._sync([], settled_ack=['nope', 7, None, 'A' * 32])
+        self.assertEqual(len(first['settlements']), 1)
+        old = [{'id': '%032x' % i, 'master_id': 'm1', 'rid': 100 + i, 'up': 1, 'down': 1, 'at': 0}
+               for i in range(3)]
+        db.set_settings(node_settlements=old + db.settings()['node_settlements'])
+        self.assertEqual(len(self._sync([])['settlements']), 1)          # older than SETTLE_DAYS: dropped
+
+
+class MainBillsItOnce(tu.Base):
+    def setUp(self):
+        super().setUp()
+        self.uid = db.add_user('traveller', 50)
+        self.server = {'id': SID, 'name': 'Osaka', 'url': 'https://osaka.example/panel', 'key': 'k', 'pin': '',
+                       'enabled': True, 'idmap': {str(self.uid): 7}, 'seen': {str(self.uid): [0, 1 * GB]}}
+
+    def _answer(self, server, ans):
+        with db.transaction():
+            cluster._apply_sync_answer(server, dict({'ok': True, 'info': INFO, 'idmap': {}, 'traffic': {}}, **ans),
+                                       'ab' * 32, log=_quiet)
+
+    def _used(self):
+        u = db.user(self.uid)
+        return u['used_up'] + u['used_down']
+
+    def test_a_replayed_settlement_is_billed_once_and_then_confirmed(self):
+        item = {'id': 'a' * 32, 'rid': str(self.uid), 'up': 0, 'down': 3 * GB}
+        self._answer(self.server, {'traffic': {str(self.uid): [0, 3 * GB]}, 'settlements': [item]})
+        self.assertEqual(self._used(), 2 * GB)                           # 3 GB there, 1 GB already billed
+        self.assertEqual(self.server['settled'], ['a' * 32])             # sent back as settled_ack next time
+        self._answer(self.server, {'settlements': [item]})               # the node did not get our ack yet
+        self.assertEqual(self._used(), 2 * GB)
+        self._answer(self.server, {'settlements': []})                   # it did: nothing left to remember
+        self.assertEqual(self.server['settled'], [])
+
+    def test_the_answer_that_carried_it_was_lost(self):
+        """The node deleted the account and answered; that answer never arrived. The retry has no traffic entry
+        for it any more, only the settlement, billed against the baseline we still hold."""
+        item = {'id': 'b' * 32, 'rid': str(self.uid), 'up': 0, 'down': 3 * GB}
+        self._answer(self.server, {'settlements': [item]})
+        self.assertEqual(self._used(), 2 * GB)
+        self.assertNotIn(str(self.uid), self.server['seen'])
+
+    def test_an_account_added_again_there_counts_from_zero(self):
+        item = {'id': 'c' * 32, 'rid': str(self.uid), 'up': 0, 'down': 3 * GB}
+        self._answer(self.server, {'idmap': {str(self.uid): 8}, 'traffic': {str(self.uid): [0, GB // 2]},
+                                   'settlements': [item]})
+        self.assertEqual(self._used(), 2 * GB + GB // 2)                 # the old one's last 2 GB, the new 0.5 GB
+
+    def test_an_older_node_with_a_new_local_account_is_not_billed_as_a_difference(self):
+        """No settlements (an older node), and the account was re-created there (a new local id): its counter
+        starts again, so 160 after 100 is 160 new, not 60."""
+        self.server['seen'] = {str(self.uid): [0, 100]}
+        self._answer(self.server, {'idmap': {str(self.uid): 8}, 'traffic': {str(self.uid): [0, 160]}})
+        self.assertEqual(self._used(), 160)
+
+    def test_the_ack_goes_out_with_the_next_sync(self):
+        self.server['settled'] = ['d' * 32]
+        db.set_settings(servers=[self.server])
+        answer = {'ok': True, 'info': {}, 'idmap': {}, 'traffic': {}, 'settlements': []}
+        with mock.patch.object(cluster, '_request', return_value=(answer, 'ab' * 32)) as send:
+            cluster.sync_all(log=_quiet)
+        self.assertEqual(send.call_args[0][1]['settled_ack'], ['d' * 32])
+        self.assertEqual(db.settings()['servers'][0]['settled'], [])
+
+    def test_malformed_settlements_are_refused(self):
+        for bad in ('x', [{'id': 'z' * 32, 'rid': '1', 'up': 0, 'down': 0}],
+                    [{'id': 'a' * 32, 'rid': '01', 'up': 0, 'down': 0}],
+                    [{'id': 'a' * 32, 'rid': '1', 'up': -1, 'down': 0}],
+                    [{'id': 'a' * 32, 'rid': '1', 'up': True, 'down': 0}]):
+            with self.subTest(bad=bad), self.assertRaises(cluster.SyncError):
+                cluster._validate_sync_answer({'ok': True, 'info': {}, 'idmap': {}, 'traffic': {},
+                                               'settlements': bad})
