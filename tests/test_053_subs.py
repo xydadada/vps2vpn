@@ -418,6 +418,9 @@ class _FakeTls:
     def recv(self, n):
         return next(self._chunks, b'')
 
+    def settimeout(self, value):
+        self.timeouts = getattr(self, 'timeouts', []) + [value]
+
     def close(self):
         pass
 
@@ -435,6 +438,30 @@ class MonitorProbeFraming(unittest.TestCase):
              mock.patch.object(monitor.socket, 'create_connection', return_value=sock), \
              mock.patch.object(monitor.ssl, 'create_default_context', return_value=ctx):
             return monitor.probe('example.com', path, socket.AF_INET)
+
+    def test_every_read_gets_only_what_is_left_of_one_budget(self):
+        """#190: a trickle of small reads cannot stretch a probe past its timeout."""
+        clock = [100.0]
+
+        class Slow(_FakeTls):
+            def recv(self, n):
+                clock[0] += 3                       # every read takes 3 s
+                return b'X-Pad: 1\r\n'          # and never finishes the headers
+
+        tls = Slow([])
+        ctx = mock.MagicMock()
+        ctx.wrap_socket.return_value = tls
+        with mock.patch.object(monitor.socket, 'getaddrinfo',
+                               return_value=[(socket.AF_INET, socket.SOCK_STREAM, 0, '', ('198.51.100.1', 443))]), \
+             mock.patch.object(monitor.socket, 'create_connection', return_value=mock.MagicMock()), \
+             mock.patch.object(monitor.ssl, 'create_default_context', return_value=ctx), \
+             mock.patch.object(monitor.time, 'monotonic', side_effect=lambda: clock[0]):
+            r = monitor.probe('example.com', '/', socket.AF_INET, timeout=8)
+        self.assertFalse(r['ok'])
+        self.assertIn('deadline', r['error'])
+        self.assertTrue(all(0 < t <= 8 for t in tls.timeouts))
+        self.assertLess(tls.timeouts[-1], tls.timeouts[0])   # the later reads got less
+        self.assertLessEqual(clock[0] - 100.0, 9)
 
     def test_split_status_line_across_every_boundary(self):
         resp = b'HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n'

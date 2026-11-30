@@ -707,6 +707,36 @@ class ServerMonth(tu.Base):
         rec = jobs.server_month(db.settings(), h({'eth0': [1000, 2000]}), t0 + 180)             # rebooted
         self.assertEqual((rec['rx'], rec['tx']), ((2 << 30) + 1100, (2 << 30) + 2200))
 
+    def test_a_reboot_whose_counters_already_passed_the_old_ones_counts_in_full(self):
+        """#202: after a reboot eth0 may already be past the old value; the boot id says it started again."""
+        s = db.settings()
+        t0 = time.mktime((2026, 3, 10, 12, 0, 0, 0, 0, -1))
+        h = lambda ifs: {'rx_total': sum(v[0] for v in ifs.values()), 'tx_total': sum(v[1] for v in ifs.values()),
+                         'net_ifaces': ifs}
+        with mock.patch.object(system, 'boot_id', return_value='boot-a'):
+            jobs.server_month(s, h({'eth0': [1000, 2000]}), t0)
+            rec = jobs.server_month(db.settings(), h({'eth0': [1100, 2100]}), t0 + 60)
+        self.assertEqual((rec['rx'], rec['tx']), (100, 100))
+        with mock.patch.object(system, 'boot_id', return_value='boot-b'):
+            rec = jobs.server_month(db.settings(), h({'eth0': [1500, 3000]}), t0 + 600)
+            self.assertEqual((rec['rx'], rec['tx']), (1600, 3100))          # all 1500/3000 of the new boot
+            rec = jobs.server_month(db.settings(), h({'eth0': [1600, 3100]}), t0 + 660)
+        self.assertEqual((rec['rx'], rec['tx']), (1700, 3200))
+        with mock.patch.object(system, 'boot_id', return_value='boot-c'):   # the old summed record too
+            rec = jobs.server_month(db.settings(), {'rx_total': 5000, 'tx_total': 6000}, t0 + 900)
+        self.assertEqual((rec['rx'], rec['tx']), (6700, 9200))
+
+    def test_rates_use_only_interfaces_seen_both_times(self):
+        samples = iter([{'eth0': [1000, 1000], 'wg0': [10 ** 9, 10 ** 9]},
+                        {'eth0': [3000, 2000], 'wg1': [10 ** 9, 10 ** 9]}])
+        clock = iter([100.0, 102.0])
+        with mock.patch.dict(system._last_net, clear=True), \
+                mock.patch.object(system, 'net_counters', lambda: next(samples)), \
+                mock.patch.object(system.time, 'monotonic', lambda: next(clock)):
+            system.health()
+            out = system.health()
+        self.assertEqual((out['rx_rate'], out['tx_rate']), (1000, 500))     # wg0 gone, wg1 new: no spike
+
     def test_upgrade_from_summed_counters_continues(self):
         s = db.settings()
         t0 = time.mktime((2026, 3, 10, 12, 0, 0, 0, 0, -1))
@@ -1142,6 +1172,9 @@ class MonitorSpeed(unittest.TestCase):
 
             def makefile(self, mode):
                 return io.BytesIO(self.response)
+
+            def settimeout(self, value):
+                pass
 
             def close(self):
                 pass
@@ -3485,3 +3518,31 @@ class ClientSync(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class MemoryBudget(unittest.TestCase):
+    """#183: a container's memory limit, not the host RAM it can see, sizes buffers and QUIC windows."""
+
+    def _limit(self, *contents):
+        with tempfile.TemporaryDirectory() as d:
+            files = []
+            for i, text in enumerate(contents):
+                files.append(os.path.join(d, str(i)))
+                if text is not None:
+                    with open(files[-1], 'w') as f:
+                        f.write(text)
+            return system._cgroup_limit_mb(tuple(files))
+
+    def test_cgroup_limits(self):
+        self.assertEqual(self._limit('536870912\n', None), 512)            # v2: 512 MiB
+        self.assertIsNone(self._limit('max\n', None))                     # v2 without a limit
+        self.assertEqual(self._limit(None, '1073741824'), 1024)           # v1
+        self.assertIsNone(self._limit(None, '9223372036854771712'))       # v1 "unlimited"
+        self.assertIsNone(self._limit(None, None))
+
+    def test_the_smaller_one_wins(self):
+        with mock.patch.object(system, '_cgroup_limit_mb', return_value=512):
+            self.assertLessEqual(system.mem_total_mb(), 512)
+            self.assertEqual(cores._quic_windows(), (4 << 20, 10 << 20))
+        with mock.patch.object(system, '_cgroup_limit_mb', return_value=None):
+            self.assertGreaterEqual(system.mem_total_mb(), 64)
