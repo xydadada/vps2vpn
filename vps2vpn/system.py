@@ -386,24 +386,70 @@ _doh_cache = {}
 _doh_lock = threading.Lock()
 
 
+# One fixed health question (example.com, type A, id 0 as RFC 8484 asks), never a name a user looked up.
+_DOH_QUESTION = (b'\x00\x00\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00'
+                 b'\x07example\x03com\x00\x00\x01\x00\x01')
+
+
+def _doh_answers(sock, name):
+    """Send the health question over this TLS socket as an RFC 8484 POST; True only for a well-formed DNS answer
+    to it with NOERROR. A finished TLS handshake alone does not mean the resolver answers (#185): a 503, a rate
+    limit, an HTML error page or a SERVFAIL all looked fine before."""
+    sock.sendall(b'POST /dns-query HTTP/1.1\r\nHost: %s\r\nAccept: application/dns-message\r\n'
+                 b'Content-Type: application/dns-message\r\nContent-Length: %d\r\nConnection: close\r\n\r\n'
+                 % (name.encode(), len(_DOH_QUESTION)) + _DOH_QUESTION)
+    data = b''
+    while len(data) < 8192:
+        chunk = sock.recv(8192 - len(data))
+        if not chunk:
+            break
+        data += chunk
+    head, sep, body = data.partition(b'\r\n\r\n')
+    if not sep:
+        return False
+    lines = head.split(b'\r\n')
+    status = lines[0].split()
+    if len(status) < 2 or status[1] != b'200':
+        return False
+    headers = {}
+    for line in lines[1:]:
+        k, _, v = line.partition(b':')
+        headers[k.strip().lower()] = v.strip().lower()
+    if headers.get(b'content-type', b'').split(b';')[0] != b'application/dns-message':
+        return False
+    if b'chunked' in headers.get(b'transfer-encoding', b''):
+        return False                    # resolvers answer this small question with a length; keep the parser small
+    length = headers.get(b'content-length')
+    if length is not None:
+        if not length.isdigit() or len(body) < int(length):
+            return False
+        body = body[:int(length)]
+    # header: same id (0), a response (QR) to a standard query, NOERROR, and the question echoed back
+    return (len(body) >= len(_DOH_QUESTION) and body[:2] == b'\x00\x00' and body[2] & 0x80
+            and body[2] & 0x78 == 0 and body[3] & 0x0f == 0 and body[12:len(_DOH_QUESTION)] == _DOH_QUESTION[12:])
+
+
 def doh_servers(max_age=86400):
-    """Encrypted DNS resolvers this server can actually reach (some hosts block them). Probed once a day:
-    a resolver that does not answer would add seconds to every new connection."""
+    """Encrypted DNS resolvers this server can actually reach and that answer (some hosts block them). Probed once
+    a day, again after 5 minutes when none answered: a resolver that does not answer would add seconds to every
+    new connection."""
     with _doh_lock:
         ttl = max_age if _doh_cache.get('ok') else min(max_age, 300)
-        if _doh_cache and time.time() - _doh_cache['at'] < ttl:
+        if _doh_cache and time.monotonic() - _doh_cache['at'] < ttl:
             return list(_doh_cache['ok'])
     ok = []
     for ip, name in DOH:
         try:
             ctx = ssl.create_default_context()
             with socket.create_connection((ip, 443), timeout=3) as raw:
-                with ctx.wrap_socket(raw, server_hostname=name):
-                    ok.append((ip, name))
-        except OSError:
+                with ctx.wrap_socket(raw, server_hostname=name) as tls:
+                    tls.settimeout(3)
+                    if _doh_answers(tls, name):
+                        ok.append((ip, name))
+        except (OSError, ValueError):
             continue
     with _doh_lock:
-        _doh_cache.update(at=time.time(), ok=ok)
+        _doh_cache.update(at=time.monotonic(), ok=ok)
     return list(ok)
 
 

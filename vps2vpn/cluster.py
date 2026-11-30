@@ -175,6 +175,18 @@ def _validated_sync_snapshot(body):
     return master, master_id, wanted, uuids
 
 
+SETTLE_DAYS = 30          # a node keeps an unconfirmed last count this long (like a removed server's retries)
+SETTLE_MAX = 1000         # and at most this many: a main server that never confirms cannot grow it forever
+_SETTLE_ID = re.compile(r'[0-9a-f]{32}')
+
+
+def _settlement_acks(body):
+    acks = body.get('settled_ack')
+    if not isinstance(acks, list):
+        return []
+    return [a for a in acks[:SETTLE_MAX] if isinstance(a, str) and _SETTLE_ID.fullmatch(a)]
+
+
 def handle_sync(s, body, base_url=''):
     """Apply an authenticated snapshot atomically; never treat malformed rows as deletions."""
     authenticated_key = s.get('node_key')
@@ -219,15 +231,25 @@ def handle_sync(s, body, base_url=''):
                              expire_at=w['expire_at'], speed_mbps=w['limit'], throttled=w['slowed'])
                     if core_changed:
                         changed = True
-        # an account leaving this server reports what it used here one last time: the main server bills it
+        # An account leaving this server reports what it used here one last time: the main server bills it.
+        # The count is also kept as a settlement until the main server confirms it billed it (#194): an answer
+        # lost after this commit would otherwise lose that last count for good.
         gone = {}
+        acked = set(_settlement_acks(body))
+        owner = master_id or s['node_master_id']
+        settlements = [x for x in s['node_settlements'] if x.get('master_id') == owner and x.get('id') not in acked]
         for rid, u in list(mine.items()):
             if rid not in wanted:
                 if u['used_up'] or u['used_down']:
                     gone[str(rid)] = [u['used_up'], u['used_down']]
+                    settlements.append({'id': secrets.token_hex(16), 'master_id': owner, 'rid': rid,
+                                        'up': u['used_up'], 'down': u['used_down'], 'at': int(now)})
                 db.delete_user(u['id'])
                 del mine[rid]
                 changed = True
+        settlements = [x for x in settlements if now - x.get('at', 0) < SETTLE_DAYS * 86400][-SETTLE_MAX:]
+        if settlements != s['node_settlements']:
+            db.set_settings(node_settlements=settlements)
         if body.get('release') is True and not wanted:
             # the main server removed this one: nothing of it is left here, so this server is free again
             if s['node_master'] or s['node_master_id']:
@@ -243,6 +265,8 @@ def handle_sync(s, body, base_url=''):
     from . import system
     h = system.health()
     return {'ok': True, 'info': public_info(db.settings()), 'idmap': idmap, 'traffic': traffic,
+            'settlements': [{'id': x['id'], 'rid': str(x['rid']), 'up': x['up'], 'down': x['down']}
+                            for x in settlements],
             'health': {k: h.get(k) for k in ('load', 'cpus', 'mem_total', 'mem_used', 'uptime', 'rx_rate', 'tx_rate')},
             'version': __import__('vps2vpn').VERSION, 'at': int(time.time())}
 
@@ -285,6 +309,11 @@ def _connect_node_targets(targets, timeout, source_address=None):
         except OSError as e:
             last_error = e
     raise last_error or OSError('node has no reachable public address')
+
+
+def _valid_rid(rid):
+    return (isinstance(rid, str) and 1 <= len(rid) <= 19 and rid.isascii() and rid.isdecimal() and rid[0] != '0'
+            and int(rid) <= db.MAX_SQLITE_INT)
 
 
 def _validate_sync_answer(ans):
@@ -355,6 +384,15 @@ def _validate_sync_answer(ans):
         score = info.get('ai_score', -1)
         if type(score) is not int or not -1 <= score <= 4:
             raise SyncError('node sync response has invalid AI score')
+    if 'settlements' in ans:
+        items = ans['settlements']
+        if not isinstance(items, list) or len(items) > SETTLE_MAX:
+            raise SyncError('node sync response has invalid settlements')
+        for x in items:
+            if (not isinstance(x, dict) or not isinstance(x.get('id'), str) or not _SETTLE_ID.fullmatch(x['id']) or
+                    not _valid_rid(x.get('rid')) or
+                    any(type(x.get(k)) is not int or not 0 <= x[k] <= db.MAX_SQLITE_INT for k in ('up', 'down'))):
+                raise SyncError('node sync response has invalid settlements')
     for rid, pair in ans['traffic'].items():
         # Reject aliases ("01", "+1") before they can bill the same user twice.
         if (not isinstance(rid, str) or not 1 <= len(rid) <= 19 or
@@ -488,7 +526,36 @@ def _apply_sync_answer(server, ans, got_pin, log=print):
             continue
     old_idmap = server.get('idmap') or {}
     new_idmap = ans.get('idmap') or {}
+    rate = server_rate(server)
     deltas = []
+
+    def bill(uid, dup, ddown):
+        if dup or ddown:
+            deltas.append((uid, db.billed(dup, rate), db.billed(ddown, rate)))
+
+    # #194: a node that keeps settlements reports each leaving account's last count until we confirm it. Bill
+    # each once (its id is remembered until the node stops sending it), against the baseline of the instance
+    # that left; its plain traffic entry is then not billed a second time.
+    settles = ans.get('settlements')
+    settled = set(server.get('settled') or [])
+    seen_now, settled_rids = set(), set()
+    for x in settles or []:
+        seen_now.add(x['id'])
+        if x['id'] in settled:
+            continue
+        settled.add(x['id'])
+        uid, rid_key = int(x['rid']), x['rid']
+        settled_rids.add(rid_key)
+        if uid in known and rid_key in seen:
+            up0, down0 = seen[rid_key]
+            bill(uid, max(0, x['up'] - up0), max(0, x['down'] - down0))
+        # the instance that left is settled: a new one there (a new local id) counts from zero
+        if rid_key in new_idmap and new_idmap.get(rid_key) != old_idmap.get(rid_key):
+            seen[rid_key] = (0, 0)
+        else:
+            seen.pop(rid_key, None)
+    if settles is not None:
+        server['settled'] = sorted(settled & seen_now)
     for rid, pair in (ans.get('traffic') or {}).items():
         try:
             uid = int(rid)
@@ -502,28 +569,34 @@ def _apply_sync_answer(server, ans, got_pin, log=print):
         if up < 0 or down < 0:
             continue
         rid_key = str(rid)
+        if settles is not None and rid_key not in new_idmap:
+            continue                    # a leaving account: its settlement above is what counts
         if uid in known and rid_key in seen:
             up0, down0 = seen[rid_key]
-            rate = server_rate(server)
-            id_changed = old_idmap.get(rid_key) != new_idmap.get(rid_key)
-            if up >= up0:
-                dup = up - up0
-            elif id_changed or up <= ROLLBACK_CAP:
-                dup = up
+            # A new local account there (re-added) counts from zero; its counter is not the old one's.
+            new_instance = rid_key in old_idmap and rid_key in new_idmap \
+                and old_idmap[rid_key] != new_idmap[rid_key] \
+                and rid_key not in settled_rids
+            if new_instance:
+                dup, ddown = up, down
             else:
-                dup = 0
-                log('server %s user %s upload counter rolled back (%d -> %d); re-baselining' % (
-                    server.get('name', ''), rid_key, up0, up))
-            if down >= down0:
-                ddown = down - down0
-            elif id_changed or down <= ROLLBACK_CAP:
-                ddown = down
-            else:
-                ddown = 0
-                log('server %s user %s download counter rolled back (%d -> %d); re-baselining' % (
-                    server.get('name', ''), rid_key, down0, down))
-            if dup or ddown:
-                deltas.append((uid, db.billed(dup, rate), db.billed(ddown, rate)))
+                if up >= up0:
+                    dup = up - up0
+                elif up <= ROLLBACK_CAP:
+                    dup = up
+                else:
+                    dup = 0
+                    log('server %s user %s upload counter rolled back (%d -> %d); re-baselining' % (
+                        server.get('name', ''), rid_key, up0, up))
+                if down >= down0:
+                    ddown = down - down0
+                elif down <= ROLLBACK_CAP:
+                    ddown = down
+                else:
+                    ddown = 0
+                    log('server %s user %s download counter rolled back (%d -> %d); re-baselining' % (
+                        server.get('name', ''), rid_key, down0, down))
+            bill(uid, dup, ddown)
         if uid in known and rid_key in new_idmap:
             seen[rid_key] = (up, down)
         else:
@@ -564,7 +637,8 @@ def sync_one(server, s=None, log=print):
     with _lock:
         s = s or db.settings()
         gen = _generation[0]
-        payload = {'master': s['node_name'] or 'main', 'master_id': s['install_id'], 'users': _pushed(server)}
+        payload = {'master': s['node_name'] or 'main', 'master_id': s['install_id'], 'users': _pushed(server),
+                   'settled_ack': list(server.get('settled') or [])}
     try:
         ans, got_pin = _request(server, payload)
         with _lock:
@@ -618,7 +692,7 @@ def _release_leaving(log=print):
         _leave_next[rec['id']] = time.monotonic() + LEAVE_RETRY
         ans, got_pin, err = None, '', None
         try:
-            ans, got_pin = _request(rec, body, timeout=8)
+            ans, got_pin = _request(rec, dict(body, settled_ack=list(rec.get('settled') or [])), timeout=8)
         except SyncError as e:
             err = e
         with _lock:
@@ -673,7 +747,7 @@ def _sync_all(log):
     for srv in servers:
         pushed = _pushed(srv, users)
         try:
-            ans, got_pin = _request(srv, dict(payload, users=pushed))
+            ans, got_pin = _request(srv, dict(payload, users=pushed, settled_ack=list(srv.get('settled') or [])))
             _validate_sync_answer(ans)
             results.append((srv['id'], srv.get('url'), ans, got_pin, None))
         except SyncError as e:
@@ -825,16 +899,20 @@ def remove_server(sid, log=print):
                 return False
             if ans is not None:
                 try:
+                    # billing its last traffic and taking it out are one commit: a crash between them must
+                    # neither bill it twice (a retried release) nor drop the bill (#194)
                     with db.transaction():
                         _apply_sync_answer(srv, ans, got_pin, log)
-                    released = True
+                        db.set_settings(servers=[x for x in db.settings()['servers'] if x['id'] != sid])
+                        db.forget_server(sid)
+                    return True
                 except (SyncError, OverflowError) as e:
                     why = str(e)[:200]
                     log('server %s was not told it is removed (%s); trying again until it answers' % (srv['name'], e))
             cur = db.settings()
             changes = {'servers': [x for x in cur['servers'] if x['id'] != sid]}
             if srv and not released:
-                keep = {k: srv[k] for k in ('id', 'name', 'url', 'key', 'pin', 'idmap', 'seen', 'rate') if k in srv}
+                keep = {k: srv[k] for k in ('id', 'name', 'url', 'key', 'pin', 'idmap', 'seen', 'settled', 'rate') if k in srv}
                 keep.update(removed_at=int(time.time()), error=why)
                 changes['servers_leaving'] = [x for x in cur['servers_leaving'] if x['id'] != sid] + [keep]
                 _leave_next[sid] = time.monotonic() + LEAVE_RETRY

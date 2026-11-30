@@ -147,6 +147,9 @@ CREATE TABLE IF NOT EXISTS feedback (
 - 管理面板：「会员」页最上面的「用户反馈」一块（不是单独一页），侧边栏「会员」的红点把待处理的反馈也算进去。管理接口：`GET api/feedback`、`GET api/feedback/<id>`、`POST api/feedback/<id>/answer`（`{"answer": "..."}`，最多 500 字）、`.../done`、`.../reopen`、`.../delete`。
 - Telegram 提醒用的去重键是 `fb-<账号 id>`，同一账号 1 小时最多一条。
 - 会员中心网页的反馈框只发文字，`client` 是 `{"platform": "web", "version": "web"}`。
+- **回执（0.2.55 起，`api/me` 的 `features.feedback_receipts` 为 true 时可用）**：
+  - POST 可带 `request_id`（小写 UUID，客户端为每条反馈生成一次并保存）。同一账号再用同一个 `request_id` 发，返回第一次那条的 `{"ok": true, "id": ...}`，不再入库，也不算频率限制。用于响应丢失后的重试（#207）。
+  - `GET api/feedback?peek=1` 只读不标记已读；客户端真正显示了回复后，再 `POST api/feedback/seen`，正文 `{"ids": [123, 124]}`（最多 50 个，不是本账号的 id 会被忽略），返回 `{"ok": true, "marked": n}`。这样回复在响应丢失时不会被提前算成已读（#221）。不带 `peek` 的 GET 行为不变，旧客户端照常使用。
 
 例子：
 

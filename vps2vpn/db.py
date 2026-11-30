@@ -111,7 +111,9 @@ MIGRATIONS = {
                 ('speed_mbps', 'REAL NOT NULL DEFAULT 0'),
                 ('throttle_mbps', 'REAL NOT NULL DEFAULT 0')],
     'requests': [('asked_gb', 'REAL NOT NULL DEFAULT 0')],         # what the member asked for, when the admin
-}                                                                    # approved a different amount (0 = as asked)
+                                                                     # approved a different amount (0 = as asked)
+    'feedback': [('request_id', "TEXT NOT NULL DEFAULT ''")],     # the app's id for one report: a retry is not a 2nd
+}
 
 MAIN_SERVER = 'main'        # this server in an account's server list; joined servers use their own ids
 SERVER_ID_RE = re.compile(r'[0-9a-z]{1,16}')
@@ -271,6 +273,8 @@ DEFAULTS = {
     'install_id': '',           # random identity of this install (sent to nodes as the main server's id)
     'servers': [],              # main server: [{id, name, url, key, pin, info, idmap, last_ok, error, rate}]
     'servers_leaving': [],      # removed but not told yet: [{id, name, url, key, pin, idmap, seen, rate, removed_at, error}]
+    'node_settlements': [],     # node: last counts of accounts that left, kept until the main server confirms
+                                #   it billed them: [{id, master_id, rid, up, down, at}] (cluster.py)
     'traffic_rate': 1.0,        # this server's traffic counts this many times against quotas (joined: per server)
 }
 
@@ -305,6 +309,8 @@ def connect():
                         _conn.execute('ALTER TABLE %s ADD COLUMN %s %s' % (table, name, decl))
             _conn.execute('CREATE INDEX IF NOT EXISTS idx_users_invited_by ON users(invited_by)')
             _conn.execute('CREATE INDEX IF NOT EXISTS idx_users_remote_id ON users(remote_id)')
+            _conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_request ON feedback(user_id, request_id) "
+                          "WHERE request_id != ''")
         return _conn
 
 
@@ -1054,6 +1060,8 @@ def import_all(data):
     if not isinstance(data.get('settings'), dict) or not isinstance(data.get('users'), list):
         raise ValueError('not a vps2vpn backup file')
     keep = {k: v for k, v in data['settings'].items() if k in DEFAULTS}
+    # A node's unconfirmed last counts belong to the install that wrote them and the main server it served.
+    keep.pop('node_settlements', None)
     # Route prefixes from a damaged/edited backup must not poison every future
     # HTTP request. The panel concatenates these values as strings on *all*
     # requests, and an empty or colliding admin path can lock out the owner.

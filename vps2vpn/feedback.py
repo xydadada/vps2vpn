@@ -125,28 +125,37 @@ def clean(d, u):
         raise Refused('device_id must be a lowercase UUID')
     if not (text or diag or log):
         raise Refused('text, diagnosis or log required')
+    request_id = d.get('request_id', '')
+    if request_id not in ('', None) and not (isinstance(request_id, str) and UUID_RE.fullmatch(request_id)):
+        raise Refused('request_id must be a lowercase UUID')
     return {'client': json.dumps(_redact_json(c, u), ensure_ascii=False), 'text': redact(text, u),
             'diagnosis': json.dumps(_redact_json(diag, u), ensure_ascii=False) if diag else '{}',
-            'log': redact(log, u), 'device_id': device or ''}
+            'log': redact(log, u), 'device_id': device or '', 'request_id': request_id or ''}
 
 
 # --- storing ---------------------------------------------------------------------------------------------------
 def add(u, d, now=None, auth_guard=None):
-    """Store one; returns its id. Raises Refused (bad input, or 429 too often)."""
+    """Store one; returns its id. Raises Refused (bad input, or 429 too often). The same request_id sent again
+    (the app retrying after a lost answer) returns the first one's id: not stored twice, not rate limited (#207)."""
     row = clean(d, u)
     now = int(now or time.time())
     with db.transaction() as c:
         if auth_guard is not None:
             auth_guard()
+        if row['request_id']:
+            had = c.execute('SELECT id FROM feedback WHERE user_id=? AND request_id=?',
+                            (u['id'], row['request_id'])).fetchone()
+            if had:
+                return had[0]
         times = [r[0] for r in c.execute('SELECT created_at FROM feedback WHERE user_id=? AND created_at>? '
                                          'ORDER BY created_at', (u['id'], now - 86400))]
         if times and now - times[-1] < GAP:
             raise Refused('too many reports, wait a moment', 'rate_limited', 429, GAP - (now - times[-1]))
         if len(times) >= DAY_MAX:
             raise Refused('too many reports today', 'rate_limited', 429, max(1, times[-DAY_MAX] + 86400 - now))
-        cur = c.execute('INSERT INTO feedback(user_id, created_at, device_id, client, text, diagnosis, log) '
-                        'VALUES(?,?,?,?,?,?,?)', (u['id'], now, row['device_id'], row['client'], row['text'],
-                                                  row['diagnosis'], row['log']))
+        cur = c.execute('INSERT INTO feedback(user_id, created_at, device_id, client, text, diagnosis, log, request_id) '
+                        'VALUES(?,?,?,?,?,?,?,?)', (u['id'], now, row['device_id'], row['client'], row['text'],
+                                                    row['diagnosis'], row['log'], row['request_id']))
         fid = cur.lastrowid
         c.execute('DELETE FROM feedback WHERE user_id=? AND id NOT IN '
                   '(SELECT id FROM feedback WHERE user_id=? ORDER BY id DESC LIMIT ?)', (u['id'], u['id'], PER_USER_KEEP))
@@ -172,6 +181,16 @@ def for_member(uid, mark_seen=True, auth_guard=None):
             c.executemany('UPDATE feedback SET seen=1 WHERE user_id=? AND id=? AND seen=0',
                           [(uid, r['id']) for r in rows])
     return [dict(r, text=r['text'][:200]) for r in rows]
+
+
+def mark_seen(uid, ids, auth_guard=None):
+    """The app showed these replies: only now are they read (#221). Ids of other accounts are ignored."""
+    ids = [i for i in ids if type(i) is int and 0 < i <= db.MAX_SQLITE_INT][:50]
+    with db.transaction() as c:
+        if auth_guard is not None:
+            auth_guard()
+        return sum(c.execute('UPDATE feedback SET seen=1 WHERE user_id=? AND id=? AND seen=0', (uid, i)).rowcount
+                   for i in ids)
 
 
 def unread(uid):

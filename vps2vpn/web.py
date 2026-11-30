@@ -66,6 +66,12 @@ _apply_force = False
 _apply_running = False
 _cert_lock = threading.Lock()
 _SVG_CSP = "default-src 'none'; style-src 'none'; sandbox"
+# Building a whole subscription (or hashing one for config_version) costs CPU and memory per request. These slots
+# keep that work from taking every HTTP worker on a small VPS (#212): a request that finds none free is answered
+# 503 + Retry-After at once, never queued, and never with an empty config an app would keep.
+RENDER_SLOTS = max(2, min(8, 2 * (os.cpu_count() or 1)))
+_render_slots = threading.BoundedSemaphore(RENDER_SLOTS)
+_BUSY = {'Retry-After': '5', 'Cache-Control': 'no-store'}
 
 
 class _BadRequest(ValueError):
@@ -967,13 +973,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except Exception as e:          # only for the heads-up text: never fail the subscription over it
             jobs.log('could not work out the effective quota: %r' % e)
             quota_eff = None
-        ctype, body, headers = subscription.render(fmt, s, u, base, quota_eff)
-        if self.command == 'GET':
-            try:
-                db.record_sub_fetch(u, ua)
-            except Exception as e:      # bookkeeping only: never fail the subscription itself over it
-                jobs.log('could not record a subscription fetch: %r' % e)
-        return self.send(200, body, ctype, headers)
+        if not _render_slots.acquire(blocking=False):
+            return self.send(503, 'busy, try again shortly', headers=_BUSY)
+        try:            # held until the body is written: the rendered body is what takes the memory
+            ctype, body, headers = subscription.render(fmt, s, u, base, quota_eff)
+            if self.command == 'GET':
+                try:
+                    db.record_sub_fetch(u, ua)
+                except Exception as e:      # bookkeeping only: never fail the subscription itself over it
+                    jobs.log('could not record a subscription fetch: %r' % e)
+            return self.send(200, body, ctype, headers)
+        finally:
+            _render_slots.release()
 
     def rule_file(self, name, ext):
         if name not in rules.SETS:
@@ -2027,8 +2038,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json({'ok': True}, headers=headers)
         if u is None:
             return self.json({'error': 'login required', 'code': 'login_required'}, 401)
-        if api == 'feedback':
-            return self.member_feedback(method, s, u, by_link)
+        if api in ('feedback', 'feedback/seen'):
+            return self.member_feedback(method, s, u, by_link, seen=api == 'feedback/seen')
         if api == 'device' or api == 'devices' or api.startswith('devices/'):
             return self.member_devices(method, api, s, u, by_link)
         if api == 'logout' and not by_link:
@@ -2037,7 +2048,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             db.end_member_session(self.cookie('v2vm'))
             return self.json({'ok': True}, headers={'Set-Cookie': self.member_cookie('', 0)})
         if api == 'me':
-            return self.json(self.member_view(s, u, by_link))
+            # config_version builds the account's whole Clash config to hash it: same budget as a subscription
+            if not _render_slots.acquire(blocking=False):
+                return self.json({'error': 'busy, try again shortly'}, 503, headers=_BUSY)
+            try:
+                return self.json(self.member_view(s, u, by_link))
+            finally:
+                _render_slots.release()
         if api == 'qr':
             try:          # same as the other two QR codes: a link too long to encode is refused, not a 500
                 image = qr.svg('%s/s/%s' % (self.base_url(s), u['sub_token']), scale=5)
@@ -2174,12 +2191,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 left -= len(chunk)
 
-    def member_feedback(self, method, s, u, by_link):
-        """GET: this account's last 10 with the admin's answers. POST: send one (docs/phase2-api.md section 1)."""
+    def member_feedback(self, method, s, u, by_link, seen=False):
+        """GET: this account's last 10 with the admin's answers (?peek=1: without marking them read). POST: send
+        one (docs/phase2-api.md section 1). POST feedback/seen {"ids": [...]}: the app showed those replies."""
         if not feedback.on(s):
             return self.json({'error': 'feedback is turned off', 'code': 'feature_off'}, 503)
+        if seen:
+            if method != 'POST':
+                return self.json({'error': 'POST only', 'code': 'post_only'}, 405)
+            try:
+                d = self.body_json()
+            except _BadRequest as e:
+                return self.json({'error': str(e)[:120], 'code': 'bad_request'}, 400)
+            ids = d.get('ids') if isinstance(d, dict) else None
+            if not isinstance(ids, list):
+                return self.json({'error': 'ids must be a list', 'code': 'bad_request'}, 400)
+            n = feedback.mark_seen(u['id'], ids, auth_guard=self._member_write_guard(u, by_link))
+            return self.json({'ok': True, 'marked': n})
         if method == 'GET':
-            return self.json({'items': feedback.for_member(u['id'], auth_guard=self._member_write_guard(u, by_link))})
+            peek = self.query.get('peek') == '1'
+            return self.json({'items': feedback.for_member(u['id'], mark_seen=not peek,
+                                                           auth_guard=self._member_write_guard(u, by_link))})
         if method != 'POST':
             return self.json({'error': 'POST only', 'code': 'post_only'}, 405)
         # read up to the usual 4 MB first, so the app gets the 413 (closing on an unread body loses the answer)
@@ -2333,7 +2365,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'client': client_info(s, dl_url),
             # switches for our own app; an app that finds no key keeps that feature off, so older panels are safe
             'features': {'traffic_rank': s.get('client_traffic_rank') is True,   # a hand-edited backup's "false" stays off
-                         'node_status': nodestatus.on(s), 'feedback': feedback.on(s), 'devices': devices.on(s)},
+                         'node_status': nodestatus.on(s), 'feedback': feedback.on(s), 'devices': devices.on(s),
+                         # peek + feedback/seen (#221) and request_id on POST (#207)
+                         'feedback_receipts': feedback.on(s)},
             # a paused account's subscription has no servers, so neither does this list
             **({'nodes': nodestatus.for_member(s, u) if u['enabled'] else []} if nodestatus.on(s) else {}),
             **({'feedback_unread': feedback.unread(u['id'])} if feedback.on(s) else {}),

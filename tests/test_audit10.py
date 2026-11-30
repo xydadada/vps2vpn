@@ -27,9 +27,33 @@ def read(*parts):
 
 
 class Kernel:
-    """A stand-in for `ip`, `tc` and `nft` that answers like a machine with the limits set up, minus `broken`."""
-    def __init__(self, broken=()):
+    """A stand-in for `ip`, `tc` and `nft` that answers like a machine with the limits set up, minus `broken`.
+    `limits` ({uid: mbps}) are the per-account classes and fw filters it reports on both devices."""
+    def __init__(self, broken=(), limits=None):
         self.broken, self.calls = set(broken), []
+        self.limits = {5: 10.0} if limits is None else limits
+
+    def _classes(self, dev):
+        lines = ['class htb 1a5:1 root leaf 8001: prio 0 rate 100Gbit ceil 100Gbit burst 1375b cburst 1375b']
+        for i, uid in enumerate(sorted(self.limits), 16):
+            if ('class-' + dev) in self.broken and i == 16:
+                continue
+            kbit = int(round(self.limits[uid] * 1000))
+            if ('rate-' + dev) in self.broken and i == 16:
+                kbit *= 4
+            lines.append('class htb 1a5:%x parent 1a5: leaf %x: prio 0 rate %dKbit ceil %dKbit burst 1600b cburst 1600b'
+                         % (i, 0x8000 + i, kbit, kbit))
+        return '\n'.join(lines) + '\n'
+
+    def _fw(self, dev):
+        lines = ['filter parent 1a5: protocol all pref 1 fw chain 0']
+        for i, uid in enumerate(sorted(self.limits), 16):
+            if ('filter-' + dev) in self.broken and i == 16:
+                continue
+            minor = '%x' % (i + 1 if ('wrongclass-' + dev) in self.broken and i == 16 else i)
+            lines.append('filter parent 1a5: protocol all pref 1 fw chain 0 handle 0x%x classid 1a5:%s'
+                         % (shaper.mark(uid), minor))
+        return '\n'.join(lines) + '\n'
 
     def __call__(self, cmd, stdin=None, timeout=15):
         self.calls.append(cmd)
@@ -41,13 +65,24 @@ class Kernel:
                 return 1, 'Device "v2vifb0" does not exist.'
             flags = '<BROADCAST,NOARP>' if 'ifb-down' in self.broken else '<BROADCAST,NOARP,UP,LOWER_UP>'
             return 0, '9: v2vifb0: %s mtu 1500 qdisc htb state UNKNOWN mode DEFAULT qlen 32\n' % flags
+        if cmd[:3] == ['tc', 'class', 'show']:
+            return 0, self._classes(cmd[4])
+        if cmd[:3] == ['tc', 'filter', 'show'] and cmd[-1] == '1a5:':
+            return 0, self._fw(cmd[4])
         if cmd[:3] == ['tc', 'filter', 'show']:
             if 'ingress' in self.broken:
                 return 0, 'filter protocol all pref 1 u32 chain 0\n  action order 1: connmark zone 0 pipe\n'
-            return 0, ('filter protocol all pref 2 fw chain 0 handle 0x56000000/0xff000000\n'
+            connmark = '' if 'connmark' in self.broken else \
+                'filter protocol all pref 1 u32 chain 0\n  action order 1: connmark zone 0 pipe\n'
+            return 0, (connmark + 'filter protocol all pref 2 fw chain 0 handle 0x56000000/0xff000000\n'
                        '  action order 1: mirred (Egress Redirect to device v2vifb0) stolen\n')
         if cmd[:3] == ['nft', 'list', 'table']:
-            return (1, 'Error: No such file or directory') if 'nft' in self.broken else (0, 'table inet vps2vpn_shape {}')
+            if 'nft' in self.broken:
+                return 1, 'Error: No such file or directory'
+            if 'nft-empty' in self.broken:
+                return 0, 'table inet vps2vpn_shape {\n}\n'
+            return 0, ('table inet vps2vpn_shape {\n\tchain out {\n\t\ttype filter hook output priority mangle; '
+                       'policy accept;\n\t\tmeta mark & 0xff000000 == 0x56000000 ct mark set meta mark\n\t}\n}\n')
         return 0, ''
 
 
@@ -87,6 +122,35 @@ class LimitsHold(tu.Base):
             self.assertTrue(shaper.apply({5: 10}, log=lambda *_: None))
             self.assertNotIn(['tc', '-batch', '-'], k.calls)      # all there: nothing redone
 
+    def test_each_accounts_class_rate_and_mark_must_hold(self):
+        """#195: the root, ifb device, redirect and nft table can all be there while one account is unlimited"""
+        plan = {5: 10.0, 7: 2.5}
+        with mock.patch.object(shaper, '_run', Kernel(limits=plan)):
+            self.assertTrue(shaper.intact('eth0', plan))
+            self.assertFalse(shaper.intact('eth0', {5: 10.0, 7: 5.0}))      # a rate the plan does not have
+            self.assertFalse(shaper.intact('eth0', {5: 10.0, 7: 2.5, 9: 1.0}))  # an account with no class
+        for broken in ('class-eth0', 'class-v2vifb0', 'rate-eth0', 'rate-v2vifb0', 'filter-eth0',
+                       'filter-v2vifb0', 'wrongclass-eth0', 'wrongclass-v2vifb0', 'connmark', 'nft-empty'):
+            with self.subTest(broken=broken), mock.patch.object(shaper, '_run', Kernel([broken], limits=plan)):
+                self.assertTrue(shaper.intact('eth0'))                   # the outline alone still looks fine
+                self.assertFalse(shaper.intact('eth0', plan))
+
+    def test_apply_rebuilds_when_one_account_drifted(self):
+        for broken in ('class-v2vifb0', 'rate-eth0', 'filter-eth0'):
+            k = Kernel([broken])
+            with self.subTest(broken=broken), mock.patch.object(shaper, 'available', return_value=True), \
+                    mock.patch.object(shaper, 'default_dev', return_value='eth0'), mock.patch.object(shaper, '_run', k), \
+                    mock.patch.dict(shaper._state, applied={5: 10.0}, dev='eth0', error=''):
+                self.assertTrue(shaper.apply({5: 10}, log=lambda *_: None))
+                self.assertIn(['tc', '-batch', '-'], k.calls)
+
+    def test_rates_as_tc_prints_them(self):
+        for text, kbit in (('rate 10Mbit ceil 10Mbit', 10000), ('rate 2500Kbit ceil 2500Kbit', 2500),
+                           ('rate 1Gbit ceil 1Gbit', 1000000), ('rate 800bit ceil 800bit', 0.8)):
+            with self.subTest(text=text):
+                self.assertAlmostEqual(shaper._kbit_of(shaper._RATE.search(text)), kbit)
+                self.assertAlmostEqual(shaper._kbit_of(shaper._CEIL.search(text)), kbit)
+
     def test_a_redirect_to_a_deleted_ifb_device_is_still_ours(self):
         # what tc printed on the test server after `ip link del v2vifb0`: the target became "device *", and
         # leaving this ingress behind made every rebuild fail ("Exclusivity flag on, cannot modify")
@@ -115,10 +179,16 @@ class LimitsHold(tu.Base):
                 r = doctor.speed_limits()[0]
                 self.assertFalse(r['ok'])
                 self.assertIn('eth0', r['detail'])
+        plan = {uid: 10.0}
         with mock.patch.object(shaper, 'active', return_value=True), \
                 mock.patch.object(shaper, 'default_dev', return_value='eth0'), \
-                mock.patch.object(shaper, '_run', Kernel()), mock.patch.dict(shaper._state, dev='', error=''):
+                mock.patch.object(shaper, '_run', Kernel(limits=plan)), mock.patch.dict(shaper._state, dev='', error=''):
             self.assertTrue(doctor.speed_limits()[0]['ok'])
+        with mock.patch.object(shaper, 'active', return_value=True), \
+                mock.patch.object(shaper, 'default_dev', return_value='eth0'), \
+                mock.patch.object(shaper, '_run', Kernel(['rate-v2vifb0'], limits=plan)), \
+                mock.patch.dict(shaper._state, dev='', error=''):
+            self.assertFalse(doctor.speed_limits()[0]['ok'])          # #195: one account's download rate drifted
 
 
 class LegendLines(unittest.TestCase):

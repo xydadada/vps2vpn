@@ -520,6 +520,35 @@ class FeedbackOverHttps(OverHttps):
         st, d = self.j('GET', self.me)
         self.assertEqual(d['feedback_unread'], 0)
 
+    def test_retries_and_read_receipts(self):
+        """#207: a retried POST with the same request_id is the same report. #221: ?peek=1 reads without marking,
+        and only the ids the app says it showed become read."""
+        db.set_settings(client_feedback=True)
+        rid = '0f0e0d0c-0b0a-4908-8706-050403020100'
+        st, d = self.j('POST', self.fb, {'text': 'one', 'client': APP, 'request_id': rid})
+        self.assertEqual(st, 200, d)
+        fid = d['id']
+        st, d = self.j('POST', self.fb, {'text': 'one', 'client': APP, 'request_id': rid})   # the answer was lost
+        self.assertEqual((st, d['id']), (200, fid))                    # not 429, not a second row
+        st, d = self.j('POST', self.fb, {'text': 'x', 'client': APP, 'request_id': 'NOT-A-UUID'})
+        self.assertEqual((st, d['code']), (400, 'bad_request'))
+        st, d = self.j('GET', self.me)
+        self.assertIs(d['features']['feedback_receipts'], True)
+        st, _ = self.j('POST', '/adm/api/login', {'username': 'admin', 'password': 'adminpassword'})
+        self.assertEqual([x['id'] for x in self.j('GET', '/adm/api/feedback')[1]['items']], [fid])
+        self.j('POST', '/adm/api/feedback/%d/answer' % fid, {'answer': 'ok'})
+        self.cookie = ''
+        st, d = self.j('GET', self.fb + '?peek=1')
+        self.assertEqual(d['items'][0]['answer'], 'ok')
+        self.assertEqual(self.j('GET', self.me)[1]['feedback_unread'], 1)   # peeking reads nothing
+        st, d = self.j('GET', self.fb + '/seen')
+        self.assertEqual(st, 405)
+        st, d = self.j('POST', self.fb + '/seen', {'ids': 'all'})
+        self.assertEqual(st, 400)
+        st, d = self.j('POST', self.fb + '/seen', {'ids': [fid, fid + 1000, 'x']})
+        self.assertEqual((st, d['marked']), (200, 1))
+        self.assertEqual(self.j('GET', self.me)[1]['feedback_unread'], 0)
+
     def test_size_and_entry_points(self):
         db.set_settings(client_feedback=True)
         st, d = self.j('POST', self.fb, {'log': 'x' * (130 << 10), 'client': APP})
