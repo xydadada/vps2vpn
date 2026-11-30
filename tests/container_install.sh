@@ -156,7 +156,16 @@ wait_panel && ok "panel answers after the rollback" || bad "panel answers after 
 endstep
 
 step "verified release download (what the one-line install fetches)"
-if in_c env V2V_ALLOW_DOWNGRADE=1 bash -c 'source /root/install.sh; t=$(mktemp -d); fetch_panel_code "$t" && test -f "$t/vps2vpn/__init__.py"' 2>&1 | mask; then
+# The newest published release, looked up here with the workflow's token: the container's own unauthenticated
+# API call shares a rate limit with every other runner, and when it fails install.sh falls back to PINNED_TAG,
+# which names a release that does not exist yet between a version commit and its tag.
+rel_tag=$(curl -fsS --max-time 20 ${GH_TOKEN:+-H "Authorization: Bearer $GH_TOKEN"} \
+  "https://api.github.com/repos/xydadada/vps2vpn/releases/latest" 2>/dev/null \
+  | python3 -c 'import json, sys; print(json.load(sys.stdin).get("tag_name") or "")' 2>/dev/null || true)
+echo "newest published release: ${rel_tag:-unknown, install.sh looks it up itself}"
+if docker exec -e "V2V_TEST_TAG=$rel_tag" "$NAME" env V2V_ALLOW_DOWNGRADE=1 bash -c 'source /root/install.sh
+    if [ -n "$V2V_TEST_TAG" ]; then latest_release_tag() { echo "$V2V_TEST_TAG"; }; fi
+    t=$(mktemp -d); fetch_panel_code "$t" && test -f "$t/vps2vpn/__init__.py"' 2>&1 | mask; then
   ok "latest release downloads and verifies"
 else
   bad "latest release downloads and verifies"

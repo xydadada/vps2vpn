@@ -162,7 +162,8 @@ $OldSshMsg = "这台电脑自带的 ssh 太旧（Windows 10 自带的是 8.1 版
 function New-Payload {
   # tar the installer + panel code, then base64 on ONE line (GNU base64 -d rejects CR characters)
   $tgz = Join-Path $Work 'v.tgz'
-  & $TarExe -czf $tgz -C $Repo --exclude=__pycache__ --exclude=*.pyc install.sh vps2vpn
+  # ._name: macOS metadata (AppleDouble) that a folder copied from a Mac may carry; Python cannot compile it
+  & $TarExe -czf $tgz -C $Repo --exclude=__pycache__ --exclude=*.pyc --exclude=._* install.sh vps2vpn
   if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tgz)) { throw 'tar.exe failed to pack the files' }
   $b64 = Join-Path $Work 'v.b64'
   [IO.File]::WriteAllText($b64, [Convert]::ToBase64String([IO.File]::ReadAllBytes($tgz)) + "`n", [Text.Encoding]::ASCII)
@@ -286,7 +287,26 @@ function Start-Ssh([string[]]$sshArgs, [string]$remote, [string]$stdinFile) {
   $p = Start-Process -FilePath $SshExe -ArgumentList $argLine -RedirectStandardInput $stdinFile `
     -RedirectStandardOutput $out -RedirectStandardError $err -WindowStyle Hidden -PassThru
   $null = $p.Handle      # keep the handle, or ExitCode reads as empty once the process has finished
-  return @{ Proc = $p; Out = $out; Err = $err; Pos = 0; ErrPos = 0; Text = ''; Pending = ''; Started = [DateTime]::UtcNow }
+  return @{ Proc = $p; Out = $out; Err = $err; Pos = 0; ErrPos = 0; Text = ''; Pending = ''; Started = [DateTime]::UtcNow
+    Watch = [Diagnostics.Stopwatch]::StartNew() }
+}
+
+function Get-ProbeStalledMsg {
+  'SSH 预检超过 60 秒仍未完成，已请求停止本机连接。尚未开始安装；检查网络或 SSH 登录后重试。'
+}
+
+function Wait-Probe($job) {
+  $remaining = [int][Math]::Max(0L, 60000L - $job.Watch.ElapsedMilliseconds)
+  if (-not $job.Proc.WaitForExit($remaining)) {
+    try { $job.Proc.Kill() } catch {}
+    throw (Get-ProbeStalledMsg)
+  }
+}
+
+function Test-ProbeStalled($job) {
+  if ($job.Proc.HasExited -or $job.Watch.ElapsedMilliseconds -lt 60000) { return $false }
+  try { $job.Proc.Kill() } catch {}
+  return $true
 }
 
 function Test-Stalled($job, [int]$limit) {
@@ -298,8 +318,10 @@ function Test-Stalled($job, [int]$limit) {
   return $true
 }
 
+$ServerLog = '/var/log/vps2vpn-install.log'   # install.sh keeps it, and keeps going, when the connection drops
+
 function Get-StalledMsg([int]$limit) {
-  "安装超过 $([int][Math]::Ceiling($limit / 60)) 分钟还没有结束，已断开本机的连接。服务器上的安装可能还在进行：请等几分钟，再登录服务器运行  vps2vpn info  查看结果；不要马上重新部署。"
+  "安装超过 $([int][Math]::Ceiling($limit / 60)) 分钟还没有结束，已断开本机的连接。服务器上的安装可能还在进行：请等几分钟，再登录服务器运行  vps2vpn info  查看结果；不要马上重新部署。安装日志在服务器的 $($ServerLog)。"
 }
 
 function Read-New($job) {
@@ -371,9 +393,31 @@ function Remove-Secrets {
 $Sudo = { if ($User -eq 'root') { '' } else { 'sudo -n ' } }
 $ProbeCmd = { 'echo connected; uname -sm; ' + (& $Sudo) + 'id -u' }
 $InstallCmd = {
+  $sudo = & $Sudo
   $runAs = if ($User -eq 'root') { '' } else { 'sudo -n env ' }
-  'set -e; T=$(mktemp -d); trap ''rm -rf "$T"'' EXIT; base64 -d > "$T/v.tgz"; tar -xzf "$T/v.tgz" -C "$T"; ' + $runAs +
-  'V2V_AUTO=1 V2V_SRC="$T/v.tgz" bash "$T/install.sh" install'
+  # minimal RHEL images lack tar; CR characters out of install.sh first (Git core.autocrlf)
+  $needTar = 'command -v tar >/dev/null 2>&1 || { if command -v dnf >/dev/null 2>&1; then ' + $sudo +
+    'dnf install -y -q tar </dev/null; elif command -v yum >/dev/null 2>&1; then ' + $sudo + 'yum install -y -q tar </dev/null; fi; }'
+  'set -e; T=$(mktemp -d); trap ''rm -rf "$T"'' EXIT; base64 -d > "$T/v.tgz"; ' + $needTar + '; ' +
+  'tar -xzf "$T/v.tgz" -C "$T"; tr -d ''\r'' < "$T/install.sh" > "$T/i.sh"; ' + $runAs + 'V2V_AUTO=1 V2V_SRC="$T/v.tgz" bash "$T/i.sh" install'
+}
+
+function Get-InstallerError([string]$text) {
+  # The installer's own last error: its die() prints "error: ..." and indents further lines by two spaces.
+  $block = @(); $open = $false
+  foreach ($line in ($text -replace "\x1b\[[0-9;]*m", '') -split "\r?\n") {
+    $line = $line.TrimEnd()
+    if ($line.StartsWith('error:')) { $block = @($line.Substring(6).Trim()); $open = $true }
+    elseif ($open -and $line.StartsWith('  ') -and $block.Count -lt 8) { $block += $line.Trim() }
+    else { $open = $false }
+  }
+  return (@($block | Where-Object { $_ }) -join "`r`n")
+}
+
+function Get-InstallFailedMsg([string]$text) {
+  $why = Get-InstallerError $text
+  $hint = if ($why -match 'newer than the') { "→ 请下载最新的部署工具再运行。`r`n" } else { '' }   # the server runs a newer version
+  $(if ($why) { "安装没有完成：$why`r`n" } else { '' }) + $hint + "安装过程出错了，详情见上面的日志（服务器上也有一份：$($ServerLog)）。"
 }
 
 function Check-Prereqs {
@@ -384,12 +428,16 @@ function Check-Prereqs {
 }
 
 # ---------------------------------------------------------------- saved servers (only on this computer)
-function Get-RecordPath([string]$h) { Join-Path $Records (($h -replace '[^A-Za-z0-9._-]', '_') + '.json') }
+function Get-RecordKey([string]$h, [int]$p = 22) { if ($p -eq 22 -or $p -le 0) { $h } else { "${h}__${p}" } }
+function Get-RecordPath([string]$h, [int]$p = 22) {
+  $k = if ($p -eq 22 -and $h -match '^(.+)__(\d+)$') { $h } else { Get-RecordKey $h $p }
+  Join-Path $Records (($k -replace '[^A-Za-z0-9._-]', '_') + '.json')
+}
 
-function Get-Record([string]$h) {
-  $p = Get-RecordPath $h
-  if (-not (Test-Path -LiteralPath $p)) { return $null }
-  try { return ([IO.File]::ReadAllText($p, [Text.Encoding]::UTF8) | ConvertFrom-Json) } catch { return $null }
+function Get-Record([string]$h, [int]$p = 22) {
+  $path = Get-RecordPath $h $p
+  if (-not (Test-Path -LiteralPath $path)) { return $null }
+  try { return ([IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json) } catch { return $null }
 }
 
 function Get-Records {
@@ -405,7 +453,7 @@ function Merge-Record($res, [string]$mainHost) {
   # an upgrade brings no new password, so the one saved earlier is kept
   $a = $res.auto
   $rec = [ordered]@{}
-  $old = Get-Record $Server
+  $old = Get-Record $Server $Port
   if ($old) { foreach ($p in $old.PSObject.Properties) { $rec[$p.Name] = $p.Value } }
   foreach ($k in 'panel', 'pin', 'join_code', 'name', 'user', 'sub_url', 'qr_url', 'links', 'checks', 'ai') {
     if ($null -ne $a.$k) { $rec[$k] = $a.$k }
@@ -415,24 +463,25 @@ function Merge-Record($res, [string]$mainHost) {
   $rec['cloud'] = "$($res.cloud)"; $rec['cloud_firewall'] = "$($res.cloud_firewall)"
   $rec['updated'] = (Get-Date -Format 'yyyy-MM-dd HH:mm')
   $rec['说明'] = 'vps2vpn 一键部署工具保存的登录信息。只在你自己的电脑上，不要发给别人。'
-  if ($mainHost -and $mainHost -ne $Server) { $rec['main'] = $mainHost }
+  if ($mainHost -and $mainHost -ne (Get-RecordKey $Server $Port)) { $rec['main'] = $mainHost }
   return $rec
 }
 
 function Save-Record($rec) {
   if (-not (Test-Path -LiteralPath $Records)) { New-Item -ItemType Directory -Force $Records | Out-Null; Restrict-Path $Records }
-  $p = Get-RecordPath $Server
-  $tmp = $p + '.' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.tmp'
+  $rp = if ($rec['ssh_port']) { [int]$rec['ssh_port'] } else { $Port }
+  $path = Get-RecordPath $Server $rp
+  $tmp = $path + '.' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.tmp'
   try {
     [IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject $rec -Depth 8), (New-Object Text.UTF8Encoding($false)))
     Restrict-Path $tmp
-    Move-Item -LiteralPath $tmp -Destination $p -Force
-    Restrict-Path $p
+    Move-Item -LiteralPath $tmp -Destination $path -Force
+    Restrict-Path $path
   } catch {
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     throw
   }
-  return $p
+  return $path
 }
 
 # ---------------------------------------------------------------- firewall check from the outside
@@ -630,15 +679,18 @@ if ($Headless) {
     }
     $a = Get-SshArgs $kp ([bool]$Pass)
     $j = Start-Ssh $a (& $ProbeCmd) $null
-    $j.Proc.WaitForExit()
+    Wait-Probe $j
     $j.Text = Read-New $j
     $w = Get-LoginAsUser $j.Text
     if (-not (Test-Connected $j) -and $w -and $w -ne $User) {
+      if ($j.Watch.ElapsedMilliseconds -ge 60000) { throw (Get-ProbeStalledMsg) }
       Write-Output "the server asks to log in as `"$w`" instead of `"$User`"; trying that ..."
       $User = $w
       $a = Get-SshArgs $kp ([bool]$Pass)
+      $probeWatch = $j.Watch
       $j = Start-Ssh $a (& $ProbeCmd) $null
-      $j.Proc.WaitForExit()
+      $j.Watch = $probeWatch
+      Wait-Probe $j
       $j.Text = Read-New $j
     }
     if (-not (Test-Connected $j)) { throw (Explain $j.Text.Trim()) }
@@ -652,7 +704,7 @@ if ($Headless) {
     $x = Read-New $j; $j.Text += $x; Write-Host (Get-ShowLines $j $x $true)
     $res = Get-Result $j.Text
     Remove-Secrets
-    if ($j.Proc.ExitCode -ne 0 -or -not $res) { throw "installer failed (exit $($j.Proc.ExitCode))" }
+    if ($j.Proc.ExitCode -ne 0 -or -not $res) { throw "installer failed (exit $($j.Proc.ExitCode)): $(Get-InstallerError $j.Text)" }
     $st = Complete-Deploy $res $Main $true
     $sum = [ordered]@{ ok = $true; record_file = $st.File; saved_password = [bool]$st.Rec['admin_password']
       has_sub_url = [bool]$st.Rec['sub_url']; client = $(if ($st.Client) { $st.Client.name } else { '' })
@@ -718,8 +770,11 @@ $script:mainHosts = @('')
 [void]$cbMain.Items.Add('单独使用（第一台，或不想和别的服务器共用账号）')
 foreach ($r in Get-Records) {
   if (-not $r.admin_password) { continue }
-  [void]$cbMain.Items.Add("加到 $($r.host) 下面（共用账号，原来的订阅里自动多出这台）")
-  $script:mainHosts += "$($r.host)"
+  $rp = if ($r.ssh_port) { [int]$r.ssh_port } else { 22 }
+  $rkey = Get-RecordKey $r.host $rp
+  $rlabel = if ($rp -ne 22) { "$($r.host):$rp" } else { "$($r.host)" }
+  [void]$cbMain.Items.Add("加到 $rlabel 下面（共用账号，原来的订阅里自动多出这台）")
+  $script:mainHosts += $rkey
 }
 $cbMain.SelectedIndex = 0
 
@@ -779,7 +834,7 @@ function Fill-Result($p, $st) {
   }
   if ($rec['main']) {
     $msg = switch ($st.Join) {
-      'ok' { "已加入主服务器 $($rec['main'])：你在那边的订阅里会自动多出这台服务器（在 VPN 软件里点一下「更新订阅」）。" }
+      'ok' { "已加入主服务器 $($rec['main'] -replace '__(\d+)$', ':$1')：你在那边的订阅里会自动多出这台服务器（在 VPN 软件里点一下「更新订阅」）。" }
       'totp' { '主服务器开了两步验证，没法自动加入。请打开主服务器面板 → 多服务器 → 粘贴加入码（点下面的按钮复制）。' }
       'wait' { $st.JoinMsg }
       default { '没能自动加入主服务器：' + $st.JoinMsg + ' 可以打开主服务器面板 → 多服务器 → 粘贴加入码。' }
@@ -843,6 +898,10 @@ function Fill-Result($p, $st) {
   Add-Label ('地址：' + $rec['panel']) $y 22 $null $p | Out-Null; $y += 24
   $pwText = if ($rec['admin_password']) { '用户名：' + $rec['admin_user'] + '      密码：已保存（点「复制密码」）' } else { '用户名和密码：用你自己设置的那个' }
   Add-Label $pwText $y 22 $null $p | Out-Null; $y += 28
+  if (-not $rec['admin_password']) {
+    # set up before (a deploy that was cut off, or the web wizard): this computer has no password for it
+    Add-Label '这台电脑上没有保存这台服务器的面板密码。忘了的话，登录服务器运行  sudo vps2vpn reset-password  设一个新密码。' $y 40 $red $p | Out-Null; $y += 44
+  }
   $p.Controls.Add((New-Btn '打开面板' 20 $y 120 {
     $u = "$($script:st.Rec['panel'])"
     if (Test-SafeUrl $u @('https')) { Start-Process $u }
@@ -871,25 +930,29 @@ function Show-Result($st) {
 }
 
 $timer = New-Object Windows.Forms.Timer -Property @{ Interval = 300 }
-$script:job = $null; $script:stage = ''; $script:sshArgs = $null; $script:main = ''
+$script:job = $null; $script:stage = ''; $script:sshArgs = $null; $script:main = ''; $script:probeRetried = $false
 
 function Finish([bool]$ok, [string]$msg) {
   $timer.Stop()
-  $btn.Enabled = $true; $btn.Text = '一键部署'
-  if ($ok) {
-    $res = Get-Result $script:job.Text
-    $script:job.Text = ''
-    Remove-Secrets
-    $status.Text = '装好了，正在从这台电脑检查防火墙…'; [Windows.Forms.Application]::DoEvents()
-    try { $st = Complete-Deploy $res $script:main $false }
-    catch { $status.Text = ''; [Windows.Forms.MessageBox]::Show('装好了，但保存或检查时出错：' + $_.Exception.Message, 'vps2vpn') | Out-Null; return }
-    $status.Text = '完成。'
-    Show-Result $st
-  } else {
-    Remove-Secrets
-    $status.Text = ''
-    Say ("`n出错了：" + $msg + "`n")
-    [Windows.Forms.MessageBox]::Show($msg, 'vps2vpn') | Out-Null
+  $btn.Enabled = $false
+  try {
+    if ($ok) {
+      try { $res = Get-Result $script:job.Text }
+      finally { $script:job.Text = ''; Remove-Secrets }
+      $status.Text = '装好了，正在从这台电脑检查防火墙…'; [Windows.Forms.Application]::DoEvents()
+      try { $st = Complete-Deploy $res $script:main $false }
+      catch { $status.Text = ''; [Windows.Forms.MessageBox]::Show('装好了，但保存或检查时出错：' + $_.Exception.Message, 'vps2vpn') | Out-Null; return }
+      $status.Text = '完成。'
+      Show-Result $st
+    } else {
+      Remove-Secrets
+      $status.Text = ''
+      Say ("`n出错了：" + $msg + "`n")
+      [Windows.Forms.MessageBox]::Show($msg, 'vps2vpn') | Out-Null
+    }
+  } finally {
+    # DoEvents above and during checks must not admit another deployment using the shared globals.
+    $btn.Enabled = $true; $btn.Text = '一键部署'
   }
 }
 
@@ -900,16 +963,20 @@ $timer.Add_Tick({
     $j.Text += $t
     if ($script:stage -eq 'install') { $show = Get-ShowLines $j $t $false; if ($show) { Say $show } }
   }
+  if ($script:stage -eq 'probe' -and (Test-ProbeStalled $j)) { Finish $false (Get-ProbeStalledMsg); return }
   if ($script:stage -eq 'install' -and (Test-Stalled $j $InstallDeadline)) { Finish $false (Get-StalledMsg $InstallDeadline); return }
   if (-not $j.Proc.HasExited) { return }
   $t = Read-New $j; $j.Text += $t
   if ($script:stage -eq 'probe') {
     $w = Get-LoginAsUser $j.Text
-    if (-not (Test-Connected $j) -and $w -and $w -ne $script:User) {
+    if (-not (Test-Connected $j) -and $w -and $w -ne $script:User -and -not $script:probeRetried) {
+      if ($j.Watch.ElapsedMilliseconds -ge 60000) { Finish $false (Get-ProbeStalledMsg); return }
+      $script:probeRetried = $true
       Say "服务器要求用 $w 登录（不是 $($script:User)），正在换成 $w 重试…`n"
       $script:User = $w; $tbUser.Text = $w
       $script:sshArgs = @($script:sshArgs[0..($script:sshArgs.Count - 2)]) + @("$w@$($script:Server)")
       $script:job = Start-Ssh $script:sshArgs (& $ProbeCmd) $null
+      $script:job.Watch = $j.Watch
       return
     }
     if (-not (Test-Connected $j)) { Finish $false (Explain $j.Text.Trim()); return }
@@ -919,7 +986,7 @@ $timer.Add_Tick({
     $script:job = Start-Ssh $script:sshArgs (& $InstallCmd) (New-Payload)
   } else {
     $show = Get-ShowLines $j $t $true; if ($show) { Say $show }
-    if ($j.Proc.ExitCode -eq 0 -and (Get-Result $j.Text)) { Finish $true '' } else { Finish $false '安装过程出错了，详情见上面的日志。' }
+    if ($j.Proc.ExitCode -eq 0 -and (Get-Result $j.Text)) { Finish $true '' } else { Finish $false (Get-InstallFailedMsg $j.Text) }
   }
 })
 
@@ -937,7 +1004,7 @@ $btn.Add_Click({
     $script:Port = $p
     $script:main = $script:mainHosts[[Math]::Max(0, $cbMain.SelectedIndex)]
     Assert-Target $script:Server $script:User $script:Port
-    if ($script:main -and $script:main -eq $script:Server) { throw '不能把服务器加到它自己下面。请选「单独使用」。' }
+    if ($script:main -and $script:main -eq (Get-RecordKey $script:Server $script:Port)) { throw '不能把服务器加到它自己下面。请选「单独使用」。' }
     if (-not $script:keyFile -and -not $tbPw.Text) { throw '拖入密钥文件，或者填密码。' }
     Check-Prereqs
     $kp = $null
@@ -956,9 +1023,20 @@ $btn.Add_Click({
     $btn.Enabled = $false; $btn.Text = '正在部署…'; $status.Text = '正在连接服务器…'
     Say "正在连接 $($Server)（用户名 $($User)，SSH 端口 $($Port)）…`n"
     $script:stage = 'probe'
+    $script:probeRetried = $false
     $script:job = Start-Ssh $script:sshArgs (& $ProbeCmd) $null
     $timer.Start()
-  } catch { Remove-Secrets; [Windows.Forms.MessageBox]::Show($_.Exception.Message, 'vps2vpn') | Out-Null }
+  } catch {
+    $failure = $_.Exception.Message
+    try {
+      $timer.Stop()
+      if ($script:job -and -not $script:job.Proc.HasExited) { try { $script:job.Proc.Kill() } catch {} }
+      $script:job = $null; $script:stage = ''
+      Remove-Secrets
+      $status.Text = ''
+      [Windows.Forms.MessageBox]::Show($failure, 'vps2vpn') | Out-Null
+    } finally { $btn.Enabled = $true; $btn.Text = '一键部署' }
+  }
 })
 
 $form.Add_FormClosing({

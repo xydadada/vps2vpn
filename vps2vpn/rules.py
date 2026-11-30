@@ -4,8 +4,10 @@ Rule data comes from MetaCubeX/meta-rules-dat (built from v2fly domain-list-comm
 GeoIP data): `.mrs` files for Clash/mihomo, `.srs` files for sing-box, and `.list` text files that are
 rewritten into Shadowrocket's rule-set syntax (DOMAIN-SUFFIX / DOMAIN / IP-CIDR lines).
 """
+import http.client
 import ipaddress
 import os
+import stat
 import threading
 import time
 import urllib.request
@@ -266,16 +268,47 @@ def mrs_behavior(name):
     return 'ipcidr' if SETS[name][0] == 'geoip' else 'domain'
 
 
+def _content_length(headers):
+    if not headers:
+        return None
+    raw = (headers.get_all('Content-Length') or []) if hasattr(headers, 'get_all') else (
+        [headers['Content-Length']] if 'Content-Length' in headers else [])
+    if not raw:
+        return None
+    vals = []
+    for item in raw:
+        for part in str(item).split(','):
+            s = part.strip()
+            if not s or not s.isascii() or not s.isdecimal():
+                raise OSError('invalid Content-Length')
+            vals.append(int(s))
+    if len(set(vals)) != 1:
+        raise OSError('conflicting Content-Length')
+    return vals[0]
+
+
 def _fetch(url, timeout=60):
     req = urllib.request.Request(url, headers={'User-Agent': 'vps2vpn-rules'})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        # Reading precisely the limit would silently publish a truncated
-        # binary rule set. A one-byte lookahead makes oversized responses a
-        # recoverable error so the CDN fallback or old mirror remains in use.
-        data = r.read(MAX_RULE_DOWNLOAD_BYTES + 1)
-        if len(data) > MAX_RULE_DOWNLOAD_BYTES:
-            raise OSError('rule download exceeds %d bytes' % MAX_RULE_DOWNLOAD_BYTES)
-        return data
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            headers = getattr(r, 'headers', None)
+            te_vals = ((headers.get_all('Transfer-Encoding') or []) if hasattr(headers, 'get_all')
+                       else ([headers.get('Transfer-Encoding')] if headers.get('Transfer-Encoding') else [])) if headers else []
+            chunked = bool(getattr(r, 'chunked', False)) or any('chunked' in str(v).lower() for v in te_vals)
+            expected = None if chunked else _content_length(headers)
+            if expected is not None and expected > MAX_RULE_DOWNLOAD_BYTES:
+                raise OSError('rule download exceeds %d bytes' % MAX_RULE_DOWNLOAD_BYTES)
+            # Reading precisely the limit would silently publish a truncated
+            # binary rule set. A one-byte lookahead makes oversized responses a
+            # recoverable error so the CDN fallback or old mirror remains in use.
+            data = r.read(MAX_RULE_DOWNLOAD_BYTES + 1)
+            if len(data) > MAX_RULE_DOWNLOAD_BYTES:
+                raise OSError('rule download exceeds %d bytes' % MAX_RULE_DOWNLOAD_BYTES)
+            if expected is not None and len(data) != expected:
+                raise OSError('incomplete rule download (%d of %d bytes)' % (len(data), expected))
+            return data
+    except http.client.HTTPException as e:
+        raise OSError(str(e) or type(e).__name__) from e
 
 
 def refresh(log=print):
@@ -299,23 +332,35 @@ def refresh(log=print):
     return ok
 
 
-def mirror_age():
-    try:
-        files = [f for f in os.listdir(paths.RULES) if not f.startswith('.') and not f.endswith('.tmp')]
-    except OSError:
-        return None
+def mirror_status():
+    """Snapshot over the expected SETS x FORMATS rule files: {expected, present, missing, age}."""
+    now = time.time()
+    expected = len(SETS) * len(FORMATS)
     mtimes = []
-    for f in files:
-        try:                              # a file can vanish between listdir and stat (refresh running)
-            mtimes.append(os.path.getmtime(os.path.join(paths.RULES, f)))
-        except OSError:
-            continue
-    return int(time.time() - min(mtimes)) if mtimes else None
+    missing = 0
+    for name in SETS:
+        for fmt in FORMATS:
+            p = local_file(name, fmt)
+            try:
+                st = os.stat(p)
+            except OSError:
+                missing += 1
+                continue
+            if not stat.S_ISREG(st.st_mode) or st.st_size <= 0:
+                missing += 1
+                continue
+            mtimes.append(st.st_mtime)
+    age = max(0, int(now - min(mtimes))) if mtimes else None
+    return {'expected': expected, 'present': len(mtimes), 'missing': missing, 'age': age}
+
+
+def mirror_age():
+    return mirror_status()['age']
 
 
 def incomplete():
-    """True while some rule file was never fetched (a first download that got only part of them)."""
-    return any(not os.path.exists(local_file(name, fmt)) for name in SETS for fmt in FORMATS)
+    """True while some expected rule file is missing or empty."""
+    return mirror_status()['missing'] > 0
 
 
 _refresh_lock = threading.Lock()

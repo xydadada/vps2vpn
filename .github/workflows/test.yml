@@ -111,6 +111,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install in each distro
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           failed=''
           for image in ${{ matrix.images }}; do

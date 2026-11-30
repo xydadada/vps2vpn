@@ -38,6 +38,26 @@ SETUP_TOKEN_FILE = paths.ETC + '/setup-token'
 _fails = {}                    # rate-limit bucket -> [monotonic timestamps] of failed attempts
 _fails_lock = threading.Lock()
 _FAIL_CAP = 2000
+FAIL_WINDOW = 600              # seconds a wrong guess stays counted
+# Failure budgets per FAIL_WINDOW. One address (an IPv6 /64) gets 8. A free tunnel-broker /48 holds 65536 /64s,
+# so the /48 around them gets 32 in all: without it one such prefix could make ~500k password or invite-code
+# guesses (and as many PBKDF2 runs) every 10 minutes.
+FAIL_PER_ADDRESS = 8
+FAIL_PER_NET = 32
+# Wrong passwords for one member name, from every address together: a botnet cannot spread its guesses at one
+# account over thousands of addresses. Such a lock also stops the real member's password sign-in for up to 10
+# minutes; that is accepted, because the member's own subscription link opens the same page without a password.
+FAIL_PER_ACCOUNT = 30
+# Wrong admin sign-ins from every address together. The panel path is secret, so this only matters once it has
+# leaked and many addresses guess at once. Addresses the admin signed in from (kept in memory, ADMIN_KNOWN_MAX
+# of them) are not held back by it, so the owner's usual browser still gets in during such an attack; from a new
+# address the owner waits until the guessing stops for 10 minutes, or restarts the panel
+# (`systemctl restart vps2vpn`), which empties these counters. `vps2vpn reset-password` runs in another process
+# and does not reach them.
+FAIL_ADMIN_ALL = 100
+ADMIN_KNOWN_MAX = 32
+_admin_known = {}              # rate key of an address the admin signed in from -> monotonic time of that sign-in
+ADMIN_KNOWN_DAYS = 30
 _totp_lock = threading.Lock()
 _totp_last_step = {}           # secret -> last accepted 30s time-step (prevents replay)
 _apply_lock = threading.Lock()
@@ -114,6 +134,17 @@ class _DeadlineReader(io.RawIOBase):
         if self.budget is not None:
             self.budget -= n
         return n
+
+
+def _net_key(ip):
+    """The IPv6 /48 around a client (one site's prefix, e.g. a tunnel broker's), or None for IPv4 clients."""
+    try:
+        addr = ipaddress.ip_address(ip.split('%', 1)[0])
+    except ValueError:
+        return None
+    if addr.version != 6 or addr.ipv4_mapped is not None:
+        return None
+    return str(ipaddress.ip_network((addr, 48), strict=False))
 
 
 def _rate_key(ip):
@@ -310,7 +341,7 @@ def _client_asset(name):
 
 
 def client_files():
-    """Newest recognized client release and a deterministic default download for each OS."""
+    """Newest available installer per OS, including platforms absent from a newer release."""
     try:
         names = os.listdir(paths.CLIENT)
     except OSError:
@@ -321,16 +352,17 @@ def client_files():
         if not asset or not os.path.isfile(os.path.join(paths.CLIENT, name)):
             continue
         version, platform, preference = asset
-        current = best.setdefault(version, {}).get(platform)
-        if current is None or preference > current[0]:
-            best[version][platform] = (preference, name)
+        current = best.get(platform)
+        if current is None or (_ver(version), preference) > (_ver(current[0]), current[1]):
+            best[platform] = (version, preference, name)
     if not best:
         return None
-    v = max(best, key=_ver)
-    files = {platform: entry[1] for platform, entry in best[v].items()}
+    versions = {platform: entry[0] for platform, entry in best.items()}
+    v = max(versions.values(), key=_ver)
+    files = {platform: entry[2] for platform, entry in best.items()}
     # The app refuses an installer without its signature (<installer>.sig from the same GitHub release).
     unsigned = sorted(n for n in files.values() if not os.path.isfile(os.path.join(paths.CLIENT, n + '.sig')))
-    return {'version': v, 'files': files, 'unsigned': unsigned}
+    return {'version': v, 'files': files, 'versions': versions, 'unsigned': unsigned}
 
 
 def client_info(s, link):
@@ -338,6 +370,7 @@ def client_info(s, link):
     `link` is the member's /s/<token> URL; installers in paths.CLIENT are downloaded through it."""
     found = client_files()
     files = {k: '%s/download/%s' % (link, n) for k, n in (found or {}).get('files', {}).items()}
+    versions = dict((found or {}).get('versions', {}))
     held = (found or {}).get('version', '')
     manual = (s['client_version'] or '').strip().lstrip('vV')
     version, link_ok = held or manual, True
@@ -348,14 +381,14 @@ def client_info(s, link):
             newer = False
         if newer:
             # Newer than the installers here: those would be refused as "not newer", so only the link is offered.
-            version, files = manual, {}
+            version, files, versions = manual, {}, {}
         else:
             # A version typed in long ago must not hide the newer release synced since, nor its link.
             link_ok = False
     url = (s['client_url'] if link_ok else '') or files.get('windows') or next(iter(files.values()), '')
     if not version or not url:
         return None
-    return {'version': version, 'url': url, 'notes': s['client_notes'], 'files': files}
+    return {'version': version, 'url': url, 'notes': s['client_notes'], 'files': files, 'versions': versions}
 
 
 _apply_retry = [0]          # seconds until the next retry after a failed apply (0 = last apply worked)
@@ -444,6 +477,7 @@ class Server(http.server.ThreadingHTTPServer):
     request_queue_size = 128
 
     PER_CLIENT = 16          # open connections one address (an IPv6 /64) may hold at once
+    PER_NET = 48             # ...and all /64s of one IPv6 /48 together (a /48 has 65536 of them)
 
     def __init__(self, addr, handler, tls):
         self.tls = tls
@@ -475,17 +509,23 @@ class Server(http.server.ThreadingHTTPServer):
             # A reverse proxy on this machine (Caddy, nginx) brings every visitor from 127.0.0.1; a per-address
             # share would then cap the whole panel at PER_CLIENT. The global 128 still applies.
             return True
-        key = _rate_key(host)
+        shares = [(_rate_key(host), self.PER_CLIENT)]
+        net = _net_key(host)
+        if net:
+            shares.append(('net:' + net, self.PER_NET))
         with self._per_client_lock:
-            n = self._per_client.get(key, 0)
             if take:
-                if n >= self.PER_CLIENT:
+                if any(self._per_client.get(k, 0) >= cap for k, cap in shares):
                     return False
-                self._per_client[key] = n + 1
-            elif n <= 1:
-                self._per_client.pop(key, None)
+                for k, _ in shares:
+                    self._per_client[k] = self._per_client.get(k, 0) + 1
             else:
-                self._per_client[key] = n - 1
+                for k, _ in shares:
+                    n = self._per_client.get(k, 0)
+                    if n <= 1:
+                        self._per_client.pop(k, None)
+                    else:
+                        self._per_client[k] = n - 1
         return True
 
     def process_request(self, request, client_address):
@@ -832,6 +872,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.send(301, '', headers={'Location': pp + '/' + ('?' + url.query if url.query else '')})
                 return self.panel(method, path[len(pp):] or '/', s)
             return self.not_found()
+        except members.StaleAuthorization:
+            return self.json({'error': 'account credentials changed; retry'}, 409)
         except _BadRequest as e:
             try:
                 self.json({'error': str(e)[:120]}, 400)
@@ -1033,7 +1075,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 days = max(1, min(400, int(self.query.get('days', 30))))
             except ValueError:
                 days = 30
-            return self.json({'days': db.user_traffic(int(m.group(1)), days)})
+            return self.json({'days': db.user_traffic(int(m.group(1)), days), 'today': db.local_day()})
         m = re.fullmatch(r'invites/(\d+)/revoke', api)
         if m:
             return self.refused(lambda: members.revoke_invite(int(m.group(1)))) if method == 'POST' else self.json({'error': 'POST only'}, 405)
@@ -1121,56 +1163,100 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return 'v2v=%s; Path=/%s/; Max-Age=%d; HttpOnly; Secure; SameSite=Strict' % (
             tok, db.settings()['panel_path'], max_age)
 
-    def rate_limited(self, scope='admin'):
-        """Check the failure budget of this address and, when there is room, reserve one attempt in it.
+    def _budgets(self, scope, account=None):
+        """The failure buckets one attempt counts in, each with its limit, and the ones exempt from the
+        all-addresses admin budget."""
+        ip = self.client_ip()
+        addr = _rate_key(ip)
+        out = [((scope, addr), FAIL_PER_ADDRESS)]
+        net = _net_key(ip)
+        if net:
+            out.append(((scope + '/48', net), FAIL_PER_NET))
+        if account is not None:
+            out.append(((scope + '/name', str(account).strip().lower()[:64]), FAIL_PER_ACCOUNT))
+        if scope == 'admin':
+            seen = _admin_known.get(addr)
+            if seen is None or time.monotonic() - seen > ADMIN_KNOWN_DAYS * 86400:
+                out.append((('admin/all', ''), FAIL_ADMIN_ALL))
+        return out
 
+    def rate_limited(self, scope='admin', account=None):
+        """Check the failure budgets of this attempt and, when every one has room, reserve one attempt in each.
+
+        Budgets: this address (an IPv6 /64), the IPv6 /48 around it, with `account` the member name signed in
+        to (from every address), and for the admin all addresses together (see FAIL_ADMIN_ALL).
         The reservation is taken under the lock, so parallel guesses cannot all pass the check before the
         first one is counted. It becomes a failure with _record_fail(); otherwise route() hands it back.
         Admin and member sign-ins count separately: a member's typos never lock the admin out, and
         signing in to an account the attacker owns never refills the budget for guessing someone else's."""
         now = time.monotonic()
-        key = (scope, _rate_key(self.client_ip()))
         with _fails_lock:
-            hits = [t for t in _fails.get(key, ()) if now - t < 600]
-            if len(hits) >= 8:
+            budgets = self._budgets(scope, account)
+            live = []
+            for key, limit in budgets:
+                hits = [t for t in _fails.get(key, ()) if now - t < FAIL_WINDOW]
+                if hits:
+                    _fails[key] = hits
+                else:
+                    _fails.pop(key, None)
+                if len(hits) >= limit:
+                    return True
+                live.append((key, hits))
+            slot = list(getattr(self, '_rl_slot', None) or [])
+            for key, hits in live:
+                hits.append(now)
                 _fails[key] = hits
-                return True
-            hits.append(now)
-            _fails[key] = hits
-            self._rl_slot = (key, now)
+                slot.append((key, now))
+            self._rl_slot = slot
             if len(_fails) > _FAIL_CAP:
                 for k in list(_fails):
-                    kept = [t for t in _fails[k] if now - t < 600]
+                    kept = [t for t in _fails[k] if now - t < FAIL_WINDOW]
                     if kept:
                         _fails[k] = kept
                     else:
                         _fails.pop(k, None)
-                while len(_fails) > _FAIL_CAP:
-                    _fails.pop(next(iter(_fails)))
+                # Drop oldest per-address buckets first so flooding with fresh addresses cannot reset shared
+                # /48, member-name, or admin-global budgets. If shared buckets themselves pass _FAIL_CAP
+                # (e.g. a flood of distinct names or /48s), trim the stalest shared ones (never admin/all).
+                if len(_fails) > _FAIL_CAP:
+                    for k in [k for k in _fails if k[0] in ('admin', 'member')][:len(_fails) - _FAIL_CAP]:
+                        _fails.pop(k, None)
+                if len(_fails) > _FAIL_CAP:
+                    shared = [k for k in _fails if k[0] != 'admin/all']
+                    for k in sorted(shared, key=lambda k: _fails[k][-1])[:len(_fails) - _FAIL_CAP]:
+                        _fails.pop(k, None)
             return False
 
     def _record_fail(self):
-        """The reserved attempt failed: it stays counted for 10 minutes."""
+        """The reserved attempt failed: it stays counted (in every budget) for 10 minutes."""
         self._rl_slot = None
 
     def _release_attempt(self):
         """The reserved attempt was not a wrong guess (or the request ended without a verdict)."""
         slot, self._rl_slot = getattr(self, '_rl_slot', None), None
         if slot:
-            key, stamp = slot
             with _fails_lock:
-                hits = _fails.get(key)
-                if hits and stamp in hits:
-                    hits.remove(stamp)
-                    if not hits:
-                        _fails.pop(key, None)
+                for key, stamp in slot:
+                    hits = _fails.get(key)
+                    if hits and stamp in hits:
+                        hits.remove(stamp)
+                        if not hits:
+                            _fails.pop(key, None)
 
     def _clear_fails(self):
-        """The admin signed in: the admin budget of this address starts over. (Member sign-ins only hand back
-        their own attempt: a member account proves nothing about any other password.)"""
-        slot, self._rl_slot = getattr(self, '_rl_slot', None), None
+        """The admin signed in: the admin budget of this address starts over, and this address no longer counts
+        against the all-addresses budget. (The /48 and all-addresses buckets only get this attempt back: others'
+        wrong guesses in them stay counted. Member sign-ins only hand back their own attempt: a member account
+        proves nothing about any other password.)"""
+        addr = _rate_key(self.client_ip())
+        self._release_attempt()
+        now = time.monotonic()
         with _fails_lock:
-            _fails.pop(slot[0] if slot else ('admin', _rate_key(self.client_ip())), None)
+            _fails.pop(('admin', addr), None)
+            _admin_known[addr] = now
+            if len(_admin_known) > ADMIN_KNOWN_MAX:
+                for k in sorted(_admin_known, key=_admin_known.get)[:len(_admin_known) - ADMIN_KNOWN_MAX]:
+                    _admin_known.pop(k, None)
 
     # --- setup wizard ----------------------------------------------------------------
     def api_setup_info(self, s):
@@ -1222,7 +1308,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 os.unlink(SETUP_TOKEN_FILE)
             except OSError:
                 pass
-        system.tune_network(s['tune_network'])
+        tune = system.tune_network(s['tune_network'])
+        if tune and tune.startswith('partial'):
+            jobs.log('network tuning %s' % tune)
         system.open_firewall(s)
         apply_async(force=True)
         rules.refresh_in_background(jobs.log)
@@ -1438,20 +1526,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         line = str(self.body_json().get('line', ''))
         if line not in jobs.LINES:
             return self.json({'error': 'unknown line'}, 400)
+        fw_failed = []
         try:
-            port = jobs.change_port(line)
+            port = jobs.change_port(line, firewall_failed=fw_failed)
         except RuntimeError as e:
             return self.json({'error': str(e)}, 500)
         apply_async(force=True)
         cluster.sync_soon()
-        return self.json({'ok': True, 'port': port})
+        return self.json({'ok': True, 'port': port, 'firewall_failed': fw_failed})
 
     def api_traffic(self, method, s):
         try:
             days = max(1, min(400, int(self.query.get('days', 30))))
         except ValueError:
             days = 30
-        return self.json({'days': db.traffic_days(days)})
+        return self.json({'days': db.traffic_days(days), 'today': db.local_day()})
 
     def api_settings(self, method, s):
         if method != 'POST':
@@ -1464,10 +1553,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # certificate: a failed address save that undoes itself must not undo a save that finished meanwhile,
         # and certificates must be written in the order the addresses were saved.
         with certs.address_lock():
-            before = {k: v for k, v in db.settings().items() if k in changes}
-            db.set_settings(**changes)
-            s2 = db.settings()
-            if 'public_host' in changes or 'domain' in changes:
+            # Input/DNS checks use the request snapshot; cross-field invariants must
+            # use the state that this write actually commits against. Keep network
+            # and certificate work outside the short SQLite transaction.
+            with db.transaction():
+                current = db.settings()
+                conflict = _settings_conflict(dict(current, **changes))
+                if not conflict:
+                    before = {k: v for k, v in current.items() if k in changes}
+                    db.set_settings(**changes)
+                    s2 = db.settings()
+            if not conflict and ('public_host' in changes or 'domain' in changes):
                 try:
                     certs.ensure_self_signed(certs.saved_cert_host(s2))
                 except Exception as e:
@@ -1480,11 +1576,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         certs.ensure_self_signed_saved()
                     except Exception:
                         pass
+        if conflict:
+            return self.json({'error': conflict}, 400)
         if failed is not None:
             jobs.log('settings not saved: certificate for the new address failed: %s' % failed)
             return self.json({'error': 'certificate for the new address could not be written: %s' % failed}, 500)
         if 'tune_network' in changes:
-            system.tune_network(s2['tune_network'])
+            tune = system.tune_network(s2['tune_network'])
+            if tune and tune.startswith('partial'):
+                jobs.log('network tuning %s' % tune)
         system.open_firewall(s2)
         apply_async()
         return self.json({'ok': True})
@@ -1674,7 +1774,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     members.check_password(pw)
                 except members.Refused as e:
                     return self.json({'error': str(e)}, 400)
-            db.update_user(uid, login_hash=secure.hash_password(pw) if pw else '')
+            # set by the admin: not something a holder of the link could have chosen
+            db.update_user(uid, login_hash=secure.hash_password(pw) if pw else '', login_by_link=0)
             db.end_member_session(None, uid)
             return self.json({'ok': True})
         else:
@@ -1716,6 +1817,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """Run a members.* action; a refusal becomes a 400 with its message."""
         try:
             out = fn()
+        except members.StaleAuthorization:
+            raise
         except members.Refused as e:
             return self.json({'error': str(e)}, 400)
         if after:
@@ -1846,11 +1949,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             tok, db.settings()['member_path'], max_age)
 
     def _member_auth_current(self, u, by_link):
-        """Recheck the request's authority inside the credential-changing database transaction."""
+        """Recheck the request's authority inside the database write transaction."""
         current = db.user(u['id'])
         return (current is not None
                 and all(current[k] == u[k] for k in ('name', 'login_hash', 'sub_token', 'uuid'))
                 and (by_link or db.member_session(self.cookie('v2vm')) == u['id']))
+
+    def _member_write_guard(self, u, by_link):
+        def check():
+            if not self._member_auth_current(u, by_link):
+                raise members.StaleAuthorization('account credentials changed; retry')
+        return check
 
     def member_area(self, method, sub, s, u, base):
         """Shared by the link page (/s/<token>/, `u` from the token) and the member centre (`u` from the login)."""
@@ -1875,9 +1984,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                               'notice': s['member_notice'] if u is not None else '',
                               'member_url': '%s/%s/' % (self.base_url(s), s['member_path']) if s['member_enabled'] else ''})
         if not by_link and method == 'POST' and api in ('login', 'register'):
-            if self.rate_limited('member'):
-                return self.json({'error': 'too many attempts, wait 10 minutes'}, 429)
             d = self.body_json()
+            # A sign-in also counts against the name it tries (from every address): see FAIL_PER_ACCOUNT.
+            account = ('' if d.get('name') is None else str(d.get('name'))) if api == 'login' else None
+            if self.rate_limited('member', account=account):
+                return self.json({'error': 'too many attempts, wait 10 minutes'}, 429)
             if api == 'login':
                 cand = db.user_by_name(str(d.get('name', '')).strip())
                 good = secure.check_password(str(d.get('password', '')),
@@ -1886,36 +1997,38 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self._record_fail()
                     time.sleep(0.5)
                     return self.json({'error': 'wrong name or password'}, 403)
-                uid = cand['id']
-            else:
-                try:
-                    uid = members.register(d.get('code', ''), d.get('name', ''), d.get('password', ''))
-                except members.Refused as e:
-                    # Only a wrong or used-up code is a guess; a taken name or a short password is a typo.
-                    if isinstance(e, members.CodeRefused):
-                        self._record_fail()
-                    else:
-                        self._release_attempt()
-                    return self.json({'error': str(e)}, 400)
-                jobs.log('new account from an invite code: %s' % db.user(uid)['name'])
-                notify.send('new account %s (invite code) / 新用户 %s 通过邀请码注册' % (db.user(uid)['name'], db.user(uid)['name']),
-                            key='reg-%d' % uid)
-                apply_async()
-            # Password or subscription-token rotation may have revoked sessions
-            # while PBKDF2 ran. Recheck the account and mint the cookie atomically.
-            with db.transaction():
-                current = db.user(uid)
-                stale = current is None or (api == 'login' and any(
-                    current[k] != cand[k] for k in ('name', 'login_hash', 'sub_token', 'uuid')))
-                session = None if stale else db.new_member_session(uid)
-            if stale:
-                return self.json({'error': 'account credentials changed; retry'}, 409)
+                # Password or subscription-token rotation may have revoked sessions
+                # while PBKDF2 ran. Recheck the account and mint the cookie atomically.
+                with db.transaction():
+                    current = db.user(cand['id'])
+                    stale = current is None or any(
+                        current[k] != cand[k] for k in ('name', 'login_hash', 'sub_token', 'uuid'))
+                    session = None if stale else db.new_member_session(cand['id'])
+                if stale:
+                    return self.json({'error': 'account credentials changed; retry'}, 409)
+                self._release_attempt()
+                return self.json({'ok': True}, headers={'Set-Cookie': self.member_cookie(session)})
+            try:
+                uid, reg_name, session = members.register_and_session(
+                    d.get('code', ''), d.get('name', ''), d.get('password', ''))
+            except members.Refused as e:
+                # Only a wrong or used-up code is a guess; a taken name or a short password is a typo.
+                if isinstance(e, members.CodeRefused):
+                    self._record_fail()
+                else:
+                    self._release_attempt()
+                return self.json({'error': str(e)}, 400)
             self._release_attempt()
-            return self.json({'ok': True}, headers={'Set-Cookie': self.member_cookie(session)})
+            headers = {'Set-Cookie': self.member_cookie(session)}
+            jobs.log('new account from an invite code: %s' % reg_name)
+            notify.send('new account %s (invite code) / 新用户 %s 通过邀请码注册' % (reg_name, reg_name),
+                        key='reg-%d' % uid)
+            apply_async()
+            return self.json({'ok': True}, headers=headers)
         if u is None:
             return self.json({'error': 'login required', 'code': 'login_required'}, 401)
         if api == 'feedback':
-            return self.member_feedback(method, s, u)
+            return self.member_feedback(method, s, u, by_link)
         if api == 'device' or api == 'devices' or api.startswith('devices/'):
             return self.member_devices(method, api, s, u, by_link)
         if api == 'logout' and not by_link:
@@ -1957,7 +2070,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with db.transaction():
                 stale = not self._member_auth_current(u, by_link)
                 if not stale:
-                    db.update_user(u['id'], login_hash=new_hash)
+                    # Through the link, anyone holding it could have chosen this password: a new link asked for
+                    # through the link ends it (db.rotate_user). Changed with the old one, it keeps the old mark:
+                    # knowing a password the link set proves no more than the link did.
+                    if by_link:
+                        db.update_user(u['id'], login_hash=new_hash, login_by_link=1)
+                    else:
+                        db.update_user(u['id'], login_hash=new_hash)
                     db.end_member_session(None, u['id'])
                     if not by_link:
                         fresh['Set-Cookie'] = self.member_cookie(db.new_member_session(u['id']))
@@ -1966,7 +2085,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json({'ok': True}, headers=fresh or None)
         if api == 'request' and s['member_requests']:
             def ask():
-                members.request_more(u['id'], d.get('add_gb'), d.get('reason', ''))
+                members.request_more(u['id'], d.get('add_gb'), d.get('reason', ''),
+                                     auth_guard=self._member_write_guard(u, by_link))
                 # the number as checked, not the text sent: float() also takes "10" followed by line breaks
                 # and the start of a made-up notice
                 gb = round(float(d.get('add_gb')), 2)
@@ -1975,7 +2095,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.refused(ask)
         if api == 'invite' and s['member_invites'] and s['member_enabled']:   # a code needs a sign-up page
             def make():
-                code = members.create_invite('member', d.get('quota_gb'), d.get('valid_days', 7), d.get('max_uses', 1), inviter=u['id'], note=d.get('note', ''), by_member=True)['code']
+                code = members.create_invite('member', d.get('quota_gb'), d.get('valid_days', 7), d.get('max_uses', 1), inviter=u['id'], note=d.get('note', ''), by_member=True,
+                                             auth_guard=self._member_write_guard(u, by_link))['code']
                 # The friend needs somewhere to type the code: hand back the ready sign-up link too.
                 return {'code': code, 'register_url': '%s/%s/#register=%s' % (self.base_url(s), s['member_path'], code)}
             return self.refused(make)
@@ -1984,7 +2105,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with db.transaction():
                 stale = not self._member_auth_current(u, by_link)
                 if not stale:
-                    db.rotate_user(u['id'])
+                    cleared = db.rotate_user(u['id'], by_link=by_link)
                     devices.forget_others(u['id'], self.headers.get('X-V2V-Device', '').strip().lower())
                     nu = db.user(u['id'])
                     headers = None if by_link else {'Set-Cookie': self.member_cookie(db.new_member_session(u['id']))}
@@ -1992,15 +2113,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.json({'error': 'account credentials changed; retry'}, 409)
             apply_async()
             jobs.log('%s changed their own subscription link' % nu['name'])
-            return self.json({'ok': True, 'sub_url': '%s/s/%s' % (self.base_url(s), nu['sub_token']),
-                              'base': '/s/%s/' % nu['sub_token'] if by_link else ''}, headers=headers)
+            return self.json(dict({'ok': True, 'sub_url': '%s/s/%s' % (self.base_url(s), nu['sub_token']),
+                                   'base': '/s/%s/' % nu['sub_token'] if by_link else ''},
+                                  **({'login_cleared': True} if cleared else {})), headers=headers)
         if api == 'report':
             # Sent by the vps2vpn app when a line keeps failing (or works again); shown to the admin.
             try:
                 host = d.get('host', '')
                 if not isinstance(host, str):
                     raise ValueError('host must be text')
-                jobs.report_line(u['id'], str(d.get('line', '')), as_bool(d.get('ok', False)), host)
+                jobs.report_line(u['id'], str(d.get('line', '')), as_bool(d.get('ok', False)), host,
+                                 auth_guard=self._member_write_guard(u, by_link))
+            except members.StaleAuthorization:
+                raise
             except ValueError as e:
                 return self.json({'error': str(e)}, 400)
             return self.json({'ok': True})
@@ -2009,7 +2134,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 iid = number(d.get('id', 0), True)
             except (TypeError, ValueError, OverflowError):
                 return self.json({'error': 'invalid invite id'}, 400)
-            return self.refused(lambda: members.revoke_invite(iid, by_member=u['id']))
+            return self.refused(lambda: members.revoke_invite(
+                iid, by_member=u['id'], auth_guard=self._member_write_guard(u, by_link)))
         return self.json({'error': 'unknown endpoint'}, 404)
 
     def download(self, name):
@@ -2048,12 +2174,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 left -= len(chunk)
 
-    def member_feedback(self, method, s, u):
+    def member_feedback(self, method, s, u, by_link):
         """GET: this account's last 10 with the admin's answers. POST: send one (docs/phase2-api.md section 1)."""
         if not feedback.on(s):
             return self.json({'error': 'feedback is turned off', 'code': 'feature_off'}, 503)
         if method == 'GET':
-            return self.json({'items': feedback.for_member(u['id'])})
+            return self.json({'items': feedback.for_member(u['id'], auth_guard=self._member_write_guard(u, by_link))})
         if method != 'POST':
             return self.json({'error': 'POST only', 'code': 'post_only'}, 405)
         # read up to the usual 4 MB first, so the app gets the 413 (closing on an unread body loses the answer)
@@ -2067,11 +2193,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if len(self._raw or b'') > feedback.BODY_MAX:
             return self.json(too_large, 413)
         try:
-            fid = feedback.add(u, d)
+            fid = feedback.add(u, d, auth_guard=self._member_write_guard(u, by_link))
         except feedback.Refused as e:
             return self.json({'error': str(e), 'code': e.code}, e.status,
                              headers={'Retry-After': str(e.retry)} if e.retry else None)
         row = feedback.admin_get(fid)
+        if row is None:
+            # The report was accepted; an admin deletion/prune after commit cannot make that POST fail.
+            return self.json({'ok': True, 'id': fid})
         short = (row['text'] or ('(diagnosis)' if row['diagnosis'] else '(log)'))[:50].replace('\n', ' ')
         jobs.log('feedback from %s' % u['name'])
         notify.send('feedback from %s: %s / %s 发来反馈：%s' % (u['name'], short, u['name'], short),
@@ -2100,7 +2229,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                              413 if 'too large' in str(e) else 400)
         if api == 'device':
             try:
-                revoked = devices.report(u, d, self.client_ip())
+                revoked = devices.report(u, d, self.client_ip(), auth_guard=self._member_write_guard(u, by_link))
             except devices.Refused as e:
                 return self.json({'error': str(e), 'code': e.code}, e.status,
                                  headers={'Retry-After': str(e.retry)} if e.retry else None)
@@ -2117,7 +2246,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     wait = 0 if stale else devices.kick_allowed(u['id'])
                     if not stale and not wait:
                         keep = this or str(d.get('device_id') or '').strip().lower()
-                        db.rotate_user(u['id'])
+                        cleared = db.rotate_user(u['id'], by_link=by_link)
                         nu = db.user(u['id'])
                         devices.forget_others(u['id'], keep)
                         headers = None if by_link else {'Set-Cookie': self.member_cookie(db.new_member_session(u['id']))}
@@ -2128,14 +2257,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.json({'error': 'too many new links, wait an hour', 'code': 'rate_limited'}, 429,
                                      headers={'Retry-After': str(wait)})
                 if by_link:
-                    devices.remember_kick(old, rid, u['id'], nu['sub_token'])
+                    devices.remember_kick(old, rid, u['id'], nu['sub_token'], login_cleared=cleared)
             apply_async()
             jobs.log('%s changed their own subscription link (kick other devices)' % nu['name'])
-            return self.json({'ok': True, 'sub_url': '%s/s/%s' % (self.base_url(s), nu['sub_token']),
-                              'base': '/s/%s/' % nu['sub_token'] if by_link else ''}, headers=headers)
+            return self.json(dict({'ok': True, 'sub_url': '%s/s/%s' % (self.base_url(s), nu['sub_token']),
+                                   'base': '/s/%s/' % nu['sub_token'] if by_link else ''},
+                                  **({'login_cleared': True} if cleared else {})), headers=headers)
         m = re.fullmatch(r'devices/([0-9a-f-]{36})/(revoke|unrevoke)', api)
         if m and devices.UUID_RE.fullmatch(m.group(1)):
-            if not devices.set_revoked(u['id'], m.group(1), m.group(2) == 'revoke'):
+            if not devices.set_revoked(u['id'], m.group(1), m.group(2) == 'revoke',
+                                       auth_guard=self._member_write_guard(u, by_link)):
                 return self.json({'error': 'no such device', 'code': 'not_found'}, 404)
             jobs.log('%s %s a device' % (u['name'], 'revoked' if m.group(2) == 'revoke' else 'restored'))
             return self.json({'ok': True})
@@ -2151,12 +2282,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.not_found()
             if not isinstance(rid, str) or not devices.REQUEST_ID_RE.fullmatch(rid):
                 return self.not_found()
-        hit = devices.replayed_kick(old_token, rid)
+        hit = devices.replayed_kick(old_token, rid, with_cleared=True)
         cur = db.user(hit[0]) if hit else None
         if not cur or cur['sub_token'] != hit[1]:
             return self.not_found()
-        return self.json({'ok': True, 'sub_url': '%s/s/%s' % (self.base_url(s), cur['sub_token']),
-                          'base': '/s/%s/' % cur['sub_token'], 'replayed': True})
+        return self.json(dict({'ok': True, 'sub_url': '%s/s/%s' % (self.base_url(s), cur['sub_token']),
+                               'base': '/s/%s/' % cur['sub_token'], 'replayed': True},
+                              **({'login_cleared': True} if hit[2] else {})))
 
     def member_view(self, s, u, by_link):
         base = self.base_url(s)
@@ -2168,6 +2300,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         nxt = clock.next_reset(u['reset_day'])
         reg = '%s/%s/' % (base, s['member_path'])
         online = (cores.online_detail(s) or {}).get(u['id'])
+        if online:
+            # The member side never sees whole addresses (devices list, feedback): whoever holds the link would
+            # otherwise learn where every other device of the account is, the owner's included.
+            online = dict(online, ips=[feedback.mask_ips(str(ip)) for ip in online.get('ips') or ()])
         return {
             'name': u['name'], 'enabled': bool(u['enabled']), 'disabled_reason': u['disabled_reason'],
             'used_up': u['used_up'], 'used_down': u['used_down'], 'quota_gb': u['quota_gb'],
@@ -2183,6 +2319,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # changes whenever this account's subscription would: our app refreshes it at once (logic review O-10)
             'config_version': subscription.config_version(s, u, base),
             'history': db.user_traffic(u['id'], 30),
+            'today': db.local_day(),
             'requests': db.requests(u['id'])[:10] if s['member_requests'] else [],
             'invites': [members.invite_view(i, names, reg) for i in db.invites(u['id'])][:20] if s['member_invites'] else [],
             'invitees': [{'name': x['name'], 'quota_gb': x['invite_deduct'], 'active': members.deducting(x)}
@@ -2621,7 +2758,11 @@ def validate_settings(d, s):
             # Hysteria 2 proxies every visitor without the password to this URL.
             return 'masquerade must be a public website, not this machine or a private network'
         out['hy2_masquerade'] = v
-    merged = dict(s, **out)
+    return _settings_conflict(dict(s, **out)) or out
+
+
+def _settings_conflict(merged):
+    """Pure cross-field constraints, also checked against current state at commit."""
     if not (merged['reality_enabled'] or merged['hy2_enabled'] or merged['tuic_enabled']):
         return 'turn on at least one protocol'
     if merged['hy2_enabled'] and merged['tuic_enabled'] and merged['hy2_port'] == merged['tuic_port']:
@@ -2634,7 +2775,7 @@ def validate_settings(d, s):
             return 'Hysteria port must be outside the hopping range'
         if merged['tuic_enabled'] and a <= merged['tuic_port'] <= b:
             return 'TUIC port must be outside the hopping range'
-    return out
+    return None
 
 
 # --- landing page for people who open their link in a browser ----------------------
@@ -2718,6 +2859,10 @@ def serve(port=None, host='::'):
         s = certs.ensure_self_signed_saved()
     if s['setup_done']:
         system.port_hopping(s)
+    try:
+        system.open_firewall(s, startup=True)      # plain iptables rules are lost at reboot: put ours back
+    except Exception:
+        pass
     tls = TLSContext()
     tls.get()
     try:

@@ -43,7 +43,7 @@ const api = path => new Promise((resolve,reject) => pending.push({path,resolve,r
 const state = name => ({name, settings:{language:'en'}, health:{time:1}});
 const settle = async () => {for(let i=0;i<8;i++) await Promise.resolve();};
 '''
-        functions = section('async function saveSettings(', 'async function renderShell(')
+        functions = section('function pageCurrent(', 'async function renderShell(')
         functions += section('async function refresh(', '/* ---------------- overview')
         functions += section('async function loadSys(', 'function updateHome(')
         self.run_node(prelude + functions +
@@ -80,10 +80,9 @@ assert.equal(elements.syncInfo.textContent, status);
         self.run_js('''
 const saved = saveSettings({node_name:'new'}, () => {redraws++;});
 S.view = 'users'; S.viewSeq++;
-pending[0].resolve({}); await settle();
-pending[1].resolve(state('fresh')); await saved;
+pending[0].resolve({}); await saved;
 assert.equal(redraws, 0);
-assert.equal(S.data.name, 'fresh');
+assert.equal(pending.length, 1, 'the retired page does not initiate a new state request');
 ''')
 
     def test_older_system_history_cannot_overwrite_newer_sample(self):
@@ -97,16 +96,16 @@ assert.equal(S.sys[0].t, 750);
     def test_settings_button_preserves_the_page_selected_while_saving(self):
         save = section('  saveBtn.onclick = async () => {', "  $('view').replaceChildren(h('section', {class: 'page'},\n    panel(t('s_proto')")
         self.run_js('''
-const seq = S.viewSeq, saveBtn = {}, inputs = [
+const current = pageCurrent('settings', true), saveBtn = {}, inputs = [
   {dataset:{k:'reality_enabled'},type:'checkbox',checked:true}
 ];
 const drawSettings = () => {redraws++;}, renderShell = async () => {redraws++;};
 ''' + save + '''
 const saving = saveBtn.onclick();
 S.view='users'; S.viewSeq++;
-pending[0].resolve({}); await settle();
-pending[1].resolve(state('fresh')); await saving;
+pending[0].resolve({}); await saving;
 assert.equal(redraws, 0);
+assert.equal(pending.length, 1);
 ''')
 
     def test_an_old_unauthorized_reply_cannot_sign_out_a_new_session(self):

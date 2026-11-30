@@ -8,6 +8,7 @@
 # Without a checkout next to it, the panel code is the latest tagged release, checked against the
 # release's SHA256 file before anything is unpacked. Developers can opt in to an unverified branch:
 #   V2V_REF=main bash install.sh
+# If the release cannot be downloaded with its checksum, nothing is installed unless V2V_ALLOW_UNVERIFIED=1.
 # Every upgrade first snapshots the database and the previous code (last 3 kept) and prints how to roll back.
 #
 # Supported: Debian 11+, Ubuntu 20.04+, RHEL/Rocky/Alma/CentOS Stream 8+, Fedora, openSUSE, Arch; x86_64 and arm64.
@@ -18,8 +19,15 @@ HYSTERIA_VERSION="app/v2.14.0"
 SINGBOX_VERSION="v1.14.4"   # TUIC v5 server; release hashes pinned below (sing-box publishes no checksum file)
 SINGBOX_SHA256_amd64="699a1b510aa4396b2176d32d1181920399ebf1e267835da6f3b598d0f7c24968"
 SINGBOX_SHA256_arm64="436441f76ee2f7fe21b5b2d426d3cb261a480455a704865789ad533e4273ec26"
+# Xray and Hysteria are pinned too: their checksum files come from the same release as the binary, so on their own
+# they only catch a damaged download, not a replaced one. Bumping XRAY_VERSION / HYSTERIA_VERSION means updating
+# these four values (sha256 of Xray-linux-64.zip / Xray-linux-arm64-v8a.zip, hysteria-linux-amd64 / -arm64).
+XRAY_SHA256_amd64="23cd9af937744d97776ee35ecad4972cf4b2109d1e0fe6be9930467608f7c8ae"
+XRAY_SHA256_arm64="4d30283ae614e3057f730f67cd088a42be6fdf91f8639d82cb69e48cde80413c"
+HYSTERIA_SHA256_amd64="fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2"
+HYSTERIA_SHA256_arm64="e7c52241299fe85aba11e9d36e85d8d88ddbb5799ac0e33d272219d20e313bab"
 REPO="${V2V_REPO:-xydadada/vps2vpn}"          # where the panel code is downloaded from when not run from a checkout
-PINNED_TAG="v0.2.52"   # release used when GitHub's API cannot be reached; bump it with every release
+PINNED_TAG="v0.2.54"   # release used when GitHub's API cannot be reached; bump it with every release
 REF="${V2V_REF:-${V2V_BRANCH:-}}"   # development only: install this branch/tag/commit instead, UNVERIFIED
 LIB=/usr/local/lib/vps2vpn
 ETC=/etc/vps2vpn
@@ -33,7 +41,10 @@ say()  { echo "${c_b}==>${c_0} $*"; }
 die()  { echo "${c_bad}error:${c_0} $*" >&2; exit 1; }
 
 _TMPDIRS=()
-_cleanup() { if [ "${#_TMPDIRS[@]}" -gt 0 ]; then rm -rf -- "${_TMPDIRS[@]}"; fi; }
+_cleanup() {
+  if [ "${#_TMPDIRS[@]}" -gt 0 ]; then rm -rf -- "${_TMPDIRS[@]}"; fi
+  if declare -F to_connection >/dev/null 2>&1; then to_connection; fi
+}
 trap _cleanup EXIT                 # die() exits from inside functions: never leave downloads in /tmp
 
 selinux_on() { command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; }
@@ -57,7 +68,29 @@ need_root() {
   [ "$(id -u)" = 0 ] || die "please run as root, e.g.:  sudo bash install.sh
   需要 root 权限：先运行  sudo -i  切换成 root，再把安装命令重新粘贴一次。"
   [ "$(uname -s)" = Linux ] || die "Linux only"
-  command -v systemctl >/dev/null || die "this system has no systemd"
+  command -v systemctl >/dev/null || die "this system has no systemd (Alpine, OpenVZ/LXC templates without systemd are not supported).
+  这个系统没有 systemd，装不了。请在云服务商控制台把系统重装成 Debian 12 或 Ubuntu 22.04 / 24.04 再装。"
+  os_supported
+}
+
+os_supported() {  # stop early, in plain words, on a release whose packages are gone or far too old
+  [ -r "$OS_RELEASE" ] || return 0
+  local id ver major
+  # shellcheck source=/dev/null
+  id=$(. "$OS_RELEASE" && echo "${ID:-}")
+  # shellcheck source=/dev/null
+  ver=$(. "$OS_RELEASE" && echo "${VERSION_ID:-}")
+  major=${ver%%.*}
+  case "$major" in ''|*[!0-9]*) return 0 ;; esac      # rolling releases (Arch) and unknown formats: just try
+  local old=""
+  case "$id" in
+    centos|rhel|rocky|almalinux|ol) [ "$major" -ge 8 ] || old=1 ;;
+    debian) [ "$major" -ge 11 ] || old=1 ;;
+    ubuntu) [ "$major" -ge 20 ] || old=1 ;;
+  esac
+  [ -z "$old" ] || die "$id $ver is too old for vps2vpn (supported: Debian 11+, Ubuntu 20.04+, RHEL/Rocky/Alma 8+).
+  Reinstall the server with Debian 12 or Ubuntu 22.04 / 24.04 in your provider's console, then run the installer again.
+  这个系统（$id $ver）太旧，vps2vpn 装不了：请在云服务商控制台把系统重装成 Debian 12 或 Ubuntu 22.04 / 24.04，再运行一次安装命令。"
 }
 
 detect_arch() {
@@ -122,6 +155,9 @@ EOF
     # a fresh VPS often runs unattended-upgrades on first boot: wait for its dpkg lock instead of failing,
     # keep locally changed config files without asking, and never stop at needrestart's service dialog
     export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l
+    # an install cut off half way (ssh dropped, window closed) leaves dpkg "interrupted": every later
+    # apt-get then refuses with "you must manually run dpkg --configure -a". Finish it first (a no-op otherwise).
+    dpkg --force-confdef --force-confold --configure -a </dev/null >/dev/null 2>&1 || true
     apt-get "${APT_OPTS[@]}" update -qq || true
     apt-get "${APT_OPTS[@]}" install -y -qq "${pkgs[@]}" >/dev/null \
       || { debian_archive_sources && apt-get "${APT_OPTS[@]}" install -y -qq "${pkgs[@]}" >/dev/null; } \
@@ -217,6 +253,13 @@ fetch_panel_code() {  # tmp -> panel code unpacked under tmp (tmp/vps2vpn)
       [ -n "$want" ] && [ "$want" = "$got" ] \
         || die "vps2vpn $tag checksum mismatch (expected ${want:-nothing}, got $got): refusing to install it"
       say "checksum OK: $got / 文件校验通过"
+    elif [ "${V2V_ALLOW_UNVERIFIED:-}" != 1 ]; then
+      # A failed download (a network glitch, a GitHub hiccup) must not quietly install code nobody checked, as
+      # root. Unverified fallbacks only when asked for.
+      die "release $tag could not be downloaded with its checksum; nothing was installed. Run the command again in
+  a few minutes. To install an unverified copy anyway:  V2V_ALLOW_UNVERIFIED=1 bash install.sh
+  无法下载带校验的 vps2vpn $tag，没有安装任何东西。请过几分钟再运行一次安装命令。
+  坚持安装未经校验的版本：V2V_ALLOW_UNVERIFIED=1 bash install.sh"
     elif try_fetch "https://github.com/$REPO/archive/refs/tags/$tag.tar.gz" "$tmp/src.tgz"; then
       # releases made before the release workflow existed carry no tarball: use GitHub's archive of the same tag
       warn "release $tag has no $name; installing GitHub's archive of tag $tag, UNVERIFIED (no checksum)"
@@ -272,6 +315,38 @@ sys.exit(0 if ok == "ok" else "snapshot check failed: " + ok)' "$db" "$dir/vps2v
 set -euo pipefail
 [ "\$(id -u)" = 0 ] || { echo "please run as root: sudo bash \$0" >&2; exit 1; }
 S=\$(cd "\$(dirname "\$0")" && pwd)
+T=""
+cleanup() {
+  [ -z "\$T" ] || rm -rf -- "\$T"
+  rm -rf -- "$LIB/app/vps2vpn.new" "$VAR/vps2vpn.db.restore"
+}
+trap cleanup EXIT
+# validate and stage the whole snapshot before stopping the running panel or changing live files (#220)
+if [ -f "\$S/vps2vpn.db" ]; then
+  if [ ! -s "\$S/vps2vpn.db" ] || ! "$PY" -c 'import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+ok = c.execute("PRAGMA quick_check").fetchone()[0]
+c.close()
+sys.exit(0 if ok == "ok" else 1)' "\$S/vps2vpn.db" >/dev/null 2>&1; then
+    echo "snapshot database is damaged; restore cancelled without changing files / 备份数据库已损坏，恢复已取消，文件未改动" >&2
+    exit 1
+  fi
+fi
+if [ -f "\$S/app.tar.gz" ]; then
+  T=\$(mktemp -d)
+  if ! tar --no-same-owner --no-same-permissions -xzf "\$S/app.tar.gz" -C "\$T" \
+      || [ ! -f "\$T/vps2vpn/__init__.py" ]; then
+    echo "snapshot archive is damaged; restore cancelled without changing files / 备份程序包已损坏，恢复已取消，文件未改动" >&2
+    exit 1
+  fi
+  find "\$T/vps2vpn" -name '._*' -prune -exec rm -rf {} + 2>/dev/null || true
+  if ! "$PY" -m compileall -q "\$T/vps2vpn" >/dev/null; then
+    echo "snapshot code does not compile; restore cancelled without changing files / 备份程序无法编译，恢复已取消，文件未改动" >&2
+    exit 1
+  fi
+  chown -R root:root "\$T/vps2vpn"
+  find "\$T/vps2vpn" \\( -type d -exec chmod 0755 {} + \\) -o \\( -type f -exec chmod 0644 {} + \\)
+fi
 if ! systemctl stop vps2vpn; then
   echo "cannot stop the panel; restore cancelled without changing files / 面板未能停止，恢复已取消，文件未改动" >&2
   exit 1
@@ -284,22 +359,30 @@ case "\$STATE" in
   inactive|failed) ;;
   *) echo "panel is not stopped; restore cancelled / 面板仍未停止，恢复已取消" >&2; exit 1 ;;
 esac
+if [ -n "\$T" ]; then
+  mkdir -p "$LIB/app"
+  rm -rf "$LIB/app/vps2vpn.new"
+  cp -rp "\$T/vps2vpn" "$LIB/app/vps2vpn.new"
+fi
 if [ -f "\$S/vps2vpn.db" ]; then
+  mkdir -p "$VAR"
   install -m 0600 "\$S/vps2vpn.db" "$VAR/vps2vpn.db.restore"
+fi
+if [ -d "$LIB/app/vps2vpn.new" ]; then
+  rm -rf "$LIB/app/vps2vpn.old"
+  if [ -d "$LIB/app/vps2vpn" ]; then mv "$LIB/app/vps2vpn" "$LIB/app/vps2vpn.old"; fi
+  if ! mv "$LIB/app/vps2vpn.new" "$LIB/app/vps2vpn"; then
+    if [ -d "$LIB/app/vps2vpn.old" ] && [ ! -d "$LIB/app/vps2vpn" ]; then mv "$LIB/app/vps2vpn.old" "$LIB/app/vps2vpn" || true; fi
+    echo "could not restore the panel code; the previous version stays / 没能恢复程序，保留了原来的版本" >&2
+    exit 1
+  fi
+  rm -rf "$LIB/app/vps2vpn.old"
+fi
+if [ -f "$VAR/vps2vpn.db.restore" ]; then
   rm -f "$VAR/vps2vpn.db-wal" "$VAR/vps2vpn.db-shm"     # never replay the newer journal onto the old database
   mv -f "$VAR/vps2vpn.db.restore" "$VAR/vps2vpn.db"
 fi
-if [ -f "\$S/app.tar.gz" ]; then
-  T=\$(mktemp -d); trap 'rm -rf "\$T"' EXIT
-  tar --no-same-owner --no-same-permissions -xzf "\$S/app.tar.gz" -C "\$T"
-  chown -R root:root "\$T/vps2vpn"
-  find "\$T/vps2vpn" \\( -type d -exec chmod 0755 {} + \\) -o \\( -type f -exec chmod 0644 {} + \\)
-  mkdir -p "$LIB/app"
-  rm -rf "$LIB/app/vps2vpn.old"
-  if [ -d "$LIB/app/vps2vpn" ]; then mv "$LIB/app/vps2vpn" "$LIB/app/vps2vpn.old"; fi
-  mv "\$T/vps2vpn" "$LIB/app/vps2vpn"
-fi
-PYTHONPATH="$LIB/app" $PY -m vps2vpn apply --force >/dev/null 2>&1 || true
+PYTHONPATH="$LIB/app" "$PY" -m vps2vpn apply --force >/dev/null 2>&1 || true
 systemctl start vps2vpn
 echo "vps2vpn is back to the snapshot of $stamp UTC (version ${old:-unknown})."
 EOF
@@ -325,10 +408,13 @@ install_cores() {
     local base="https://github.com/XTLS/Xray-core/releases/download/$XRAY_VERSION"
     fetch "$base/$XRAY_ASSET" "$tmp/xray.zip"
     fetch "$base/$XRAY_ASSET.dgst" "$tmp/xray.dgst"
-    local want got
-    want=$(grep -i '^SHA2-256=' "$tmp/xray.dgst" | head -1 | awk '{print $2}')
+    local want got listed
+    case "$SB_ARCH" in amd64) want="$XRAY_SHA256_amd64" ;; arm64) want="$XRAY_SHA256_arm64" ;; *) want="" ;; esac
+    listed=$(grep -i '^SHA2-256=' "$tmp/xray.dgst" | head -1 | awk '{print $2}')
     got=$(sha256sum "$tmp/xray.zip" | awk '{print $1}')
-    [ -n "$want" ] && [ "$want" = "$got" ] || die "Xray checksum mismatch (expected $want, got $got)"
+    # the pin decides; the release's own checksum file must agree with it as well
+    [ -n "$want" ] && [ "$want" = "$got" ] && [ "$listed" = "$got" ] \
+      || die "Xray checksum mismatch (pinned ${want:-nothing}, release lists ${listed:-nothing}, got $got)"
     unzip -qo "$tmp/xray.zip" xray geoip.dat geosite.dat -d "$tmp/x"
     install -m 0755 "$tmp/x/xray" "$LIB/xray.new" && mv -f "$LIB/xray.new" "$LIB/xray"
     install -m 0644 "$tmp/x/geoip.dat" "$LIB/geoip.dat"
@@ -341,10 +427,12 @@ install_cores() {
     local base="https://github.com/apernet/hysteria/releases/download/$HYSTERIA_VERSION"
     fetch "$base/$HY_ASSET" "$tmp/hysteria"
     fetch "$base/hashes.txt" "$tmp/hashes.txt"
-    local want got
-    want=$(awk -v f="$HY_ASSET" '{n=$2; sub(/^.*\//, "", n); if (n == f) {print $1; exit}}' "$tmp/hashes.txt")
+    local want got listed
+    case "$SB_ARCH" in amd64) want="$HYSTERIA_SHA256_amd64" ;; arm64) want="$HYSTERIA_SHA256_arm64" ;; *) want="" ;; esac
+    listed=$(awk -v f="$HY_ASSET" '{n=$2; sub(/^.*\//, "", n); if (n == f) {print $1; exit}}' "$tmp/hashes.txt")
     got=$(sha256sum "$tmp/hysteria" | awk '{print $1}')
-    [ -n "$want" ] && [ "$want" = "$got" ] || die "Hysteria checksum mismatch (expected $want, got $got)"
+    [ -n "$want" ] && [ "$want" = "$got" ] && [ "$listed" = "$got" ] \
+      || die "Hysteria checksum mismatch (pinned ${want:-nothing}, release lists ${listed:-nothing}, got $got)"
     install -m 0755 "$tmp/hysteria" "$LIB/hysteria.new" && mv -f "$LIB/hysteria.new" "$LIB/hysteria"
     echo "$HYSTERIA_VERSION" > "$LIB/.hysteria-version"
   fi
@@ -364,7 +452,9 @@ install_cores() {
   selinux_label bin_t "$LIB/xray" "$LIB/hysteria" "$LIB/sing-box"
 }
 
-install_app() {
+STAGED=""   # the new panel code, unpacked and checked (stage_app), before anything on the server is changed
+
+stage_app() {
   # Only a real script file has code "next to it". Piped in (curl ... | bash) BASH_SOURCE is just "bash" and
   # dirname would be the current directory, so a stray ./vps2vpn there would replace the verified download.
   local here=/nonexistent
@@ -373,17 +463,39 @@ install_app() {
   fi
   local tmp; tmp=$(mktemp -d)
   _TMPDIRS+=("$tmp")
+  local given=""
   if [ -n "${V2V_SRC:-}" ] && [ -f "$V2V_SRC" ]; then
     say "using panel code from $V2V_SRC / 使用上传的面板程序"
     tar --no-same-owner --no-same-permissions -xzf "$V2V_SRC" -C "$tmp"
+    given=1
   elif [ -f "$here/vps2vpn/__init__.py" ]; then
     say "using panel code next to this script / 使用本地的面板程序"
     cp -r "$here/vps2vpn" "$tmp/"
+    given=1
   else
     fetch_panel_code "$tmp"
   fi
   [ -f "$tmp/vps2vpn/__init__.py" ] || die "panel code not found in the download"
+  # a Mac's tar adds AppleDouble "._name" files (Finder metadata): "._web.py" is not Python and fails the compile
+  find "$tmp/vps2vpn" -name '._*' -prune -exec rm -rf {} + 2>/dev/null || true
   "$PY" -m compileall -q "$tmp/vps2vpn" >/dev/null || die "panel code does not compile with $("$PY" --version 2>&1)"
+  if [ -n "$given" ] && [ "${V2V_ALLOW_DOWNGRADE:-}" != 1 ]; then
+    # uploaded by a deployer, or a checkout: an old copy of the deploy tool would quietly put an old version back
+    local have new
+    have=$(pkg_version "$LIB/app/vps2vpn/__init__.py"); new=$(pkg_version "$tmp/vps2vpn/__init__.py")
+    if [ -n "$have" ] && [ -n "$new" ] && version_lt "$new" "$have"; then
+      die "this server already runs vps2vpn $have, newer than the $new being installed; nothing was changed.
+  Download the latest deploy tool and run it again, or on the server run the one-line install (it fetches the latest release).
+  To go back to $new anyway:  V2V_ALLOW_DOWNGRADE=1 bash install.sh
+  服务器上已经是更新的 $have，这次要装的是旧的 $new，所以没有改动任何东西。请下载最新的部署工具再运行一次。"
+    fi
+  fi
+  STAGED="$tmp"
+}
+
+install_app() {
+  local tmp="$STAGED"
+  [ -n "$tmp" ] && [ -f "$tmp/vps2vpn/__init__.py" ] || die "internal error: panel code was not staged"
   snapshot_before_upgrade
   mkdir -p "$LIB/app"
   rm -rf "$LIB/app/vps2vpn.new"
@@ -398,6 +510,7 @@ install_app() {
     die "could not put the new panel code in place, the previous version stays / 新版本没能放到位，保留了原来的版本"
   fi
   rm -rf "$tmp"
+  STAGED=""
   cat > /usr/local/bin/vps2vpn <<EOF
 #!/bin/sh
 PYTHONPATH=$LIB/app exec $PY -m vps2vpn "\$@"
@@ -568,12 +681,13 @@ show_result() {
   how=$(printf '%s' "$json" | "$PY" -c 'import json,sys; print(json.load(sys.stdin).get("cloud_firewall") or "")')
   echo
   if [ "${V2V_AUTO:-}" = 1 ]; then
+    to_connection
     # One-click deployer: hand it the result in one machine-readable line (it holds the new admin
     # password, so the deployer hides this line and keeps it only on the owner's computer).
     printf 'V2V_RESULT:%s
 ' "$(printf '%s' "$json" | base64 | tr -d '
-')"
-    echo "${c_ok}${c_b}vps2vpn is ready. / 已装好，账号已自动建好。${c_0}"
+')" || true
+    echo "${c_ok}${c_b}vps2vpn is ready. / 已装好，账号已自动建好。${c_0}" || true
     return
   fi
   if [ "$setup_done" = 1 ]; then
@@ -652,21 +766,88 @@ check_panel_port() {
   fi
 }
 
-restore_previous_app() {   # after a failed upgrade: the previous code back in place and running (best effort)
-  rm -rf "$LIB/app/vps2vpn" && mv "$LIB/app/vps2vpn.old" "$LIB/app/vps2vpn" || true
-  systemctl restart vps2vpn 2>/dev/null || true
+restore_previous_app() {   # report success only after the old code is back and the panel is active
+  local state failed
+  systemctl stop vps2vpn || { warn "rollback could not stop the panel"; return 1; }
+  state=$(systemctl show --property=ActiveState --value vps2vpn) || return 1
+  case "$state" in inactive|failed) ;; *) warn "rollback could not verify the panel stopped"; return 1 ;; esac
+  failed=$(mktemp -d "$LIB/app/vps2vpn.failed.XXXXXX") || return 1
+  if [ -e "$LIB/app/vps2vpn" ]; then
+    mv "$LIB/app/vps2vpn" "$failed/vps2vpn" || return 1
+  fi
+  if ! mv "$LIB/app/vps2vpn.old" "$LIB/app/vps2vpn"; then
+    # Preserve both code copies. Do not destroy the previous package just to
+    # manufacture a live directory after a failed filesystem operation.
+    if [ -d "$failed/vps2vpn" ]; then mv "$failed/vps2vpn" "$LIB/app/vps2vpn" || true; fi
+    warn "rollback could not restore the previous code"
+    return 1
+  fi
+  systemctl restart vps2vpn || { warn "rollback could not restart the previous panel"; return 1; }
+  systemctl is-active --quiet vps2vpn || { warn "rollback panel is not active"; return 1; }
+}
+
+PANEL_UP_TRIES=60
+
+panel_up() {  # init json -> 0 once the panel keeps running and answers on its port (a slow VPS: up to a minute)
+  # Checked once after a second, a panel that crashes a few seconds later (an upgrade's bug) passed as
+  # started, so the upgrade was not rolled back and the panel kept restarting.
+  local port i
+  port=$(printf '%s' "$1" | "$PY" -c 'import json, sys, urllib.parse
+print(urllib.parse.urlsplit(json.load(sys.stdin)["url"]).port or "")' 2>/dev/null) || port=""
+  case "$port" in ''|*[!0-9]*) port="" ;; esac
+  for ((i = 0; i < PANEL_UP_TRIES; i++)); do
+    sleep 1
+    systemctl is-active --quiet vps2vpn || return 1
+    [ -n "$port" ] || return 0                     # no port to ask (should not happen): running is all we know
+    if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null || (exec 3<>"/dev/tcp/::1/$port") 2>/dev/null; then
+      sleep 2                                      # and still up a moment later
+      systemctl is-active --quiet vps2vpn
+      return
+    fi
+  done
+  return 1
+}
+
+INSTALL_LOG=/var/log/vps2vpn-install.log
+TEE_PID=""
+
+keep_going_if_cut_off() {  # one-click deployers: the install finishes even if the ssh connection drops half way
+  # Without this, a dropped connection kills the installer at its next line of output (a broken pipe), often in
+  # the middle of the package manager. Everything goes through "tee -p", which keeps writing to the log after
+  # the connection is gone; the result line (it holds the admin password) goes straight to the connection only.
+  [ "${V2V_AUTO:-}" = 1 ] && [ "$(id -u)" = 0 ] || return 0
+  case "$(tee --help </dev/null 2>/dev/null || true)" in *--output-error*) ;; *) return 0 ;; esac
+  trap '' HUP
+  mkdir -p "$(dirname "$INSTALL_LOG")" 2>/dev/null || true
+  [ ! -L "$INSTALL_LOG" ] || return 0
+  (umask 077 && : >> "$INSTALL_LOG") 2>/dev/null || return 0
+  chmod 600 "$INSTALL_LOG" 2>/dev/null || true
+  exec 3>&1 4>&2
+  exec > >(tee -p -a "$INSTALL_LOG") 2>&1
+  TEE_PID=$!
+}
+
+to_connection() {  # back to the ssh connection itself, after everything logged so far went through
+  [ -n "$TEE_PID" ] || return 0
+  exec 1>&3 2>&4 3>&- 4>&-
+  trap '' PIPE                 # the connection may be gone by now: a failed write, not a killed installer
+  wait "$TEE_PID" 2>/dev/null || true
+  TEE_PID=""
 }
 
 do_install() {
   local port="" activation=""
   if [ -n "${V2V_PANEL_PORT:-}" ]; then check_panel_port "$V2V_PANEL_PORT"; port="--port $V2V_PANEL_PORT"; fi
-  need_root; detect_arch; install_packages; prepare_system; install_cores; install_app; install_units
+  keep_going_if_cut_off
+  need_root; detect_arch; install_packages; prepare_system; stage_app; install_cores; install_app; install_units
   local json setup_done
   local auto=""; [ "${V2V_AUTO:-}" = 1 ] && auto="--auto"
   if ! json=$(PYTHONPATH="$LIB/app" "$PY" -m vps2vpn init --acme $auto $port | tail -1) || [ -z "$json" ]; then
     if [ -d "$LIB/app/vps2vpn.old" ]; then          # an upgrade failed during init: put the previous version back
-      restore_previous_app
-      die "the new version failed to initialize, so the previous version was restored${SNAPSHOT:+ (database too: sudo bash $SNAPSHOT/restore.sh)}"
+      if restore_previous_app; then
+        die "the new version failed to initialize, so the previous version was restored${SNAPSHOT:+ (database too: sudo bash $SNAPSHOT/restore.sh)}"
+      fi
+      die "the new version failed to initialize and rollback did not complete; preserved code and snapshots need recovery"
     fi
     die "vps2vpn init failed"
   fi
@@ -675,23 +856,25 @@ do_install() {
   systemctl enable vps2vpn >/dev/null 2>&1 || activation="systemctl enable vps2vpn failed"
   systemctl restart vps2vpn || activation="${activation:+$activation; }systemctl restart vps2vpn failed"
   setup_done=$(printf '%s' "$json" | "$PY" -c 'import json,sys; print(1 if json.load(sys.stdin).get("setup_done") else 0)' 2>/dev/null || echo 0)
-  if [ "$setup_done" = 1 ]; then          # configured (upgrade or --auto): write configs for the new version
-    PYTHONPATH="$LIB/app" "$PY" -m vps2vpn apply --force >/dev/null 2>&1 || true
-  fi
-  sleep 1
-  if [ -n "$activation" ] || ! systemctl is-active --quiet vps2vpn; then
+  if [ -n "$activation" ] || ! panel_up "$json"; then
     journalctl -u vps2vpn -n 30 --no-pager || true
     [ -z "$activation" ] || warn "$activation"
     if [ -d "$LIB/app/vps2vpn.old" ]; then          # an upgrade broke the panel: put the previous version back
-      restore_previous_app
-      die "the new version failed to start, so the previous version was restored${SNAPSHOT:+ (database too: sudo bash $SNAPSHOT/restore.sh)}"
+      if restore_previous_app; then
+        die "the new version failed to start, so the previous version was restored${SNAPSHOT:+ (database too: sudo bash $SNAPSHOT/restore.sh)}"
+      fi
+      die "the new version failed to start and rollback did not complete; preserved code and snapshots need recovery"
     fi
     die "panel failed to start (the log above says why)
   面板没能启动，原因在上面的日志里。可以再运行一次安装命令试试；想看完整日志就运行  journalctl -u vps2vpn -n 50  看完整日志。"
   fi
+  if [ "$setup_done" = 1 ]; then          # never apply new code after a failed activation
+    PYTHONPATH="$LIB/app" "$PY" -m vps2vpn apply --force >/dev/null 2>&1 \
+      || warn "panel is active, but core configuration apply failed; run vps2vpn doctor"
+  fi
   show_result "$json"
   if [ -n "$SNAPSHOT" ]; then
-    echo "  ${c_dim}Roll back this upgrade (database + code) / 回滚这次升级:${c_0}  sudo bash $SNAPSHOT/restore.sh"
+    echo "  ${c_dim}Roll back this upgrade (database + code) / 回滚这次升级:${c_0}  sudo bash $SNAPSHOT/restore.sh" || true
   fi
 }
 
@@ -725,11 +908,28 @@ clear_speed_limits() {   # speed limits live in the kernel, not in files: take o
   return 0
 }
 
+clear_firewall_rules() {   # the ACCEPT rules the panel put in front of an iptables REJECT (system.open_firewall)
+  local tool line
+  for tool in iptables ip6tables; do
+    command -v "$tool" >/dev/null 2>&1 || continue
+    while IFS= read -r line; do
+      case "$line" in -A\ *) ;; *) continue ;; esac
+      # "-A INPUT -p tcp ... --comment vps2vpn -j ACCEPT" -> the same words after -D delete it (ours hold no
+      # spaces; some iptables versions print the comment in quotes)
+      line=${line//\"/}
+      # shellcheck disable=SC2086
+      "$tool" -w 5 -D ${line#-A } 2>/dev/null || true
+    done < <("$tool" -w 5 -S INPUT 2>/dev/null | grep -E -- '--comment "?vps2vpn"?( |$)' || true)
+  done
+  return 0
+}
+
 do_uninstall() {
   need_root
   say "removing vps2vpn / 正在卸载 vps2vpn"
   systemctl disable --now vps2vpn vps2vpn-xray vps2vpn-hysteria vps2vpn-tuic vps2vpn-nft 2>/dev/null || true
   clear_speed_limits     # after the panel stopped (it would put them back), before its code is deleted
+  clear_firewall_rules   # after the panel stopped (it puts them back at every start)
   rm -f /etc/systemd/system/vps2vpn*.service /usr/local/bin/vps2vpn /etc/sysctl.d/99-vps2vpn.conf \
     /etc/modules-load.d/vps2vpn.conf "$ETC/nft-hop.nft"
   command -v nft >/dev/null && nft delete table inet vps2vpn 2>/dev/null || true

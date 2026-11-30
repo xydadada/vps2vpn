@@ -122,8 +122,9 @@ def _version(v):
     return t + (0,) * (4 - len(t))
 
 
-def _platform(m):
-    return m.group(2) or m.group(3)
+def _slot(name, m):
+    """Build slot after the version (e.g. '-windows-amd64-setup.exe'), distinct per OS and architecture."""
+    return name[m.end(1):]
 
 
 def _get(url, limit, timeout=30):
@@ -178,6 +179,32 @@ def _save_manifest(folder, names):
     paths.write_atomic(os.path.join(folder, MANIFEST), json.dumps(sorted(set(names))))
 
 
+def _cached_ok(folder, name):
+    """Verify a panel-managed installer on disk against its .sig so a damaged copy is re-fetched."""
+    path = os.path.join(folder, name)
+    sig_path = path + '.sig'
+    if os.path.islink(path) or os.path.islink(sig_path):
+        return False
+    try:
+        with open(sig_path, 'rb') as sf:
+            sig_raw = sf.read(MAX_SIG + 1)
+        if len(sig_raw) > MAX_SIG:
+            return False
+        digest, size = hashlib.sha256(), 0
+        with open(path, 'rb') as f:
+            while True:
+                chunk = f.read(1 << 16)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > MAX_INSTALLER:
+                    return False
+                digest.update(chunk)
+    except OSError:
+        return False
+    return bool(size) and signature_ok(name, digest.hexdigest(), size, sig_raw.decode('ascii', 'replace'))
+
+
 def held_version(folder):
     """Newest version among the self-updating installers in `folder` that carry a signature."""
     best = None
@@ -222,17 +249,20 @@ def sync(s, log=print, folder=None, api=RELEASE_API):
         # version) counts as here when this folder holds it signed at that version, however it is written
         # (1.0 = 1.0.0).
         have = {}
+        mine = set(_manifest(folder))
         try:
             names = os.listdir(folder)
         except OSError:
             names = []
         for n in names:
             m = SELF_UPDATING.fullmatch(n)
-            if m and os.path.isfile(os.path.join(folder, n + '.sig')):
-                slot = n[m.end(1):]
+            if m and os.path.isfile(os.path.join(folder, n)) and os.path.isfile(os.path.join(folder, n + '.sig')):
+                if n in mine and not _cached_ok(folder, n):
+                    continue
+                slot = _slot(n, m)
                 have[slot] = max(have.get(slot, ()), _version(m.group(1)))
         missing = {name for name, v in wanted.items()
-                   if v == newest and have.get(name[SELF_UPDATING.fullmatch(name).end(1):], ()) < newest}
+                   if v == newest and have.get(_slot(name, SELF_UPDATING.fullmatch(name)), ()) < newest}
         if not missing:
             return None
         os.makedirs(folder, exist_ok=True)
@@ -277,14 +307,14 @@ def sync(s, log=print, folder=None, api=RELEASE_API):
             if failed:
                 raise OSError('no client installer could be downloaded')
             return None
-        # Remove only what an earlier sync brought in and this one superseded, on the platforms it published:
-        # a release with no Android build (or one whose APK failed this time) leaves the older APK in place.
+        # Remove only what an earlier sync brought in and this one superseded, per platform/arch slot:
+        # updating windows-amd64 must not delete an older windows-arm64 (or android-arm64) build.
         mine = _manifest(folder)
-        renewed = {_platform(SELF_UPDATING.fullmatch(n)) for n in published}
+        renewed = {_slot(n, SELF_UPDATING.fullmatch(n)) for n in published}
         keep = []
         for n in mine:
             m = SELF_UPDATING.fullmatch(n)
-            if n in published or not m or _platform(m) not in renewed or _version(m.group(1)) >= newest:
+            if n in published or not m or _slot(n, m) not in renewed or _version(m.group(1)) >= newest:
                 keep.append(n)
                 continue
             for p in (n, n + '.sig'):

@@ -199,7 +199,8 @@ class PageSource(unittest.TestCase):
     def test_member_page(self):
         js = _static('member.js')
         sign_in = js[js.index('form.onsubmit = async e =>'):]
-        self.assertLess(sign_in.index("M.hello = await api('hello')"), sign_in.index('await renderHome()'))   # 4
+        self.assertLess(sign_in.index("const hello = await api('hello')"), sign_in.index('M.hello = hello'))
+        self.assertLess(sign_in.index('M.hello = hello'), sign_in.index('await renderHome()'))   # 4
         self.assertIn('failPage(e.message, renderHome)', js)              # 5
         self.assertIn('failPage(e.message, boot)', js)
         self.assertNotIn("h('div', {class: 'empty'}, e.message)", js)

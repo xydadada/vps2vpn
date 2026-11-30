@@ -280,6 +280,7 @@ CREATE TABLE IF NOT EXISTS devices (
 - `GET <sub>/api/devices`：请求头 `X-V2V-Device: <device_id>` 用来标出 `this_device`。`ip` 已经打码（`198.51.x.x`）。`online_ips` 是服务器现在看到的、用这个账号的地址数（没人在线是 0）。
 - `POST <sub>/api/devices/<device_id>/revoke`、`.../unrevoke`：成功 `{"ok": true}`，没有这台设备 `404 not_found`。
 - `POST <sub>/api/devices/kick-others`：就是「换订阅链接」。请求体可以带 `{"device_id": "..."}`（或用 `X-V2V-Device` 头）说明是哪一台发起的，这一台留在列表里，其他都删掉。返回 `{"ok": true, "sub_url": "https://.../s/<新 token>", "base": "/s/<新 token>/"}`。**旧链接立刻失效**，客户端要马上换上 `sub_url`。每个账号 1 小时最多 3 次（`429`，`Retry-After`）。这个计数存在内存里，面板重启后清零。
+  - 0.2.53：如果会员中心的登录密码是**通过订阅链接**设置的（拿到链接的任何人都能这样设），这次换链接会把它一起清掉，返回里多一个 `"login_cleared": true`（没清就没有这个字段；带 `request_id` 原样重发时如果那次换链接清掉了密码也会带上）。否则别人先用旧链接设个密码，换链接后再用用户名和密码登录会员中心，就能看到新链接。在会员中心用旧密码改过、注册时设的、管理员设的密码不受影响。客户端看到 `login_cleared` 可以提示「会员中心密码需要重新设置」，不看也没关系。
   - **安全重试（0.2.47 起）**：请求体加 `"request_id"`，客户端每次踢人时新生成一个随机值，至少 128 位，写成 22–128 个 `A-Z a-z 0-9 _ -` 字符（比如 16 个随机字节的 base64url 或 32 位十六进制）。格式不对返回 `400 bad_request`，这时还没有踢人。服务端在内存里记下「旧链接的 SHA-256 + `request_id` → 新链接」，保留 10 分钟。
   - 回应丢了（超时、断网）时，客户端用**同一条旧链接、同一个 `request_id`** 原样重发，拿回同一条新链接：`200 {"ok": true, "sub_url": "...", "base": "/s/<新 token>/", "replayed": true}`。不会再换一次链接，也不算进每小时 3 次。
   - 重发碰上第一次请求还没做完时，会等它做完再返回同一条新链接。
@@ -413,4 +414,16 @@ X-V2V-Device: 3f2c9a1e-7b1d-4c3e-9a55-0d1e2f3a4b5c
 
 原来的设想：
 
-没有域名时，订阅链接本身写的是 IP，服务器换 IP 后软件拉不到新订阅（`docs/logic-review.md` O-10）。vps2vpn 客户端可以存一个「备用地址」（比如会员接口返回的域名或第二个 IP），主地址连不上时用它拉订阅；或者 `api/me` 返回一个配置版本号，客户端发现变了就马上更新订阅。第三方软件做不到，只能靠管理员重新发链接，或者用域名。
+没有域名时，订阅链接本身写的是 IP，服务器换 IP 后软件拉不到新订阅（`HISTORY.md` 业务逻辑审查 O-10）。vps2vpn 客户端可以存一个「备用地址」（比如会员接口返回的域名或第二个 IP），主地址连不上时用它拉订阅；或者 `api/me` 返回一个配置版本号，客户端发现变了就马上更新订阅。第三方软件做不到，只能靠管理员重新发链接，或者用域名。
+
+## 7. 客户端安装包的分平台版本
+
+`api/me.client` 的 `version` 保留为镜像中最高版本，兼容旧客户端。
+`files` 为每个 OS 选择该平台最新可用安装包；一次发布未包含 Android 时，仍可返回已有的 Android 安装包。
+新增可选 `versions`，与 `files` 使用相同的 OS 键，值是对应文件名中的实际版本：
+
+```json
+{"version":"2.0.0","files":{"windows":"https://example.com/s/REDACTED/download/vps2vpn-rs-2.0.0-windows-amd64-setup.exe","android":"https://example.com/s/REDACTED/download/vps2vpn-rs-1.9.0-android-arm64.apk"},"versions":{"windows":"2.0.0","android":"1.9.0"}}
+```
+
+客户端应按当前 OS 对应的实际版本判断是否更新，核对 `versions[os]` 与文件名版本一致；旧面板未提供该字段时，从已校验的文件名读取版本。`notes` 仍为全局版本说明，不能作为旧平台安装包的更新说明。文件名、HTTPS 链路和此元数据都不能替代安装前的 Ed25519 验签。管理员手工填写更高版本时，既有行为仍只返回手工下载入口，此时 `files` 与 `versions` 同时为空。该接口仍只给每个 OS 一个首选构建，多 CPU 架构的完整选择留待后续能力协商。

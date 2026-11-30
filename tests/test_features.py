@@ -514,7 +514,7 @@ class ScaleHelpers(tu.Base):
     def test_slow_certificate_renewal_and_backup_upload_do_not_hold_up_quotas(self):
         # #112: ACME and Telegram can take minutes; the 20-second quota and expiry pass must go on. So can
         # asking outside servers for our public IP.
-        db.set_settings(setup_done=True, tg_backup=True, tg_token='t', tg_chat='1')
+        db.set_settings(setup_done=True, tg_backup=True, tg_token='t', tg_chat='1', tg_verified=True)
         sched = jobs.Scheduler()
         release, started = threading.Event(), []
 

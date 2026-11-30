@@ -173,12 +173,14 @@ class Base(unittest.TestCase):
             if os.path.exists(d):
                 shutil.rmtree(d)
         web._fails.clear()
+        web._admin_known.clear()
         monitor._hist = None
         abuse._last = {'at': 0, 'accounts': {}, 'coverage': []}
         notify._recent.clear()
         notify._unreachable_until[0] = 0.0
         jobs._device_events.clear()
         cores._restart_owed.clear()          # a core restart owed by an earlier test is not this one's
+        cores._pre_restore.clear()
         db.ensure_secrets()
         db.set_settings(public_host='203.0.113.7', panel_port=54321)
         certs.ensure_self_signed('203.0.113.7')

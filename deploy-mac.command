@@ -27,12 +27,30 @@ run_with_deadline() {
     done ) >/dev/null 2>&1 &
   wait "$cp"
 }
+# The installer's own last error: its die() prints "error: ..." and indents further lines by two spaces (stdin: the log).
+installer_error() {
+  sed -e $'s/\x1b\\[[0-9;]*m//g' -e 's/[[:space:]]*$//' | awk '
+    /^error:/ { n = 0; sub(/^error:[[:space:]]*/, ""); b[n++] = $0; o = 1; next }
+    o && /^  / && n < 8 { sub(/^[[:space:]]+/, ""); b[n++] = $0; next }
+    { o = 0 }
+    END { for (i = 0; i < n; i++) if (b[i] != "") print b[i] }'
+}
 safe_url() {
   local u="$1" re="$2"
   [ -n "$u" ] || return 1
   [[ "$u" != -* ]] || return 1
   [[ "$u" != *[[:space:][:cntrl:]]* ]] || return 1
   [[ "$u" =~ $re ]]
+}
+write_atomic() {
+  local dst="$1" data="$2" tmp
+  tmp=$(umask 077 && mktemp "$(dirname "$dst")/.tmp-XXXXXX") || return 1
+  if printf '%s\n' "$data" > "$tmp" && mv -f "$tmp" "$dst"; then
+    chmod 600 "$dst" 2>/dev/null || true
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
 }
 
 # What a beginner pastes into the IP prompt -> HOST, T_USER, T_PORT (same as parse_target() in deploy.py):
@@ -167,11 +185,17 @@ if [ -n "$KEY" ]; then
   fi
   OPTS+=(-i "$WORK/key" -o IdentitiesOnly=yes)
 fi
+SUDO=""; [ "$LUSER" = root ] || SUDO="sudo -n "
 RUNAS=""; [ "$LUSER" = root ] || RUNAS="sudo -n env "
 say "打包并上传，然后在服务器上安装（1-3 分钟）/ uploading and installing (1-3 minutes)"
-tar -czf "$WORK/v.tgz" --exclude=__pycache__ --exclude='*.pyc' install.sh vps2vpn || exit 1
+# A Mac's tar adds "._name" metadata files (AppleDouble) for files that carry extended attributes, which every file
+# unzipped from a download does; in vps2vpn/ they break the server's Python compile step. COPYFILE_DISABLE stops
+# that on a Mac, and the exclude also drops any that were copied in as files. Both are harmless with GNU tar.
+COPYFILE_DISABLE=1 tar -czf "$WORK/v.tgz" --exclude=__pycache__ --exclude='*.pyc' --exclude='._*' install.sh vps2vpn || exit 1
 base64 < "$WORK/v.tgz" | tr -d '\n' > "$WORK/v.b64"; echo >> "$WORK/v.b64"
-REMOTE='set -e; T=$(mktemp -d); trap '\''rm -rf "$T"'\'' EXIT; base64 -d > "$T/v.tgz"; tar -xzf "$T/v.tgz" -C "$T"; '"$RUNAS"'V2V_AUTO=1 V2V_SRC="$T/v.tgz" bash "$T/install.sh" install'
+# minimal RHEL images lack tar; CR characters out of install.sh first (Git core.autocrlf)
+NEED_TAR='command -v tar >/dev/null 2>&1 || { if command -v dnf >/dev/null 2>&1; then '"$SUDO"'dnf install -y -q tar </dev/null; elif command -v yum >/dev/null 2>&1; then '"$SUDO"'yum install -y -q tar </dev/null; fi; }'
+REMOTE='set -e; T=$(mktemp -d); trap '\''rm -rf "$T"'\'' EXIT; base64 -d > "$T/v.tgz"; '"$NEED_TAR"'; tar -xzf "$T/v.tgz" -C "$T"; tr -d '\''\r'\'' < "$T/install.sh" > "$T/i.sh"; '"$RUNAS"'V2V_AUTO=1 V2V_SRC="$T/v.tgz" bash "$T/i.sh" install'
 # the whole remote install normally takes 1-3 minutes, a slow VPS ten
 DEADLINE=${V2V_INSTALL_DEADLINE:-1800}
 case "$DEADLINE" in ''|*[!0-9]*|0) DEADLINE=1800 ;; esac
@@ -181,16 +205,20 @@ run_with_deadline "$DEADLINE" ssh "${OPTS[@]}" -- "$LUSER@$HOST" "$REMOTE" < "$W
 rc=${PIPESTATUS[0]}
 if [ -f "$STALL" ]; then
   rm -f "$WORK/log"
-  say "安装超过 $(( (DEADLINE + 59) / 60 )) 分钟还没有结束，已断开本机的连接。服务器上的安装可能还在进行：请等几分钟，再登录服务器运行  vps2vpn info  查看结果；不要马上重新部署。"
+  say "安装超过 $(( (DEADLINE + 59) / 60 )) 分钟还没有结束，已断开本机的连接。服务器上的安装可能还在进行：请等几分钟，再登录服务器运行  vps2vpn info  查看结果；不要马上重新部署。安装日志在服务器的 /var/log/vps2vpn-install.log。"
   echo "The install took longer than $(( (DEADLINE + 59) / 60 )) minutes, so this computer disconnected. It may still be running on the server: wait a few minutes, then log in and run  vps2vpn info ; do not deploy again right away."
   exit 1
 fi
 B64=$(grep '^V2V_RESULT:' "$WORK/log" | tail -1 | cut -d: -f2 | tr -d '\r\n ')
 # cloud images (AWS and others) answer root logins with: Please login as the user "ubuntu" rather than ...
 WANT=$(grep -o 'login as the user "[a-z_][a-z0-9_.-]*"' "$WORK/log" | head -1 | cut -d'"' -f2)
+WHY=$(installer_error < "$WORK/log")
 rm -f "$WORK/log"
 if [ "$rc" -ne 0 ] || [ -z "$B64" ]; then
   say "出错了 / something went wrong (exit $rc)."
+  if [ -n "$WHY" ]; then echo "安装没有完成 / the installer stopped:"; printf '%s\n' "$WHY" | sed 's/^/  /'; echo; fi
+  case "$WHY" in *"newer than the"*) echo "-> 请下载最新的部署工具再运行。/ download the latest deploy tool and run it again."; echo ;; esac
+  echo "安装日志在服务器的 /var/log/vps2vpn-install.log / the server keeps the install log there."
   if [ -n "$WANT" ] && [ "$WANT" != "$LUSER" ]; then
     echo "-> 服务器要求用 $WANT 登录：重新运行，用户名填 $WANT / log in as \"$WANT\" instead of \"$LUSER\""
   fi
@@ -203,7 +231,8 @@ if [ "$rc" -ne 0 ] || [ -z "$B64" ]; then
 fi
 
 # Save the login next to the other servers (only on this computer), keeping an older password on upgrades.
-REC="$REC_DIR/$(printf '%s' "$HOST" | tr -c 'A-Za-z0-9._-' '_').json"
+REC_KEY="$HOST"; [ "$PORT" -eq 22 ] || REC_KEY="${HOST}__${PORT}"
+REC="$REC_DIR/$(printf '%s' "$REC_KEY" | tr -c 'A-Za-z0-9._-' '_').json"
 JSON=$(printf '%s' "$B64" | base64 -d 2>/dev/null || printf '%s' "$B64" | base64 -D)
 OLD="{}"; [ -f "$REC" ] && OLD=$(cat "$REC")
 # osascript's JavaScript reads JSON on every Mac without extra software; pass data via env vars (never argv)
@@ -218,7 +247,8 @@ MERGED=$(V2V_OLD="$OLD" V2V_JSON="$JSON" V2V_HOST="$HOST" V2V_USER="$LUSER" V2V_
   ObjC.import("Foundation");
   function env(k){var v=$.NSProcessInfo.processInfo.environment.objectForKey(k);return v?ObjC.unwrap(v):""}
   function run(){
-    var o=JSON.parse(env("V2V_OLD")),r=JSON.parse(env("V2V_JSON")),x=r.auto||{};
+    var o=JSON.parse(env("V2V_OLD"));if(!o||typeof o!=="object"||Array.isArray(o))o={};
+    var r=JSON.parse(env("V2V_JSON")),x=r.auto||{};
     ["panel","pin","join_code","name","user","sub_url","qr_url","links","checks","ai"].forEach(function(k){if(x[k]!=null)o[k]=x[k]});
     if(x.admin_password){o.admin_user=x.admin_user;o.admin_password=x.admin_password}
     o.host=env("V2V_HOST");o.ssh_user=env("V2V_USER");o.ssh_port=+env("V2V_PORT");o.cloud=r.cloud||"";o.cloud_firewall=r.cloud_firewall||"";
@@ -226,8 +256,16 @@ MERGED=$(V2V_OLD="$OLD" V2V_JSON="$JSON" V2V_HOST="$HOST" V2V_USER="$LUSER" V2V_
     return JSON.stringify(o,null,2)
   }
 ' 2>/dev/null)
-if [ -n "$MERGED" ]; then (umask 077; printf '%s\n' "$MERGED" > "$REC")
-else (umask 077; printf '%s\n' "$JSON" > "$REC"); echo "登录信息保存在 $REC"; MERGED="$OLD"; fi
+if [ -n "$MERGED" ]; then
+  write_atomic "$REC" "$MERGED" || echo "警告：保存登录信息失败（$REC）/ could not save $REC"
+elif [ ! -f "$REC" ]; then
+  write_atomic "$REC" "$JSON" || true
+  echo "登录信息保存在 $REC"
+  MERGED="$OLD"
+else
+  echo "保留原有的登录信息（$REC）/ kept existing record $REC"
+  MERGED="$OLD"
+fi
 
 PANEL=$(read_json "$MERGED" .panel)
 SUB=$(read_json "$MERGED" .sub_url)
@@ -294,6 +332,8 @@ if [ -n "$PW" ]; then
   command -v pbcopy >/dev/null && printf '%s' "$PW" | pbcopy
 else
   echo "用户名和密码：用你自己设置的那个。"
+  # set up before (a deploy that was cut off, or the web wizard): this computer has no password for it
+  echo "这台电脑上没有保存这台服务器的面板密码。忘了的话，登录服务器运行  sudo vps2vpn reset-password  设一个新密码。"
 fi
 echo "浏览器若提示「不安全」，点「高级 → 继续访问」即可（照样加密）。"
 echo

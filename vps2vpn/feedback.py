@@ -131,11 +131,13 @@ def clean(d, u):
 
 
 # --- storing ---------------------------------------------------------------------------------------------------
-def add(u, d, now=None):
+def add(u, d, now=None, auth_guard=None):
     """Store one; returns its id. Raises Refused (bad input, or 429 too often)."""
     row = clean(d, u)
     now = int(now or time.time())
     with db.transaction() as c:
+        if auth_guard is not None:
+            auth_guard()
         times = [r[0] for r in c.execute('SELECT created_at FROM feedback WHERE user_id=? AND created_at>? '
                                          'ORDER BY created_at', (u['id'], now - 86400))]
         if times and now - times[-1] < GAP:
@@ -159,9 +161,11 @@ def prune(now=None):
 
 
 # --- what the member sees -----------------------------------------------------------------------------------------
-def for_member(uid, mark_seen=True):
+def for_member(uid, mark_seen=True, auth_guard=None):
     """Up to 10, unread replies first, without logs. Only returned replies become read."""
     with db.transaction() as c:
+        if auth_guard is not None:
+            auth_guard()
         rows = db.q('SELECT id, created_at, text, status, answer, answered_at FROM feedback WHERE user_id=? '
                     'ORDER BY seen, id DESC LIMIT 10', (uid,))
         if mark_seen:
