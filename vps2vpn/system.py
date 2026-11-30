@@ -38,12 +38,33 @@ def unit_active(unit):
 
 
 # --- kernel network tuning ----------------------------------------------------------
+CGROUP_MEMORY_LIMITS = ('/sys/fs/cgroup/memory.max',                       # cgroup v2 (a container's own root)
+                        '/sys/fs/cgroup/memory/memory.limit_in_bytes')     # cgroup v1
+
+
+def _cgroup_limit_mb(files=CGROUP_MEMORY_LIMITS):
+    """A container's memory limit in MB, or None. "max" or a huge v1 value means no limit."""
+    for name in files:
+        try:
+            with open(name) as f:
+                raw = f.read().strip()
+        except OSError:
+            continue
+        if raw.isdigit() and 0 < int(raw) < (1 << 50):
+            return int(raw) >> 20
+    return None
+
+
 def mem_total_mb():
+    """Memory this server may really use: the host's RAM, or a container's limit when that is smaller
+    (inside a container /proc/meminfo shows the whole host)."""
     try:
         with open('/proc/meminfo') as f:
-            return int(re.search(r'MemTotal:\s+(\d+)', f.read()).group(1)) // 1024
+            total = int(re.search(r'MemTotal:\s+(\d+)', f.read()).group(1)) // 1024
     except (OSError, AttributeError):
-        return 1024
+        total = 1024
+    limit = _cgroup_limit_mb()
+    return max(64, min(total, limit)) if limit else total
 
 
 def sysctl_text(mem_mb=None):
@@ -522,22 +543,30 @@ def health():
         out['mem_used'] = (mi['MemTotal'] - mi.get('MemAvailable', mi['MemFree'])) * 1024
         with open('/proc/uptime') as f:
             out['uptime'] = int(float(f.read().split()[0]))
-        ifaces = net_counters()
-        rx = sum(v[0] for v in ifaces.values())
-        tx = sum(v[1] for v in ifaces.values())
-        out['net_ifaces'] = ifaces
-        now = time.monotonic()      # a wall clock stepped back by NTP would freeze the rates
         with _net_lock:
-            if _last_net:
+            # Read and compare under one lock: a sample taken earlier must not be stored after a newer one.
+            ifaces = net_counters()
+            now = time.monotonic()      # a wall clock stepped back by NTP would freeze the rates
+            rx = sum(v[0] for v in ifaces.values())
+            tx = sum(v[1] for v in ifaces.values())
+            out['net_ifaces'] = ifaces
+            last = _last_net.get('ifaces')
+            if last is not None:
                 dt = now - _last_net['t']
                 if dt >= 0.5:
-                    rx_rate = int(max(0, rx - _last_net['rx']) / dt)
-                    tx_rate = int(max(0, tx - _last_net['tx']) / dt)
-                    _last_net.update(t=now, rx=rx, tx=tx, rx_rate=rx_rate, tx_rate=tx_rate)
+                    # Only interfaces seen both times, and only counters that went up: one going away or a
+                    # new one with everything it carried since boot is not traffic of these few seconds.
+                    drx = dtx = 0
+                    for name, (r, t) in ifaces.items():
+                        prev = last.get(name)
+                        if prev:
+                            drx += max(0, r - prev[0])
+                            dtx += max(0, t - prev[1])
+                    _last_net.update(t=now, ifaces=ifaces, rx_rate=int(drx / dt), tx_rate=int(dtx / dt))
                 out['rx_rate'] = _last_net.get('rx_rate', 0)
                 out['tx_rate'] = _last_net.get('tx_rate', 0)
             else:
-                _last_net.update(t=now, rx=rx, tx=tx, rx_rate=0, tx_rate=0)
+                _last_net.update(t=now, ifaces=ifaces, rx_rate=0, tx_rate=0)
         out['rx_total'], out['tx_total'] = rx, tx
         st = os.statvfs('/')
         out['disk_total'] = st.f_blocks * st.f_frsize
@@ -546,6 +575,16 @@ def health():
         pass
     out['bbr'] = bbr_active()
     return out
+
+
+def boot_id():
+    """This boot's random id: interface counters restart with it. Kept private, never shown or sent."""
+    try:
+        with open('/proc/sys/kernel/random/boot_id') as f:
+            value = f.read().strip()
+        return value if 0 < len(value) <= 64 else None
+    except OSError:
+        return None
 
 
 def _is_virtual_iface(name):
