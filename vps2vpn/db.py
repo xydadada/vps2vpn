@@ -111,7 +111,9 @@ MIGRATIONS = {
                 ('speed_mbps', 'REAL NOT NULL DEFAULT 0'),
                 ('throttle_mbps', 'REAL NOT NULL DEFAULT 0')],
     'requests': [('asked_gb', 'REAL NOT NULL DEFAULT 0')],         # what the member asked for, when the admin
-}                                                                    # approved a different amount (0 = as asked)
+                                                                     # approved a different amount (0 = as asked)
+    'feedback': [('request_id', "TEXT NOT NULL DEFAULT ''")],     # the app's id for one report: a retry is not a 2nd
+}
 
 MAIN_SERVER = 'main'        # this server in an account's server list; joined servers use their own ids
 SERVER_ID_RE = re.compile(r'[0-9a-z]{1,16}')
@@ -307,6 +309,8 @@ def connect():
                         _conn.execute('ALTER TABLE %s ADD COLUMN %s %s' % (table, name, decl))
             _conn.execute('CREATE INDEX IF NOT EXISTS idx_users_invited_by ON users(invited_by)')
             _conn.execute('CREATE INDEX IF NOT EXISTS idx_users_remote_id ON users(remote_id)')
+            _conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_request ON feedback(user_id, request_id) "
+                          "WHERE request_id != ''")
         return _conn
 
 

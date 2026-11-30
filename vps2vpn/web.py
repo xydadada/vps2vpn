@@ -2038,8 +2038,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json({'ok': True}, headers=headers)
         if u is None:
             return self.json({'error': 'login required', 'code': 'login_required'}, 401)
-        if api == 'feedback':
-            return self.member_feedback(method, s, u, by_link)
+        if api in ('feedback', 'feedback/seen'):
+            return self.member_feedback(method, s, u, by_link, seen=api == 'feedback/seen')
         if api == 'device' or api == 'devices' or api.startswith('devices/'):
             return self.member_devices(method, api, s, u, by_link)
         if api == 'logout' and not by_link:
@@ -2191,12 +2191,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 left -= len(chunk)
 
-    def member_feedback(self, method, s, u, by_link):
-        """GET: this account's last 10 with the admin's answers. POST: send one (docs/phase2-api.md section 1)."""
+    def member_feedback(self, method, s, u, by_link, seen=False):
+        """GET: this account's last 10 with the admin's answers (?peek=1: without marking them read). POST: send
+        one (docs/phase2-api.md section 1). POST feedback/seen {"ids": [...]}: the app showed those replies."""
         if not feedback.on(s):
             return self.json({'error': 'feedback is turned off', 'code': 'feature_off'}, 503)
+        if seen:
+            if method != 'POST':
+                return self.json({'error': 'POST only', 'code': 'post_only'}, 405)
+            try:
+                d = self.body_json()
+            except _BadRequest as e:
+                return self.json({'error': str(e)[:120], 'code': 'bad_request'}, 400)
+            ids = d.get('ids') if isinstance(d, dict) else None
+            if not isinstance(ids, list):
+                return self.json({'error': 'ids must be a list', 'code': 'bad_request'}, 400)
+            n = feedback.mark_seen(u['id'], ids, auth_guard=self._member_write_guard(u, by_link))
+            return self.json({'ok': True, 'marked': n})
         if method == 'GET':
-            return self.json({'items': feedback.for_member(u['id'], auth_guard=self._member_write_guard(u, by_link))})
+            peek = self.query.get('peek') == '1'
+            return self.json({'items': feedback.for_member(u['id'], mark_seen=not peek,
+                                                           auth_guard=self._member_write_guard(u, by_link))})
         if method != 'POST':
             return self.json({'error': 'POST only', 'code': 'post_only'}, 405)
         # read up to the usual 4 MB first, so the app gets the 413 (closing on an unread body loses the answer)
@@ -2350,7 +2365,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'client': client_info(s, dl_url),
             # switches for our own app; an app that finds no key keeps that feature off, so older panels are safe
             'features': {'traffic_rank': s.get('client_traffic_rank') is True,   # a hand-edited backup's "false" stays off
-                         'node_status': nodestatus.on(s), 'feedback': feedback.on(s), 'devices': devices.on(s)},
+                         'node_status': nodestatus.on(s), 'feedback': feedback.on(s), 'devices': devices.on(s),
+                         # peek + feedback/seen (#221) and request_id on POST (#207)
+                         'feedback_receipts': feedback.on(s)},
             # a paused account's subscription has no servers, so neither does this list
             **({'nodes': nodestatus.for_member(s, u) if u['enabled'] else []} if nodestatus.on(s) else {}),
             **({'feedback_unread': feedback.unread(u['id'])} if feedback.on(s) else {}),
