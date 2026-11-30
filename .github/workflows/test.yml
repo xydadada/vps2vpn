@@ -1,14 +1,26 @@
 name: test
 on:
   push:
+    branches: ['**']   # not tags: release.yml runs the suite on a tag itself
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
   workflow_dispatch:
   workflow_call:     # release.yml runs the whole suite on the tagged commit before it publishes anything
 permissions:
   contents: read
 
+# Runner slots are shared by every branch of both repositories, and a run spends far longer waiting for one
+# than running. A newer push to the same branch or PR cancels the older run, except on main and tags.
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+
+# A PR from a branch of this repository already has the push run on the same commit, whose checks show on
+# the PR, so its pull_request run skips every job. A PR from a fork has no push run here and runs in full.
 jobs:
   unit:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-22.04
     strategy:
       matrix:
@@ -21,24 +33,22 @@ jobs:
       - run: python -m unittest discover -s tests -t . -v
       - run: python -m compileall -q vps2vpn tools deploy
 
-  lint:
+  e2e:
+    # lint, then real servers (Xray, Hysteria 2) and real clients (mihomo, sing-box) on one machine
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: shellcheck -S warning install.sh deploy-mac.command tests/vps_acceptance.sh tests/container_install.sh
-      - run: node --check vps2vpn/static/app.js && node --check vps2vpn/static/kit.js && node --check vps2vpn/static/member.js
+      - name: Lint shell scripts
+        run: shellcheck -S warning install.sh deploy-mac.command tests/vps_acceptance.sh tests/container_install.sh
+      - name: Lint panel scripts
+        run: node --check vps2vpn/static/app.js && node --check vps2vpn/static/kit.js && node --check vps2vpn/static/member.js
       - name: PowerShell deployer parses and builds its window
         shell: pwsh
         run: |
           $e = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/deploy/deploy.ps1", [ref]$null, [ref]$e)
           if ($e) { $e; exit 1 }
-
-  e2e:
-    # real servers (Xray, Hysteria 2) and real clients (mihomo, sing-box) on one machine
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
       - name: Download pinned cores and clients
         run: |
           set -e
@@ -67,6 +77,7 @@ jobs:
 
   install:
     # the real installer on a fresh Ubuntu runner, then the acceptance checks
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -87,14 +98,23 @@ jobs:
 
   install-distros:
     # the real installer in a container per distro people rent VPSes with, systemd as PID 1:
-    # fresh install, panel answers on its port, upgrade snapshot keeps the database, rollback, reinstall
+    # fresh install, panel answers on its port, upgrade snapshot keeps the database, rollback, reinstall.
+    # Each distro takes 1-3 minutes, so a few share one runner: fewer slots to wait for. Every distro runs
+    # even when an earlier one in the group fails.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        image: ['debian:11', 'debian:12', 'ubuntu:20.04', 'ubuntu:22.04', 'ubuntu:24.04',
-                'almalinux:9', 'rockylinux/rockylinux:8']
+        images: ['debian:11 debian:12', 'ubuntu:20.04 ubuntu:22.04 ubuntu:24.04', 'almalinux:9 rockylinux/rockylinux:8']
     steps:
       - uses: actions/checkout@v4
-      - run: bash tests/container_install.sh '${{ matrix.image }}'
+      - name: Install in each distro
+        run: |
+          failed=''
+          for image in ${{ matrix.images }}; do
+            echo "::notice::$image"
+            bash tests/container_install.sh "$image" || failed="$failed $image"
+          done
+          [ -z "$failed" ] || { echo "::error::failed on:$failed"; exit 1; }

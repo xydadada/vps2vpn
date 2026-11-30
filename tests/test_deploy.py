@@ -380,7 +380,7 @@ class Installer(unittest.TestCase):
                   'LIB="$ROOTDIR/lib"; VAR="$ROOTDIR/var"; SNAPS="$VAR/upgrade-snapshots"\n' + body)
         e = dict(os.environ, FIX=_posix(self.fix), STUBS=_posix(self.stubs), INSTALL=_posix(INSTALL_SH),
                  ROOTDIR=_posix(self.root))
-        for k in ('V2V_REF', 'V2V_BRANCH', 'V2V_ALLOW_DOWNGRADE'):
+        for k in ('V2V_REF', 'V2V_BRANCH', 'V2V_ALLOW_DOWNGRADE', 'V2V_ALLOW_UNVERIFIED'):
             e.pop(k, None)
         e.update(env)
         p = subprocess.run([TEST_BASH, '-c', script], env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -450,7 +450,13 @@ class Installer(unittest.TestCase):
         self.api('v9.9.9')
         self.put('v9.9.9.tar.gz', _code_tarball('9.9.9', 'vps2vpn-9.9.9'))
         self.put('main.tar.gz', _code_tarball('0.0.1', 'vps2vpn-main'))
+        # 0.2.53: not without being asked for, and nothing is unpacked then
         rc, out = self.sh(self.FETCH)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn('V2V_ALLOW_UNVERIFIED=1', out)
+        self.assertFalse(os.path.exists(os.path.join(self.root, 't', 'vps2vpn')))
+        self.assertNotIn('https://github.com/xydadada/vps2vpn/archive/refs/tags/v9.9.9.tar.gz', self.urls())
+        rc, out = self.sh(self.FETCH, V2V_ALLOW_UNVERIFIED='1')
         self.assertEqual(rc, 0, out)
         self.assertIn("VERSION = '9.9.9'", out)
         self.assertIn('UNVERIFIED', out)
@@ -462,11 +468,17 @@ class Installer(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn('pinned release ' + self.pinned, out)
         self.assertIn('checksum OK', out)
-        # nothing published at all: the old behaviour (main), loudly unverified
+        # nothing published at all (or the download failed): refused, unless unverified code is asked for
         shutil.rmtree(self.files)
         os.makedirs(self.files)
         self.put('main.tar.gz', _code_tarball('0.0.1', 'vps2vpn-main'))
         rc, out = self.sh(self.FETCH)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn('nothing was installed', out)
+        self.assertIn('V2V_ALLOW_UNVERIFIED=1', out)
+        self.assertFalse(os.path.exists(os.path.join(self.root, 't', 'vps2vpn')))
+        self.assertNotIn('https://github.com/xydadada/vps2vpn/archive/refs/heads/main.tar.gz', self.urls())
+        rc, out = self.sh(self.FETCH, V2V_ALLOW_UNVERIFIED='1')
         self.assertEqual(rc, 0, out)
         self.assertIn("VERSION = '0.0.1'", out)
         self.assertIn('installing the main branch, UNVERIFIED', out)
@@ -1066,10 +1078,10 @@ class InstallerCodeSource(unittest.TestCase):
     def setUp(self):
         with open(INSTALL_SH, encoding='utf-8') as f:
             sh = f.read()
-        start = sh.index('install_app() {')
+        start = sh.index('stage_app() {')
         end = sh.index('    fetch_panel_code "$tmp"\n  fi\n', start) + len('    fetch_panel_code "$tmp"\n  fi\n')
         self.snippet = ('set -eu\n_TMPDIRS=()\nsay() { echo "SAY: $*"; }\nfetch_panel_code() { echo FETCH; }\n'
-                        + sh[start:end] + '}\ninstall_app\n')
+                        + sh[start:end] + '}\nstage_app\n')
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir, True)
         os.makedirs(os.path.join(self.dir, 'vps2vpn'))

@@ -54,11 +54,12 @@ Buy a VPS, click once, get your own private VPN. ([English below](#english))
 #### 方法 1：电脑上一键部署（最傻瓜）
 
 1. 下载本项目：打开 [Releases 页面](https://github.com/xydadada/vps2vpn/releases/latest)，下载 **Source code (zip)**（或者 GitHub 页面上 Code → Download ZIP），**先解压**（Windows：右键 → 全部解压缩），别直接在压缩包里双击。
-2. **Windows**：双击 `deploy-windows.bat`，弹出一个窗口。**什么都不用另外装**（用的是 Windows 10/11 自带的 PowerShell、tar 和 ssh）。
+2. **Windows**：双击 `deploy-windows.bat`，弹出一个窗口。**不需要安装 Python**，工具使用 Windows 10/11 的 PowerShell、tar 和 OpenSSH 客户端。如果提示找不到 ssh，先在 Windows「可选功能」中添加「OpenSSH 客户端」。
    **macOS**：双击 `deploy-mac.command`（第一次可能要右键 → 打开）。Linux：`bash deploy-mac.command`。
 3. 填服务器 IP，把云厂商给你的 **SSH 密钥文件拖进窗口**（整个 `.ssh` 文件夹拖进去也行，会自动找到私钥），或者填 root 密码，点「一键部署」。
    - 用户名一般不用改：亚马逊等服务器不让 root 登录、要求用 `ubuntu` 之类的用户时，部署工具会自动换成它（Mac 上没有 Python 时只会提示你改成什么）。
    - PuTTY 的 `.ppk` 密钥要先用 PuTTYgen 转成 OpenSSH 格式；设了密码保护的密钥不能用，部署工具会直接告诉你。
+   - Windows 密码登录需要 **OpenSSH 8.4 或更新版本**；版本过旧时，按部署器提示更新，或改用 SSH 密钥文件。密钥登录不受这个版本要求限制。
 4. 等一两分钟，**剩下的全自动**：
    - 管理员账号和你的第一个 VPN 账号自动建好（不用再走设置向导）；
    - 自动检测你电脑上的 VPN 软件（Clash Verge、FlClash、Mihomo Party 等），**自动打开它并导入**，分流规则（国内直连、国外走代理）已经写好；没装的话给你下载链接；手机导入：网页版窗口里直接有二维码，Windows 窗口里点「手机扫码（打开订阅页）」，用手机扫页面上的二维码；
@@ -262,7 +263,7 @@ bash "$(ls -d /var/lib/vps2vpn/upgrade-snapshots/*-v*/ | tail -1)restore.sh"   #
 3. 在 App 里换个协议试试。晚高峰 UDP 常被限速，这时 VLESS + REALITY（TCP）更稳；反过来 TCP 卡时试 Hysteria 2。
 4. 某个端口被运营商封了：在「协议与设置」或总览页的提醒里点「换一个端口」，换到新的随机端口。然后在云厂商防火墙放行新端口，让大家更新一下订阅。
 5. UDP 整个被封时，可以在「协议与设置」里给 Hysteria 2 设一个混淆密码。
-6. 服务器的公网 IP 变了：会自动发现，两次确认后把订阅改成新 IP，App 下次更新订阅就好了。
+6. 主服务器的公网 IP 变了：未配置域名时，服务端会自动发现，两次确认后更新服务器地址，但**旧 IP 的链接无法获取更新，需要重新发送新的订阅链接和会员中心地址**。使用域名时，先把域名解析改到新 IP，再更新订阅。详见[主服务器换机器](docs/move-main-server.md#换-ip-也是同样的道理)。
 
 使用 vps2vpn 客户端时，有两个以上使用者报告同一条线路连不上，总览页会提示，Telegram 也会告诉你。
 
@@ -362,7 +363,7 @@ bash "$(ls -d /var/lib/vps2vpn/upgrade-snapshots/*-v*/ | tail -1)restore.sh"   #
 - 概览：实时速度、在线数、内存、负载、30 天流量图、服务状态，服务器 24 小时 CPU / 内存 / 网络曲线（重启也不丢）。
 - 备份 / 恢复（一个 JSON 文件），修改管理员密码，查看日志；每天自动备份，保留 14 天。
 - **一键体检**：逐项检查服务、伪装网站、证书、BBR、UDP 缓冲、时间同步、IP 是否变了、服务器能否上外网、磁盘内存、规则更新，每一项不正常都直接告诉你怎么修。
-- **自动看护**：代理挂了自动拉起；云服务器换了公网 IP，两次确认后自动把订阅改成新 IP。
+- **自动看护**：代理挂了自动拉起；未配置域名的云服务器换了公网 IP，两次确认后自动更新服务器地址。主服务器直接使用 IP 的订阅链接仍需重新发送；使用域名时需更新域名解析。
 - **Telegram 告警和命令**：见 [Telegram 机器人](#telegram-机器人)。
 - 可选同时提供 **IPv6 节点**：IPv4 线路卡的时候换着用。
 - **线路优先顺序**：可选「TCP 优先」，订阅里每台服务器先用 Reality（TCP），再用 Hysteria 2 / TUIC（UDP），适合 UDP 常被限速的网络。
@@ -473,7 +474,7 @@ MIT
 1. **Server**: Ubuntu 22.04/24.04 or Debian 12 is easiest (RHEL family, Fedora, openSUSE and Arch work too), x86_64 or arm64, 512 MB RAM is enough. For Claude/ChatGPT pick the US, Japan, Singapore, the UK or Australia; Hong Kong does not work for them.
 2. **Open these ports in your provider's firewall**: the panel's TCP port (random, 40001–60000, shown at install), TCP 80 (certificates), TCP 443 (REALITY), UDP 443 and UDP 20000-40000 (Hysteria 2), UDP 8443 (TUIC). `vps2vpn info` prints the exact list.
 3. **Install** – pick one:
-   - *From your computer:* download the repo (Releases → Source code (zip)) and double-click `deploy-windows.bat` (Windows 10/11, nothing to install) or `deploy-mac.command` (macOS/Linux). Type the server IP, drag in the SSH key file (or the whole `.ssh` folder, or type the root password), click **Deploy**. It creates the admin and the first user, tests the ports from outside and imports the profile into your VPN app.
+   - *From your computer:* download the repo (Releases → Source code (zip)) and double-click `deploy-windows.bat` (Windows 10/11, no Python required) or `deploy-mac.command` (macOS/Linux). Type the server IP, drag in the SSH key file (or the whole `.ssh` folder, or type the root password), click **Deploy**. It creates the admin and the first user, tests the ports from outside and imports the profile into your VPN app. Windows uses PowerShell, tar and the OpenSSH client; if ssh is missing, add "OpenSSH Client" in Windows Optional Features. Password sign-in requires **OpenSSH 8.4 or newer**: follow the deployer's update prompt or use an SSH key file, which does not have this version requirement.
    - *On the server, as root (`sudo -i` first):* `bash <(curl -fsSL https://raw.githubusercontent.com/xydadada/vps2vpn/main/install.sh)`
    - *From a checkout:* `sudo bash install.sh`
 4. **First login**: open the full link it prints (`https://<server-ip>:<port>/<random path>/?setup=...`; lost it: `vps2vpn info`), accept the self-signed certificate warning, set an admin password, click **Build my VPN**, scan the QR code.
@@ -511,6 +512,7 @@ Health & upkeep → Telegram alerts: create a bot with @BotFather, paste the tok
 ### Troubleshooting
 
 - *Cannot connect*: run the health check (panel or `vps2vpn doctor`), check every port in the cloud firewall (TCP and UDP separately), try the other protocol in the app, use "Use another port" for a blocked port (then open it in the cloud firewall and refresh subscriptions), or set a Hysteria 2 obfuscation password when UDP is blocked.
+- *Main server IP changed*: without a configured domain, the server detects the change and updates its address after two matching checks. Send each user a new subscription link and member-center address; links using the old IP cannot fetch an update. If the links use a domain, point its DNS records to the new IP before refreshing subscriptions. See [Moving the main server](docs/move-main-server.md#换-ip-也是同样的道理).
 - *Certificate*: Let's Encrypt works without a domain (IP certificates, ~6 days, renewed automatically) once TCP 80 is open; retry with `vps2vpn cert`. With the self-signed fallback the browser warns and generic subscription links use plain HTTP, exposing the links and account credentials to interception or modification. Open TCP 80 and retry obtaining a trusted certificate.
 - *Traffic*: upload + download per user, counted by the proxy cores every 20 s; joined servers report into the same quota. The server's monthly figure is the network card total and is closer to the provider's bill.
 - *AI check*: tests claude.ai, the Claude API, ChatGPT and Gemini from the server (panel, Telegram `/ai`, daily). A hint, not a promise about account bans.
@@ -519,7 +521,7 @@ Health & upkeep → Telegram alerts: create a bot with @BotFather, paste the tok
 
 ### Tested
 
-699 offline tests, `tests/e2e_local.py` with real Xray/Hysteria/sing-box servers and real mihomo/sing-box clients (54 checks), and `tests/vps_acceptance.sh` on a real server. Xray is pinned to **v26.3.27** because v26.10.21+ rejects REALITY logins from mihomo 1.19.34 and sing-box 1.14.4.
+749 offline tests, `tests/e2e_local.py` with real Xray/Hysteria/sing-box servers and real mihomo/sing-box clients (54 checks), and `tests/vps_acceptance.sh` on a real server. Xray is pinned to **v26.3.27** because v26.10.21+ rejects REALITY logins from mihomo 1.19.34 and sing-box 1.14.4.
 
 Standard-library Python panel: no Docker, no database server, no third-party scripts in the browser.
 

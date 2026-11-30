@@ -38,8 +38,28 @@ def _serial(fn):
     return run
 
 
+def _write(fn):
+    """Keep the business lock before the DB lock, and check authority in the write transaction.
+
+    auth_guard is optional for internal/admin callers. HTTP member callers supply a callback which raises
+    StaleAuthorization when the cookie or link used to start the request has since been revoked.
+    """
+    @functools.wraps(fn)
+    def run(*a, **kw):
+        guard = kw.pop('auth_guard', None)
+        with _lock, db.transaction():
+            if guard is not None:
+                guard()
+            return fn(*a, **kw)
+    return run
+
+
 class Refused(ValueError):
     """A rule said no; the message is shown to the person."""
+
+
+class StaleAuthorization(Refused):
+    """The request lost its authority before its write could be committed."""
 
 
 class CodeRefused(Refused):
@@ -224,7 +244,7 @@ def _num(v, low, high, label, integer=False):
     return n
 
 
-@_serial
+@_write
 def create_invite(kind, quota_gb, valid_days, max_uses=1, inviter=0, expire_days=0, reset_day=0, note='',
                   by_member=False, now=None, servers='', speed_mbps=0, throttle_mbps=0):
     now = time.time() if now is None else now
@@ -273,7 +293,7 @@ def create_invite(kind, quota_gb, valid_days, max_uses=1, inviter=0, expire_days
     return rec
 
 
-@_serial
+@_write
 def revoke_invite(iid, by_member=None):
     inv = db.invite(iid)
     if not inv or (by_member is not None and inv['inviter'] != by_member):
@@ -299,46 +319,65 @@ def check_password(pw):
     return pw
 
 
-@_serial
-def register(code, name, password, now=None):
-    """Use an invite code to create an account with a member-centre login. Returns the new user id."""
-    now = time.time() if now is None else now
-    inv = db.invite_by_code(normalize(code))
-    if not inv or not _live(inv, now):
+def _register(code, name, password, now=None, make_session=False):
+    norm = normalize(code)
+    pre_t = time.time() if now is None else now
+    pre_inv = db.invite_by_code(norm) if norm else None
+    if not pre_inv or not _live(pre_inv, pre_t):
         raise CodeRefused('invite code is wrong, used up or expired')
     name = check_name(name)
     password = check_password(password)
-    fields = {'login_hash': secure.hash_password(password)}
-    if inv['kind'] == 'member':
-        inviter = db.user(inv['inviter'])
-        if not inviter or not _active(inviter, now):
-            raise Refused('the person who invited you can no longer invite; the code is void')
-        # This use is already counted in `reserved`; turning it into a deduction is neutral, so the books
-        # still balance unless the inviter's quota was lowered or burned past their kept allowance.
-        room = _room(inviter, now, keep=0.0)
-        if room is None or room < -1e-9:
-            raise Refused("the inviter's quota has run short; the code is void")
-        fields.update(invited_by=inviter['id'], invite_deduct=inv['quota_gb'])
-        expire_at = inviter['expire_at']
-        if not expire_at and inviter.get('expire_after_days'):
-            # The inviter's "N days from first use" has not started. Without this the invitee would have no
-            # end at all while the inviter never connects; it gets the same N days from its own first use,
-            # and the inviter's date replaces it once the inviter's clock starts (propagate_lifetime).
-            fields['expire_after_days'] = inviter['expire_after_days']
-    else:
-        expire_at = int(now + inv['expire_days'] * 86400) if inv['expire_days'] else 0
-    src = inviter if inv['kind'] == 'member' else inv     # the inviter's limits now: the admin may have tightened them
-    fields.update(servers=src['servers'] or '', speed_mbps=src['speed_mbps'] or 0, throttle_mbps=src['throttle_mbps'] or 0)
-    # in the panel's language (the panel shows a pre-0.2.50 English one in Chinese too)
-    note = ('invite %s' if db.settings()['language'] == 'en' else '邀请码 %s') % inv['code'] + (
-        ' · ' + inv['note'] if inv['note'] else '')
-    with db.transaction():
-        uid = db.add_user(name, inv['quota_gb'], expire_at, src['reset_day'], note[:200], **fields)
-        used = [x for x in inv['used_by'].split(',') if x] + [str(uid)]
-        db.update_invite(inv['id'], uses=inv['uses'] + 1, used_by=','.join(used),
-                         status='used' if inv['uses'] + 1 >= inv['max_uses'] else 'unused')
-        db.add_event('register', uid, '%s via %s' % (name, inv['code']))
-    return uid
+    login_hash = secure.hash_password(password)     # slow PBKDF2: outside locks and transactions
+    with _lock:
+        with db.transaction():
+            t = time.time() if now is None else now
+            inv = db.invite_by_code(norm)
+            if not inv or not _live(inv, t):
+                raise CodeRefused('invite code is wrong, used up or expired')
+            if db.user_by_name(name):
+                raise Refused('that name is taken, pick another')
+            fields = {'login_hash': login_hash}
+            if inv['kind'] == 'member':
+                inviter = db.user(inv['inviter'])
+                if not inviter or not _active(inviter, t):
+                    raise Refused('the person who invited you can no longer invite; the code is void')
+                # This use is already counted in `reserved`; turning it into a deduction is neutral, so the books
+                # still balance unless the inviter's quota was lowered or burned past their kept allowance.
+                room = _room(inviter, t, keep=0.0)
+                if room is None or room < -1e-9:
+                    raise Refused("the inviter's quota has run short; the code is void")
+                fields.update(invited_by=inviter['id'], invite_deduct=inv['quota_gb'])
+                expire_at = inviter['expire_at']
+                if not expire_at and inviter.get('expire_after_days'):
+                    # The inviter's "N days from first use" has not started. Without this the invitee would have no
+                    # end at all while the inviter never connects; it gets the same N days from its own first use,
+                    # and the inviter's date replaces it once the inviter's clock starts (propagate_lifetime).
+                    fields['expire_after_days'] = inviter['expire_after_days']
+            else:
+                expire_at = int(t + inv['expire_days'] * 86400) if inv['expire_days'] else 0
+            src = inviter if inv['kind'] == 'member' else inv     # the inviter's limits now: the admin may have tightened them
+            fields.update(servers=src['servers'] or '', speed_mbps=src['speed_mbps'] or 0,
+                          throttle_mbps=src['throttle_mbps'] or 0)
+            # in the panel's language (the panel shows a pre-0.2.50 English one in Chinese too)
+            note = ('invite %s' if db.settings()['language'] == 'en' else '邀请码 %s') % inv['code'] + (
+                ' · ' + inv['note'] if inv['note'] else '')
+            uid = db.add_user(name, inv['quota_gb'], expire_at, src['reset_day'], note[:200], **fields)
+            used = [x for x in inv['used_by'].split(',') if x] + [str(uid)]
+            db.update_invite(inv['id'], uses=inv['uses'] + 1, used_by=','.join(used),
+                             status='used' if inv['uses'] + 1 >= inv['max_uses'] else 'unused')
+            db.add_event('register', uid, '%s via %s' % (name, inv['code']))
+            session = db.new_member_session(uid) if make_session else None
+    return (uid, name, session) if make_session else uid
+
+
+def register(code, name, password, now=None):
+    """Use an invite code to create an account with a member-centre login. Returns the new user id."""
+    return _register(code, name, password, now=now, make_session=False)
+
+
+def register_and_session(code, name, password, now=None):
+    """Register an account and mint its member-centre session in the same transaction."""
+    return _register(code, name, password, now=now, make_session=True)
 
 
 def void_code(inv, now=None):
@@ -367,7 +406,7 @@ def invite_view(inv, names, register_url=''):
             'void': void_code(inv, now)}
 
 
-@_serial
+@_write
 def request_more(uid, add_gb, reason):
     u = db.user(uid)
     if not u:
@@ -383,21 +422,21 @@ def request_more(uid, add_gb, reason):
     return rid
 
 
-@_serial
+@_write
 def decide(rid, approve, add_gb=None, answer=''):
-    r = db.request_by_id(rid)
-    if not r or r['status'] != 'pending':
-        raise Refused('no pending request with that id')
-    u = db.user(r['user_id'])
-    if not u:
-        raise Refused('the account no longer exists')
     answer = str(answer or '')[:200]
-    if not approve:
-        with db.transaction():
-            db.decide_request(rid, 'rejected', answer)
-        return
-    gb = r['add_gb'] if add_gb in (None, '') else _num(add_gb, 0.1, 100000, 'extra quota (GB)')
+    explicit_gb = None if not approve or add_gb in (None, '') else _num(add_gb, 0.1, 100000, 'extra quota (GB)')
     with db.transaction():
+        r = db.request_by_id(rid)
+        if not r or r['status'] != 'pending':
+            raise Refused('no pending request with that id')
+        u = db.user(r['user_id'])
+        if not u:
+            raise Refused('the account no longer exists')
+        if not approve:
+            db.decide_request(rid, 'rejected', answer)
+            return
+        gb = r['add_gb'] if explicit_gb is None else explicit_gb
         if u['quota_gb']:                         # unlimited stays unlimited
             # A request is "more for now" ("exams this month"): a top-up for the current period, dropped at the
             # account's next traffic reset. Raising the plan itself is the owner's edit, not an approval.

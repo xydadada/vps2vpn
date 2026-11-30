@@ -60,7 +60,9 @@ def cmd_init(a):
     elif not os.path.exists(paths.TUIC_CONFIG):     # upgrade from a version without TUIC
         warnings += pick_ports(db.settings(), keys=(('tuic_port', 'udp'),))
     # open the host firewall (incl. TCP 80 for the http-01 challenge) before asking Let's Encrypt
-    system.tune_network(db.settings()['tune_network'])
+    tune = system.tune_network(db.settings()['tune_network'])
+    if tune and tune.startswith('partial'):
+        jobs.log('network tuning %s' % tune.replace('\n', ' '))
     system.open_firewall(db.settings())
     s_cur = db.settings()
     cert_host = s_cur['domain'] or s_cur['public_host']
@@ -99,10 +101,14 @@ def cmd_init(a):
 def ai_brief(res):
     """The AI check in the shape the deployers show."""
     from . import aicheck
-    ip = res.get('ip') or {}
-    return {'summary': aicheck.summary(res), 'place': aicheck.place_name(res), 'country': res.get('country', ''),
-            'org': ip.get('org', ''), 'kind': aicheck.KIND_TEXT.get(ip.get('kind', ''), ''),
-            'sites': {k: res['sites'][k] for k in aicheck.SITES}, 'advice': res.get('advice', [])}
+    ip = res.get('ip') if isinstance(res.get('ip'), dict) else {}
+    kind = ip.get('kind') if isinstance(ip.get('kind'), str) else ''
+    return {'summary': aicheck.summary(res), 'place': aicheck.place_name(res),
+            'country': res.get('country') if isinstance(res.get('country'), str) else '',
+            'org': ip.get('org') if isinstance(ip.get('org'), str) else '',
+            'kind': aicheck.KIND_TEXT.get(kind, ''),
+            'sites': {k: res['sites'][k] for k in aicheck.SITES},
+            'advice': [a for a in (res.get('advice') or ()) if isinstance(a, str)]}
 
 
 def quick_setup(ai=None):

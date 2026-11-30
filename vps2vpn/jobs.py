@@ -1,6 +1,7 @@
 """Background work inside the panel process: traffic accounting, limits, certificates, rule mirror,
 service watchdog, IP-change follow-up, daily backups, server monthly traffic, site monitor, abuse guard,
 multi-server sync and alerts."""
+import datetime
 import ipaddress
 import json
 import math
@@ -322,11 +323,10 @@ ACCOUNT_REMIND_DAYS = (3, 1)        # Telegram heads-up to the owner this many d
 
 
 def _days_until(ts, now):
-    """Whole calendar days from today to the day of `ts` (local time): 0 = today, 1 = tomorrow."""
-    a, b = time.localtime(now), time.localtime(ts)
-    start = time.mktime((a.tm_year, a.tm_mon, a.tm_mday, 0, 0, 0, 0, 0, -1))
-    end = time.mktime((b.tm_year, b.tm_mon, b.tm_mday, 0, 0, 0, 0, 0, -1))
-    return int(round((end - start) / 86400))
+    """Whole calendar days from today to the day of `ts` (panel time zone): 0 = today, 1 = tomorrow."""
+    a, b = clock.local(now), clock.local(ts)
+    return (datetime.date(b.tm_year, b.tm_mon, b.tm_mday) -
+            datetime.date(a.tm_year, a.tm_mon, a.tm_mday)).days
 
 
 def expiry_reminders(now=None):
@@ -345,7 +345,7 @@ def expiry_reminders(now=None):
         step = next((d for d in sorted(ACCOUNT_REMIND_DAYS) if left <= d), None)
         if step is None:
             continue
-        date = time.strftime('%Y-%m-%d %H:%M', time.localtime(exp))
+        date = clock.strftime('%Y-%m-%d %H:%M', exp)
         when = 'today' if left <= 0 else 'tomorrow' if left == 1 else 'in %d days' % left
         when_zh = '今天' if left <= 0 else '明天' if left == 1 else '%d 天后' % left
         notify.send('%s expires %s (%s) / %s %s到期（%s），需要续期请在面板里延长' % (
@@ -411,7 +411,7 @@ def _local_hosts(s):
     return {_norm_host(h) for h in (s.get('public_host'), s.get('domain'), s.get('public_ipv6')) if h} - {''}
 
 
-def report_line(uid, line, ok, host='', now=None):
+def report_line(uid, line, ok, host='', now=None, auth_guard=None):
     """Keep endpoint state separate; alert counts distinct accounts per (line, host)."""
     if line not in LINES:
         raise ValueError('unknown line')
@@ -426,7 +426,9 @@ def report_line(uid, line, ok, host='', now=None):
         raise ValueError('host must be a host name or address')
     owner = str(uid)
     first = False
-    with _report_lock:
+    with _report_lock, db.transaction():
+        if auth_guard is not None:
+            auth_guard()
         reps = _prune(db.settings()['line_reports'] or {}, now)
         raw = reps.get(line) or {}
         mine = {}
@@ -458,7 +460,7 @@ def report_line(uid, line, ok, host='', now=None):
                 raise ValueError('too many reported hosts')
             mine[key] = [now, host]
         db.set_settings(line_reports=_prune(reps, now))
-    if not ok and first:
+    if not ok:
         s_now = db.settings()
         cur = _prune(s_now['line_reports'] or {}, now).get(line) or {}
         n = len({k.split('@', 1)[0] for k, v in cur.items() if _norm_host(v[1]) == host})
@@ -489,9 +491,10 @@ def line_trouble(s, now=None):
     return out
 
 
-def change_port(line):
+def change_port(line, firewall_failed=None):
     """Move one line to a fresh random port (as when a port gets blocked) and open it in the firewall.
-    Returns the new port; the apps pick it up at their next subscription update."""
+    Returns the new port; the apps pick it up at their next subscription update.
+    Any firewall rule failures are appended to `firewall_failed` if passed."""
     if line not in LINES:
         raise ValueError('unknown line')
     key, proto, name = LINES[line]
@@ -519,7 +522,10 @@ def change_port(line):
                     else:
                         reps.pop(line, None)
                     db.set_settings(line_reports=reps)
-            system.open_firewall(db.settings())
+            fail = [] if firewall_failed is None else firewall_failed
+            system.open_firewall(db.settings(), failed=fail)
+            if fail:
+                log('firewall rules failed when moving %s to port %d: %s' % (name, p, ', '.join(fail)))
             log('%s moved from port %s to %d' % (name, s[key], p))
             return p
         raise RuntimeError('no free port found')
@@ -538,23 +544,37 @@ def backup(keep=14):
 
 def watchdog(s):
     """Restart a proxy core that died and tell the owner (systemd also restarts, this catches the rest)."""
-    for unit, on in ((cores.XRAY_UNIT, s['reality_enabled']), (cores.HY2_UNIT, s['hy2_enabled']),
-                     (cores.TUIC_UNIT, s['tuic_enabled'])):
-        if on and system.unit_active(unit) is False:
+    for unit, flag in cores._ENABLED.items():
+        if not s.get(flag):
+            continue
+        ok = None
+        with cores._apply_lock:
+            if not db.settings().get(flag) or system.unit_active(unit) is not False:
+                continue
             # No traffic collection first: the core is not running, its counters are already gone.
             log('%s is down, restarting' % unit)
             system.systemctl('restart', unit)
             time.sleep(2)
             ok = system.unit_active(unit)
+        if ok is not None:
             # A core that keeps crashing but comes back each time: every 6 hours is enough (it was hourly, all
             # night). One that does not come back is told every hour.
             notify.send('%s was down; restart %s / %s 挂了，已%s' % (unit, 'worked' if ok else 'FAILED', unit,
                                                                  '自动重启' if ok else '重启失败，请登录面板体检'),
                         key=('down-' if ok else 'down-failed-') + unit, every=6 * 3600 if ok else 3600)
-    if paths.LIVE and s['hy2_enabled'] and s['hy2_hop'] and shutil.which('nft'):
-        if system.run(['nft', 'list', 'table', 'inet', system.NFT_TABLE]).returncode != 0:
-            res = system.port_hopping(s)
-            log('port hopping table missing; restored (%s)' % res)
+    if paths.LIVE and s.get('hy2_enabled') and s.get('hy2_hop') and shutil.which('nft'):
+        with cores._apply_lock:
+            cur = db.settings()
+            if cur['hy2_enabled'] and cur['hy2_hop']:
+                try:
+                    a, b = system.parse_range(cur['hy2_hop_range'])
+                    expected = 'udp dport %d-%d redirect to :%d' % (a, b, cur['hy2_port'])
+                except ValueError:
+                    expected = None
+                r = system.run(['nft', 'list', 'table', 'inet', system.NFT_TABLE])
+                if system._hopping_failed or r.returncode != 0 or (expected and expected not in (r.stdout or '')):
+                    res = system.port_hopping(cur)
+                    log('port hopping table missing; restored (%s)' % res)
 
 
 DEVICE_PAUSE = 600
@@ -757,10 +777,17 @@ def tg_command(text):
                 '备份（含密钥，请妥善保存）' if zh else 'Backup (contains keys, keep it private)')
     if cmd == '/doctor':
         from . import doctor
-        bad = [r for r in doctor.localized(doctor.run_all(), 'zh' if zh else 'en') if r.get('ok') is False]
-        if not bad:
+        items = doctor.localized(doctor.run_all(), 'zh' if zh else 'en')
+        if not items:
+            return '⚠️ 体检没有返回检查结果' if zh else '⚠️ Health check: no checks ran'
+        bad = [r for r in items if r.get('ok') is False]
+        unk = [r for r in items if doctor.is_unknown(r)]
+        if not bad and not unk:
             return '✅ 体检全部正常' if zh else '✅ Health check: all good'
-        return '\n'.join('❌ %s%s%s' % (r['name'], '：' if zh else ': ', r.get('fix') or r.get('detail', '')) for r in bad)
+        sep = '：' if zh else ': '
+        lines = ['❌ %s%s%s' % (r['name'], sep, r.get('fix') or r.get('detail', '')) for r in bad]
+        lines += ['⚠️ %s%s%s' % (r['name'], sep, r.get('detail') or ('无法判断' if zh else 'unknown')) for r in unk]
+        return '\n'.join(lines)
     if cmd == '/ai':
         return ai_text(aicheck.run())
     return ('可用命令：\n/status 服务器状态\n/users 使用者用量\n/user 名字 某个人的详情\n/expiring 快到期或快用完的账号\n/doctor 一键体检\n/ai AI 可用性检测\n/backup 发送备份' if zh else
@@ -768,15 +795,19 @@ def tg_command(text):
 
 
 def ai_text(res):
-    ip = res.get('ip') or {}
-    where = ' '.join(x for x in (res.get('country', ''), ip.get('city', ''), ip.get('org', '')) if x)
+    ip = res.get('ip') if isinstance(res.get('ip'), dict) else {}
+    where = ' '.join(x.strip() for x in (res.get('country'), ip.get('city'), ip.get('org'))
+                     if isinstance(x, str) and x.strip())
     lines = ['AI 可用性：' + aicheck.summary(res), '位置：' + where]
-    if ip.get('kind'):
-        lines.append('类型：' + aicheck.KIND_TEXT.get(ip['kind'], ip['kind']))
+    kind = ip.get('kind')
+    if isinstance(kind, str) and kind:
+        lines.append('类型：' + aicheck.KIND_TEXT.get(kind, kind))
     for k in aicheck.SITES:
-        if res['sites'][k].get('note'):
-            lines.append('%s：%s' % (aicheck.LABEL[k], res['sites'][k]['note']))
-    return '\n'.join(lines + res.get('advice', []))
+        note = (res.get('sites') or {}).get(k, {}).get('note')
+        if isinstance(note, str) and note:
+            lines.append('%s：%s' % (aicheck.LABEL[k], note))
+    advice = [a for a in (res.get('advice') or ()) if isinstance(a, str) and a]
+    return '\n'.join(lines + advice)
 
 
 def ai_recheck(s, log=print):
@@ -859,7 +890,7 @@ class IpWatch:
 
 def send_backup(name, s):
     with open(name, 'rb') as f:
-        notify.send_file(os.path.basename(name), f.read(), 'daily backup / 每日备份（含密钥，请妥善保存）', s=s)
+        return notify.send_file(os.path.basename(name), f.read(), 'daily backup / 每日备份（含密钥，请妥善保存）', s=s)
 
 
 class Scheduler:
@@ -870,10 +901,34 @@ class Scheduler:
         # a core the last panel process (or `vps2vpn apply`) left behind its config is restarted at once (#166)
         self.apply_owed = cores.restart_pending()
         self.backup_wait, self.backup_at = 0, 0.0
+        self.tg_backup_pending, self.tg_backup_wait, self.tg_backup_at = None, 0, 0.0
+        self._tg_backup_lock = threading.Lock()
+        self._tg_backup_busy = False
+        self._tg_backup_gen = 0
         self.stop = threading.Event()
         self.ipwatch = IpWatch()
         self._threads = []
         self._slow = {}
+
+    def _send_backup(self, name, s, gen):
+        ok, err = False, None
+        try:
+            ok = bool(send_backup(name, s))
+        except Exception as e:
+            err = e
+        finally:
+            with self._tg_backup_lock:
+                if self._tg_backup_gen == gen:
+                    self._tg_backup_busy = False
+                    if ok:
+                        self.tg_backup_pending = None
+                        self.tg_backup_wait = 0
+                        self.tg_backup_at = 0.0
+                    else:
+                        self.tg_backup_wait = min(self.tg_backup_wait * 2 or 60, 900)
+                        self.tg_backup_at = time.monotonic() + self.tg_backup_wait
+                        why = ': %s' % err if err is not None else ''
+                        log('telegram backup failed, retrying in %d s%s' % (self.tg_backup_wait, why))
 
     def in_background(self, name, fn, *args):
         """Run a slow network job (ACME renewal, a Telegram upload) beside the scheduler, one at a time per
@@ -963,6 +1018,8 @@ class Scheduler:
             expiry_reminders()
         if self.due('watchdog', 300) and paths.LIVE:
             watchdog(s)
+            if cores.cert_drift(s) and not self.apply_owed:
+                self.apply_owed, self.apply_at = True, 0.0
             # tc state is lost on reboot or when the network card changes; cheap when nothing changed
             shaper.apply(cores.limits(cores.active_users()), log)
         if self.due('ip', 6 * 3600) or self.ipwatch.seen:
@@ -988,8 +1045,32 @@ class Scheduler:
                 log('backup failed, retrying in %d s: %s' % (self.backup_wait, e))
             else:
                 self.backup_wait, self.backup_at = 0, 0.0
-                if s['tg_backup'] and s['tg_token'] and s['tg_chat']:
-                    self.in_background('tg-backup', send_backup, name, s)
+                with self._tg_backup_lock:
+                    self._tg_backup_gen += 1
+                    self._tg_backup_busy = False
+                    if s['tg_backup'] and s['tg_token'] and s['tg_chat'] and s.get('tg_verified') is True:
+                        self.tg_backup_pending = name
+                        self.tg_backup_wait, self.tg_backup_at = 0, 0.0
+                    else:
+                        self.tg_backup_pending = None
+                        self.tg_backup_wait, self.tg_backup_at = 0, 0.0
+        target = None
+        with self._tg_backup_lock:
+            if self.tg_backup_pending:
+                if not (s['tg_backup'] and s['tg_token'] and s['tg_chat'] and s.get('tg_verified') is True):
+                    self._tg_backup_gen += 1
+                    self._tg_backup_busy = False
+                    self.tg_backup_pending = None
+                    self.tg_backup_wait, self.tg_backup_at = 0, 0.0
+                elif not self._tg_backup_busy and time.monotonic() >= self.tg_backup_at:
+                    self._tg_backup_busy = True
+                    target = (self.tg_backup_pending, self._tg_backup_gen)
+        if target is not None:
+            pending_name, gen = target
+            if not self.in_background('tg-backup', self._send_backup, pending_name, s, gen):
+                with self._tg_backup_lock:
+                    if self._tg_backup_gen == gen:
+                        self._tg_backup_busy = False
 
     def renew_cert(self, s):
         """Renew the certificate when due and hand it to the cores."""
@@ -1031,7 +1112,7 @@ class Scheduler:
         while not self.stop.wait(2):
             try:
                 s = db.settings()
-                if s['setup_done'] and s['tuic_enabled']:
+                if s['setup_done'] and s['tuic_enabled'] and not cores.is_pre_restore(cores.TUIC_UNIT):
                     cores._tuic.sample(s, users={u['id'] for u in cores.active_users()})
             except Exception:
                 pass

@@ -8,8 +8,8 @@ the server's own bandwidth. The last 288 rounds (24 hours) are kept.
 import http.client
 import ipaddress
 import json
-import math
 import os
+import re
 import socket
 import ssl
 import threading
@@ -30,6 +30,7 @@ SPEED_URL = ('speed.cloudflare.com', '/__down?bytes=%d')
 SPEED_BYTES = 4 << 20
 SPEED_EVERY = 3600
 KEEP = 288
+MAX_TIME = 253402300799  # Last second of year 9999, also used by traffic history.
 FILE = paths.VAR + '/monitor.json'
 # ChatGPT refuses these regions (OpenAI's list of unsupported countries includes them)
 BLOCKED_REGIONS = {'CN', 'HK', 'MO', 'RU', 'IR', 'KP', 'SY', 'CU', 'BY', 'VE'}
@@ -37,10 +38,46 @@ BLOCKED_REGIONS = {'CN', 'HK', 'MO', 'RU', 'IR', 'KP', 'SY', 'CU', 'BY', 'VE'}
 _lock = threading.Lock()
 _run_lock = threading.Lock()
 _hist = None
+ROUND_SECONDS = 20
+PROBE_WORKERS = 12          # a stuck resolver cannot add another batch on every five-minute round
+_worker_lock = threading.Lock()
+_workers = {}              # stable target/family key -> identity of the actually living worker
+_SPEED_WORKER = ('speed',)
 
 
 def _ms(t0):
     return round((time.perf_counter() - t0) * 1000, 1)
+
+
+PROBE_HEADER_MAX = 16384
+_STATUS_RE = re.compile(r'^HTTP/\d+(?:\.\d+)?[ \t]+(\d{3})(?:[ \t].*)?$')
+
+
+def _read_probe_headers(tls, first):
+    """Read until the final HTTP response headers end, skipping interim 1xx blocks (bounded to 16 KB)."""
+    buf = first
+    pos = 0
+    for _ in range(16):
+        end = buf.find(b'\r\n\r\n', pos)
+        while end < 0:
+            if len(buf) - pos >= PROBE_HEADER_MAX:
+                raise ValueError('HTTP response headers too large')
+            more = tls.recv(4096)
+            if not more:
+                raise ValueError('incomplete HTTP headers')
+            buf += more
+            end = buf.find(b'\r\n\r\n', pos)
+        if end - pos > PROBE_HEADER_MAX:
+            raise ValueError('HTTP response headers too large')
+        line = buf[pos:end].split(b'\r\n', 1)[0].decode('latin-1')
+        m = _STATUS_RE.match(line)
+        if not m:
+            raise ValueError('invalid HTTP status line')
+        status = int(m.group(1))
+        pos = end + 4
+        if not (100 <= status < 200):
+            return status, buf[pos:]
+    raise ValueError('too many interim HTTP responses')
 
 
 def probe(host, path, family, timeout=8):
@@ -66,22 +103,22 @@ def probe(host, path, family, timeout=8):
         tls.sendall(('%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n'
                      % (method, path, host)).encode())
         first = tls.recv(4096)
+        if not first:
+            raise ValueError('empty HTTP response')
         r['ttfb'] = _ms(t3)
-        body = first
+        status, body = _read_probe_headers(tls, first)
+        r['status'] = status
+        r['ok'] = 200 <= status < 500 and status != 403
         if path.endswith('/trace'):
             while len(body) < 16384:
                 more = tls.recv(4096)
                 if not more:
                     break
                 body += more
-        line = first.split(b'\r\n', 1)[0].decode('latin-1')
-        r['status'] = int(line.split()[1]) if len(line.split()) > 1 else 0
-        r['ok'] = 100 <= r['status'] < 500 and r['status'] != 403
-        r['total'] = _ms(t0)
-        if path.endswith('/trace'):
-            for kv in body.decode('latin-1').split('\n'):
+            for kv in body.decode('latin-1').splitlines():
                 if kv.startswith('loc='):
                     r['loc'] = kv[4:].strip()
+        r['total'] = _ms(t0)
     except (OSError, ValueError, IndexError) as e:
         r['error'] = (type(e).__name__ + ': ' + str(e))[:120]
         r['total'] = _ms(t0)
@@ -162,40 +199,100 @@ def _recent_speed(now):
             if not sp:
                 continue
             at = sp.get('at', item.get('at', 0))
-            if sp.get('ok') and 0 <= now - at < SPEED_EVERY:
+            if sp.get('ok') is True and 0 <= now - at < SPEED_EVERY:
                 return sp
             return None
     return None
 
 
+def _start_worker(key, fn, args, publish):
+    """No queue: a living task owns its key until its real finally, even after its round expires."""
+    token = object()
+    with _worker_lock:
+        if key in _workers:
+            return None
+        if key != _SPEED_WORKER and sum(k != _SPEED_WORKER for k in _workers) >= PROBE_WORKERS:
+            return None
+        _workers[key] = token
+
+    def release():
+        with _worker_lock:
+            if _workers.get(key) is token:
+                del _workers[key]
+
+    def go():
+        try:
+            try:
+                result = fn(*args)
+            except Exception as e:
+                result = {'ok': False, 'error': 'WorkerError: ' + type(e).__name__}
+            publish(result)
+        finally:
+            release()
+
+    try:
+        worker = threading.Thread(target=go, args=(), daemon=True)
+        worker.start()
+    except BaseException:
+        release()                       # a thread that could not start owns no resource
+        raise
+    return worker
+
+
 def run_once(force_speed=False):
+    deadline = time.monotonic() + ROUND_SECONDS
     v6 = has_ipv6()
+    now = int(time.time())
     results = {}
     res_lock = threading.Lock()
+    accepting = [True]
     threads = []
+    cached_speed = None if force_speed else _recent_speed(now)
+    measured_speed = [cached_speed or {'ok': False, 'error': 'Timeout: speed deadline exceeded', 'at': now}]
 
-    def go(tid, host, path, fam, key):
-        val = probe(host, path, fam)
+    def publish(key, value):
         with res_lock:
-            results[key] = val
+            if not accepting[0] or time.monotonic() > deadline:
+                return                  # a late result belongs to neither this history nor a later round
+            if key == _SPEED_WORKER:
+                measured_speed[0] = value
+            else:
+                results[key] = value
+
+    def start(key, fn, args, result_key):
+        try:
+            worker = _start_worker(key, fn, args, lambda value: publish(result_key, value))
+        except Exception:
+            return 'WorkerError: could not start probe'
+        if worker is None:
+            return 'Busy: a previous probe is still running or worker capacity is full'
+        threads.append(worker)
+        return None
 
     for tid, label, host, path in TARGETS:
         for fam, tag in ((socket.AF_INET, '4'), (socket.AF_INET6, '6')):
             if tag == '6' and not v6:
                 continue
-            results[tid + '/' + tag] = {'ok': False, 'error': 'Timeout: probe deadline exceeded'}
-            th = threading.Thread(target=go, args=(tid, host, path, fam, tid + '/' + tag), daemon=True)
-            th.start()
-            threads.append(th)
-    deadline = time.monotonic() + 20
+            result_key = tid + '/' + tag
+            results[result_key] = {'ok': False, 'error': 'Timeout: probe deadline exceeded'}
+            error = start(('site', tid, tag), probe, (host, path, fam), result_key)
+            if error:
+                results[result_key] = {'ok': False, 'error': error}
+    if cached_speed is None:
+        error = start(_SPEED_WORKER, speed, (), _SPEED_WORKER)
+        if error:
+            measured_speed[0] = {'ok': False, 'error': error, 'at': now}
     for th in threads:
-        th.join(max(0.1, deadline - time.monotonic()))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        th.join(remaining)              # all site and speed workers share one parent-round budget
     # snapshot: a probe thread still running past the deadline must not mutate what we store/serialise
     with res_lock:
+        accepting[0] = False
         snap = dict(results)
-    now = int(time.time())
-    sp = None if force_speed else _recent_speed(now)
-    entry = {'at': now, 'v6': v6, 'sites': snap, 'speed': sp or speed()}
+        sp = measured_speed[0]
+    entry = {'at': now, 'v6': v6, 'sites': snap, 'speed': sp}
     loc = (snap.get('chatgpt/4') or {}).get('loc') or (snap.get('chatgpt/6') or {}).get('loc')
     if loc:
         entry['region'] = loc
@@ -204,27 +301,91 @@ def run_once(force_speed=False):
     return entry
 
 
-def _valid_history_entry(item):
-    """Skip corrupted rows: summary() assumes every site's result is a well-formed probe."""
-    if not isinstance(item, dict) or type(item.get('at')) is not int:
-        return False
-    sites = item.get('sites')
-    if not isinstance(sites, dict):
-        return False
-    for probe in sites.values():
-        if not isinstance(probe, dict) or type(probe.get('ok')) is not bool:
-            return False
-        if probe['ok']:
-            elapsed = probe.get('total')
-            if type(elapsed) not in (int, float) or not math.isfinite(elapsed):
-                return False
-    speed = item.get('speed')
-    if speed is not None:
-        if not isinstance(speed, dict) or type(speed.get('at', item['at'])) is not int:
-            return False
-        if 'mbps' in speed and (type(speed['mbps']) not in (int, float) or not math.isfinite(speed['mbps'])):
-            return False
-    return True
+def _measurement(value):
+    # Comparison avoids arbitrary JSON integers overflowing a float conversion.
+    return type(value) in (int, float) and 0 <= value < (1 << 63)
+
+
+def _timestamp(value):
+    return type(value) is int and 0 <= value <= MAX_TIME
+
+
+def _region(value):
+    return isinstance(value, str) and len(value) == 2 and value.isascii() and value.isalpha()
+
+
+def _clean_probe(value):
+    if not isinstance(value, dict) or type(value.get('ok')) is not bool:
+        return None
+    if value['ok'] and not _measurement(value.get('total')):
+        return None
+    result = {'ok': value['ok']}
+    for key in ('total', 'dns', 'connect', 'tls', 'ttfb'):
+        if _measurement(value.get(key)):
+            result[key] = value[key]
+    status = value.get('status')
+    if type(status) is int and (status == 0 or 100 <= status <= 599):
+        result['status'] = status
+    if isinstance(value.get('ip'), str) and len(value['ip']) <= 64:
+        result['ip'] = value['ip']
+    if _region(value.get('loc')):
+        result['loc'] = value['loc']
+    if isinstance(value.get('error'), str):
+        result['error'] = value['error'][:120]
+    return result
+
+
+def _clean_speed(value, at):
+    if not isinstance(value, dict) or type(value.get('ok')) is not bool:
+        return None
+    if not _timestamp(value.get('at', at)):
+        return None
+    if value['ok'] and not _measurement(value.get('mbps')):
+        return None
+    result = {'ok': value['ok']}
+    if 'at' in value:
+        result['at'] = value['at']
+    if value['ok']:
+        result['mbps'] = value['mbps']
+    if type(value.get('bytes')) is int and _measurement(value['bytes']):
+        result['bytes'] = value['bytes']
+    if isinstance(value.get('error'), str):
+        result['error'] = value['error'][:120]
+    return result
+
+
+def _clean_history_entry(item):
+    """Keep usable samples, but only expose fields with the monitor's scalar schema."""
+    if not isinstance(item, dict) or not _timestamp(item.get('at')):
+        return None
+    if not isinstance(item.get('sites'), dict):
+        return None
+    sites = {}
+    for key, value in item['sites'].items():
+        cleaned = _clean_probe(value)
+        if isinstance(key, str) and cleaned is not None:
+            sites[key] = cleaned
+    if item['sites'] and not sites:
+        return None
+    result = {'at': item['at'], 'sites': sites}
+    if type(item.get('v6')) is bool:
+        result['v6'] = item['v6']
+    if _region(item.get('region')):
+        result['region'] = item['region']
+        if type(item.get('chatgpt_region_ok')) is bool:
+            result['chatgpt_region_ok'] = item['chatgpt_region_ok']
+    if 'speed' in item:
+        cleaned = _clean_speed(item['speed'], item['at'])
+        if cleaned is not None or item['speed'] is None:
+            result['speed'] = cleaned
+        elif not sites:
+            return None  # A corrupt speed-only row has no usable measurement.
+    return result
+
+
+def _cache_int(text):
+    # Even a digit string beyond Python's int limit must only invalidate its field.
+    return int(text) if len(text) <= 19 else None
 
 
 def _load():
@@ -232,24 +393,28 @@ def _load():
     if _hist is None:
         try:
             with open(FILE, encoding='utf-8') as f:
-                saved = json.load(f)
+                saved = json.load(f, parse_int=_cache_int)
             # A valid JSON object is still a corrupt history file. Slicing it
             # used to raise KeyError, taking the panel's monitor API down.
             if not isinstance(saved, list):
                 raise ValueError('monitor history must be an array')
-            _hist = [item for item in saved[-KEEP:] if _valid_history_entry(item)]
+            _hist = [cleaned for item in saved[-KEEP:]
+                     if (cleaned := _clean_history_entry(item)) is not None]
         except (OSError, ValueError):
             _hist = []
     return _hist
 
 
 def _append(entry):
+    entry = _clean_history_entry(entry)
+    if entry is None:
+        return
     with _lock:
         h = _load()
         h.append(entry)
         del h[:-KEEP]
         try:
-            paths.write_atomic(FILE, json.dumps(h, separators=(',', ':')), 0o600)
+            paths.write_atomic(FILE, json.dumps(h, separators=(',', ':'), allow_nan=False), 0o600)
         except OSError:
             pass
 
@@ -294,9 +459,13 @@ def run_in_background(log=print, with_speed=False):
     def go():
         try:
             e = run_once(force_speed=with_speed)
-            down = [k for k, v in e['sites'].items() if not v['ok'] and k.endswith('/4')]
+            unmeasured = [k for k, v in e['sites'].items() if not v['ok'] and k.endswith('/4')
+                          and str(v.get('error', '')).startswith(('Busy:', 'WorkerError:'))]
+            down = [k for k, v in e['sites'].items() if not v['ok'] and k.endswith('/4') and k not in unmeasured]
             if down:
                 log('monitor: cannot reach %s' % ', '.join(k.split('/')[0] for k in down))
+            if unmeasured:
+                log('monitor: %d probes not measured (local worker capacity/start failure)' % len(unmeasured))
         except Exception as ex:          # never take the scheduler down
             log('monitor error: %r' % ex)
         finally:

@@ -20,7 +20,7 @@ const frames = [], pending = [];
 const document = {body:{replaceChildren(node) {frames.push(node);}}};
 const h = (tag, attrs, ...children) => ({tag,attrs,children,value:attrs?.value || '',firstChild:children[0],focus() {}});
 const icon = key => key, fmt = {bytes:String,pct:String,time:String};
-const Theme = {mount() {}}, Ring = class {set() {}}, DayBars = class {set() {}};
+const Theme = {mount() {}}, Ring = class {set() {}}, DayBars = class {set() {}}, dayWindow = () => [];
 const frame = node => document.body.replaceChildren(node);
 const fetch = () => new Promise((resolve,reject) => pending.push({resolve,reject}));
 const answer = (index, name, status=200) => pending[index].resolve({status,ok:status===200,
