@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.54
+
+Fixes from the rest of the outside review issues and a second security review: logins, installs and upgrades, firewalls, cores, scheduled jobs, subscriptions and the client folder. The panel looks the same, apart from protocol headings and buttons that now wrap on narrow screens.
+按剩下的外部审查 issue 和第二轮安全审查修了一批问题：登录、安装和升级、防火墙、核心、定时任务、订阅和客户端文件夹。面板外观不变，只是窄屏上协议标题和按钮会换行。
+
+- Logins: failed logins are also limited per IPv6 /48, per member name and across all admin logins; a password set through a member's link is cleared when that link is rotated. The member page no longer shows full online IP addresses.
+  登录：登录失败次数还按 IPv6 /48、按会员名、按所有管理员登录合计限制；通过会员链接设的密码在换链接时清掉。会员页不再显示完整的在线 IP。
+- Installs and upgrades: Xray and Hysteria downloads are checked against pinned hashes; installing unverified panel code needs `V2V_ALLOW_UNVERIFIED=1`; an older version is not installed over a newer one by accident; the install keeps going if the SSH connection drops; a rollback is reported only after the old code runs again; `restore.sh` checks the snapshot before stopping the panel (#220); interrupted `dpkg` runs are repaired first.
+  安装和升级：Xray、Hysteria 下载后按固定的哈希核对；安装没校验过的面板代码要设 `V2V_ALLOW_UNVERIFIED=1`；不会误把旧版本装到新版本上；SSH 断开后安装继续进行；只有旧代码重新跑起来后才报告「已回滚」；`restore.sh` 先检查快照再停面板（#220）；先修复中断过的 `dpkg`。
+- Firewall: the panel's iptables rules are placed in front of existing REJECT/DROP rules, restored at start and removed at uninstall; changing a port reports ufw and firewalld failures (#208).
+  防火墙：面板的 iptables 放行规则放在已有的 REJECT/DROP 前面，启动时恢复、卸载时删除；改端口时 ufw、firewalld 出错会报出来（#208）。
+- Cores and the watchdog: restarts owed after an interrupted apply are saved before each config is written (#218); traffic counters from before a restore are dropped until each core restarts (#224); restarts of the same core take turns, port hopping is retried and a changed certificate is noticed (#181, #214–#216); TUIC exports follow the server's early-data setting.
+  核心和看门狗：中断后欠下的重启在写每份配置之前就记下（#218）；恢复备份前的流量计数在核心重启前不再计入（#224）；同一核心的重启排队进行，端口跳跃失败会重试，证书变了会发现（#181、#214–#216）；TUIC 导出和服务端的 early-data 设置一致。
+- Scheduled jobs and notices: failed Telegram backups, line reports and abuse notices are retried without duplicates (#201, #209, #192); expiry reminders use the panel's time zone (#199); the 30-day traffic chart uses the server's local day (#205).
+  定时任务和通知：Telegram 备份、线路报告、防滥用通知发送失败会重试，不会重复（#201、#209、#192）；到期提醒按面板时区计算（#199）；30 天流量图按服务器本地日期算（#205）。
+- Members and multi-server: member writes recheck permission inside the write (#206, #217, #219); adding or removing a server and syncing wait for a restore in progress (#228); concurrent AI checks share one probe round (#226).
+  会员和多服务器：会员的写操作在写入时再检查一次权限（#206、#217、#219）；添加、删除服务器和同步会等正在进行的恢复（#228）；同时发起的 AI 体检共用一轮探测（#226）。
+- Subscriptions and the client folder: node names are compared after normalising, and `PASS-RULE` is reserved (#180, #182); client installers in the folder must pass their `.sig` before they count as present, and old versions are cleaned per platform and architecture (#177–#179); the API reports each platform's actual installer version.
+  订阅和客户端文件夹：节点名规范化后再比较，`PASS-RULE` 作为保留名（#180、#182）；文件夹里的客户端安装包要通过 `.sig` 校验才算存在，旧版本按平台和架构分别清理（#177–#179）；接口返回每个平台实际的安装包版本。
+- Diagnostics: `doctor` reports unknown checks instead of "All good" (#225) and needs the whole rule list (#197); incomplete rule downloads are refused (#196); the monitor reads complete HTTP headers (#193) and bounds its probe workers.
+  诊断：`doctor` 遇到未知检查项会报出来，不再显示「全部正常」（#225），规则清单不完整也会报（#197）；规则下载不完整会被拒绝（#196）；监控读取完整的 HTTP 头（#193），探测线程数有上限。
+- Deployers (Windows / Mac): saved records are kept per host and SSH port (#227), macOS `._` files and Windows line endings are handled.
+  部署器（Windows / Mac）：保存的记录按主机和 SSH 端口区分（#227），能处理 macOS 的 `._` 文件和 Windows 换行。
+
 ## 0.2.53
 
 Fixes from the outside review issues and the security review: upgrades, restarts, multi-server sync, accounts and slow requests. The panel looks the same.
