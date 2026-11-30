@@ -1,13 +1,13 @@
 # 当前状态（服务端）
 
-最后更新：2026-11-30（最后核对的 commit：main `09b6352`）。当前状态、待办和发版步骤只写在这里；规矩在 `AGENTS.md`，目标在 `docs/goals.md`，做完的事和旧记录在 `HISTORY.md`。客户端的对应文件是 `xydadada/vps2vpn-client` 的 `STATUS.md`。
+最后更新：2026-11-30（最后核对的 commit：main `b665f4b`）。当前状态、待办和发版步骤只写在这里；规矩在 `AGENTS.md`，目标在 `docs/goals.md`，做完的事和旧记录在 `HISTORY.md`。客户端的对应文件是 `xydadada/vps2vpn-client` 的 `STATUS.md`。
 
 **接手第一步**：先 `git log origin/main` 和 `git ls-remote --heads origin`，和本页写的 commit、分支对一遍。对不上就说明本页过期了，先按仓库实际情况改本页，再干活。
 
 ## 1. 当前状态（2026-11-30）
 
-- **Latest：v0.2.53**（tag 指向 `1e090c0`，2026-11-29 发布）。内容是 #163 #164 #166 #170–#173 的修复和慢速请求限制，详见 `CHANGELOG.md`。
-- **main 上还有没发版的改动**：PR #263（2026-11-30 合入，`09b6352`）。它审过并 cherry-pick 了四个 `wip/20261129-*` 分支（security-review、deploy-review、cores-jobs、subs-diag），以及外部 PR #237 #246 #254 #257 #259 #251 #250 #231 #232 #243 #260 和 #168 的 CSS 那一行；本地 959 个测试通过。`VERSION` 仍是 0.2.53，下一版是 0.2.54。
+- **Latest：v0.2.54**（tag 指向 `b665f4b`，2026-11-30 发布，release run 46385524703）。内容是 PR #263 和 #266：第二轮安全审查和剩下的外部审查 issue，详见 `CHANGELOG.md`。上一版 v0.2.53（`1e090c0`）。
+- 发版时 `install-distros` 的「verified release download」曾两次失败：容器里匿名调 GitHub 接口被限流时，`install.sh` 退回 `PINNED_TAG`，而版本提交到打 tag 之间这个版本还没发布。现在测试用 workflow 的 token 在宿主机查最新已发布版本再交给容器。
 - **测试服务器**：0.2.53 发版后有没有升级、有没有备份，这一页还没核对。下一次动它之前先在用户电脑上确认现状。
 - 当前优先级（2026-11-29 定，见 `docs/goals.md`）：发版收口之后回到会员中心和管理面板的细节打磨（清单在 `docs/admin-review.md`）。外部审查只接 P1（安全、隐私、发布可信）。
 
@@ -45,7 +45,7 @@ PYTHONIOENCODING=utf-8 V2V_TEST_BASH="C:\Program Files\Git\usr\bin\bash.exe" pyt
 
 离线审查包（2026-11-27，基于 v0.2.52，标为不可信）**不在仓库里**，是维护者电脑上的一个本地 zip。下面括号里是它的目录名。只能当参考读，不运行里面的脚本，不整包 apply。每一项都要先确认问题在当前代码上还存在。
 
-1. **发 0.2.54**：内容见第 1 节。发版后关掉 #263 里写到的 issue（没关的）。
+1. **0.2.54 已发**：关掉 #263 里写到的 issue（没关的）。
 2. **剩下的 PR**：#165（文档，可以原样合）、#169（协议说明：混淆需要 UDP 这一点要合，面板文案建议改成不绝对但直白的说法）、#167（测速：bench.py 记录来源的部分可以合，`--compare` 和研究文档不合）。
 3. **logic-review-2**（logic-review-2/）：B2-01 到 B2-18。其中 B2-16 和 #172 重复，B2-07 和 #173 重复，合并时以 wip 分支的版本为准。
 4. **perf-review**（perf-review/）：数据库清理、api/me 的版本号缓存、多服务器同步并行、`MALLOC_ARENA_MAX`。`xrayapi.py`（自己实现的 gRPC 客户端）风险较高，用户少时收益不大，建议最后再做。它列出的最重要的未修项是：同时生成订阅的数量没有上限，内存会被撑爆。
