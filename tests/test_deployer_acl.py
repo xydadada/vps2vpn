@@ -50,3 +50,30 @@ class WindowsAclFailure(unittest.TestCase):
             self.addCleanup(shutil.rmtree, path, True)
             self.assertTrue(os.path.isdir(path))
             self.assertEqual(deploy.work_dir(), path)
+
+
+class WindowsAccount(unittest.TestCase):
+    """icacls gets this account's SID, like deploy.ps1: a name icacls cannot map fails with 1332."""
+    def setUp(self):
+        patcher = mock.patch.object(deploy, 'SID', None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def answer(self, stdout):
+        return subprocess.CompletedProcess(['whoami'], 0, stdout=stdout, stderr=b'')
+
+    def test_sid_from_whoami_in_any_code_page(self):
+        line = '"pc\肖毅达","S-1-5-21-1-2-3-1001"\r\n'.encode('gbk')
+        with mock.patch.object(deploy.subprocess, 'run', return_value=self.answer(line)) as run:
+            self.assertEqual(deploy.windows_account(), '*S-1-5-21-1-2-3-1001')
+            self.assertEqual(deploy.windows_account(), '*S-1-5-21-1-2-3-1001')
+        self.assertEqual(run.call_count, 1)
+
+    def test_falls_back_to_the_user_name(self):
+        with mock.patch.dict(os.environ, USERNAME='synthetic-test-user'):
+            for effect in (OSError('no whoami'), subprocess.CalledProcessError(1, 'whoami')):
+                with mock.patch.object(deploy.subprocess, 'run', side_effect=effect):
+                    self.assertEqual(deploy.windows_account(), 'synthetic-test-user')
+            with mock.patch.object(deploy.subprocess, 'run', return_value=self.answer(b'nonsense')):
+                self.assertEqual(deploy.windows_account(), 'synthetic-test-user')
+        self.assertIsNone(deploy.SID)

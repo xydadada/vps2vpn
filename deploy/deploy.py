@@ -997,12 +997,34 @@ def write_key(text):
     return path
 
 
+SID = None
+
+
+def windows_account():
+    """This account for icacls: its SID (*S-1-...), as deploy.ps1 does. %USERNAME% alone does not name every
+    account icacls can resolve (Microsoft and work accounts, service accounts such as NETWORK SERVICE)."""
+    global SID
+    if SID is None:
+        whoami = os.path.join(os.environ.get('SystemRoot') or 'C:' + os.sep + 'Windows', 'System32', 'whoami.exe')
+        try:
+            # bytes: the account name is in the console code page, the SID is ASCII
+            out = subprocess.run([whoami, '/user', '/fo', 'csv', '/nh'], capture_output=True, check=True,
+                                 timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = None
+        sid = out.decode('ascii', 'replace').strip().rsplit(',', 1)[-1].strip().strip('"')             if isinstance(out, bytes) else ''
+        if not re.fullmatch(r'S-1-[0-9-]+', sid):
+            return os.environ.get('USERNAME', '')
+        SID = sid
+    return '*' + SID
+
+
 def restrict(path):
     """Only this user may read it. OpenSSH refuses keys others can read; on Windows that means the ACL."""
     if os.name != 'nt':
         os.chmod(path, 0o700 if os.path.isdir(path) else 0o600)
         return
-    user = os.environ.get('USERNAME', '')
+    user = windows_account()
     grant = '%s:(OI)(CI)F' % user if os.path.isdir(path) else '%s:F' % user
     subprocess.run(['icacls', path, '/inheritance:r', '/grant:r', grant], capture_output=True, check=True)
 
