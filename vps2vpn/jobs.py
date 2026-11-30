@@ -241,7 +241,7 @@ def server_month(s, health=None, now=None):
     """Add the server's network traffic since the last look to this billing period. Returns the record."""
     now = now or time.time()
     h = health or system.health()
-    if 'rx_total' not in h:
+    if 'rx_total' not in h or h.get('net_ifaces') == {}:
         return s['server_month']
     rec = dict(s['server_month'] or {})
     period = period_of(now, max(1, min(31, int(s['server_reset_day'] or 1))))    # 31: the last day of each month
