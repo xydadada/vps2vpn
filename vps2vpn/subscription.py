@@ -363,8 +363,7 @@ def clash(s, u, base_url):
         elif n['type'] == 'tuic':
             p = {'name': n['name'], 'type': 'tuic', 'server': n['server'], 'port': n['port'], 'uuid': n['uuid'],
                  'password': n['password'], 'sni': n['sni'], 'alpn': ['h3'], 'skip-cert-verify': False,
-                 'congestion-controller': 'bbr', 'udp-relay-mode': 'native', 'reduce-rtt': True,
-                 'request-timeout': 8000}
+                 'congestion-controller': 'bbr', 'udp-relay-mode': 'native', 'reduce-rtt': False}
             if n.get('pin'):
                 p['fingerprint'] = n['pin']
         else:
