@@ -155,11 +155,61 @@ def _ours(dev):
     return code == 0 and ('htb %s:' % _ROOT) in out
 
 
-def intact(dev):
+_RATE = re.compile(r'\brate (\d+(?:\.\d+)?)([KMG]?)bit\b')
+_CEIL = re.compile(r'\bceil (\d+(?:\.\d+)?)([KMG]?)bit\b')
+_SCALE = {'': 0.001, 'K': 1, 'M': 1000, 'G': 1000000}
+
+
+def _kbit_of(match):
+    return float(match.group(1)) * _SCALE[match.group(2)] if match else None
+
+
+def _classes(dev):
+    """{minor: (rate kbit, ceil kbit)} of our HTB classes on dev, or None when tc cannot say."""
+    code, out = _run(['tc', 'class', 'show', 'dev', dev])
+    if code != 0:
+        return None
+    found = {}
+    for line in out.splitlines():
+        m = re.match(r'\s*class htb %s:([0-9a-f]+) ' % _ROOT, line)
+        if m:
+            found[m.group(1)] = (_kbit_of(_RATE.search(line)), _kbit_of(_CEIL.search(line)))
+    return found
+
+
+def _fw_filters(dev):
+    """{mark: minor} of the fw filters under our root on dev, or None when tc cannot say."""
+    code, out = _run(['tc', 'filter', 'show', 'dev', dev, 'parent', '%s:' % _ROOT])
+    if code != 0:
+        return None
+    return {int(m.group(1), 16): m.group(2)
+            for m in re.finditer(r'handle (0x[0-9a-f]+) classid %s:([0-9a-f]+)' % _ROOT, out)}
+
+
+def _close(a, b):
+    return a is not None and abs(a - b) <= max(1.0, b * 0.01)        # tc rounds what it prints
+
+
+def _accounts_hold(dev, limits):
+    """Each limited account still has its class at its rate on dev, and its mark still leads there."""
+    classes, filters = _classes(dev), _fw_filters(dev)
+    if classes is None or filters is None:
+        return False
+    for i, uid in enumerate(sorted(limits), 16):
+        minor, rate = '%x' % i, _kbit(limits[uid])
+        got = classes.get(minor)
+        if not got or not _close(got[0], rate) or not _close(got[1], rate) or filters.get(mark(uid)) != minor:
+            return False
+    return True
+
+
+def intact(dev, limits=None):
     """Every piece of the limits is in place: our classes on the card (upload) and on the ifb device (download),
-    the ifb device up, the card's ingress redirect to it, and the nft rule that keeps the mark on the connection.
-    A firewall reload (`nft flush ruleset`) or a lost ifb device leaves the card's classes alone but stops
-    every download limit, so the card alone says too little."""
+    the ifb device up, the card's ingress (connmark, then the redirect to it), and the nft rule that keeps the
+    mark on the connection. A firewall reload (`nft flush ruleset`) or a lost ifb device leaves the card's
+    classes alone but stops every download limit, so the card alone says too little. Given the {uid: mbps}
+    plan, each account's class, rate and mark are checked on both devices too: a class or filter that went
+    missing, or a rate someone changed, leaves the root in place but that account unlimited."""
     if not dev or not _ours(dev) or not _ours(IFB):
         return False
     code, out = _run(['ip', '-o', 'link', 'show', 'dev', IFB])
@@ -168,8 +218,16 @@ def intact(dev):
     code, out = _run(['tc', 'filter', 'show', 'dev', dev, 'parent', 'ffff:'])
     if code != 0 or 'mirred' not in out or IFB not in out:
         return False
-    code, _ = _run(['nft', 'list', 'table', 'inet', NFT_TABLE])
-    return code == 0
+    if limits is not None and 'connmark' not in out:
+        return False
+    code, out = _run(['nft', 'list', 'table', 'inet', NFT_TABLE])
+    if code != 0:
+        return False
+    if limits is None:
+        return True
+    if 'ct mark set meta mark' not in out:
+        return False
+    return all(_accounts_hold(d, limits) for d in (dev, IFB))
 
 
 def apply(limits, log=print, force=False):
@@ -181,7 +239,7 @@ def apply(limits, log=print, force=False):
     with _lock:
         dev = default_dev()
         same = (_state['applied'] == limits and _state['dev'] == dev)
-        if same and not force and (not limits or intact(dev)):
+        if same and not force and (not limits or intact(dev, limits)):
             return True
         old_dev = _state['dev']
         if old_dev and old_dev != dev:

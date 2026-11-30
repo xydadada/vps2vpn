@@ -240,8 +240,9 @@ def speed_limits():
         # `vps2vpn doctor` runs in its own process, where nothing has been applied yet: name the card it would use
         dev = st['dev'] or shaper.default_dev()
         detail, key = st['error'], 'limits_err'
-        if ok and not (dev and shaper.intact(dev)):
-            # checked on the machine itself (card, ifb device, ingress redirect, nft rule): this process applied
+        if ok and not (dev and shaper.intact(dev, cores.limits(limited))):
+            # checked on the machine itself (card, ifb device, ingress redirect, nft rule, and each account's
+            # class, rate and mark): this process applied
             # nothing, the panel may have failed to, or a firewall reload took part of it away
             ok, detail, key = False, 'the speed limits are not (fully) set up on %s' % (dev or 'the network card'), 'limits_partial'
         return [_check('speed_limits', ok, '%d account%s limited on %s' % (n, '' if n == 1 else 's', dev) if ok else detail,
