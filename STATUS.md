@@ -1,6 +1,6 @@
 # 当前状态（服务端）
 
-最后更新：2026-11-30（最后核对的 commit：main `b665f4b`）。当前状态、待办和发版步骤只写在这里；规矩在 `AGENTS.md`，目标在 `docs/goals.md`，做完的事和旧记录在 `HISTORY.md`。客户端的对应文件是 `xydadada/vps2vpn-client` 的 `STATUS.md`。
+最后更新：2026-11-30（最后核对的 commit：main `87685ce3d1f6da812cecaf6000a2dd0a150e4b92`）。当前状态、待办和发版步骤只写在这里；规矩在 `AGENTS.md`，目标在 `docs/goals.md`，做完的事和旧记录在 `HISTORY.md`。客户端的对应文件是 `xydadada/vps2vpn-client` 的 `STATUS.md`。
 
 **接手第一步**：先 `git log origin/main` 和 `git ls-remote --heads origin`，和本页写的 commit、分支对一遍。对不上就说明本页过期了，先按仓库实际情况改本页，再干活。
 
@@ -20,6 +20,7 @@
 | `wip/20261128-review-fixes` | 维护者 | #163 #164 #166 #170–#173 | 已在 0.2.53 里，可以删 |
 | `wip/20261129-*` 四个分支 | 外部 Agent | 见 PR #263 | 内容已由 #263 cherry-pick 进 main，可以删 |
 | 其余 `fix/*`、`docs/*`、`security/*`、`ui/*` 分支 | 未登记（多半是外部 AI） | 未知 | 没审，按下面待办的优先级逐个核对 |
+| `ext/2026-11-30-quota-snapshot` | 外部审查 | #172、#240 后续证据 | 调度器事务修复及回归已在本地验证，待独立 PR 审查 |
 
 - **下一步**：确认 main 的 `test` 全绿，按第 2 节发 0.2.54；然后按第 3 节待办往下做。
 
