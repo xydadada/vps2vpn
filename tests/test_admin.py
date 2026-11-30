@@ -1086,6 +1086,87 @@ class AuthHardening(tu.Base):
                 self.assertEqual(db.user(uid), current)
                 self.assertIsNone(db.member_session(self.cookie.split('=', 1)[1]))
 
+    def test_revoked_member_authority_cannot_finish_noncredential_writes(self):
+        from vps2vpn import devices, feedback, members
+        did = '11111111-1111-4111-8111-111111111111'
+        for by_link in (False, True):
+            for endpoint in ('request', 'invite', 'invite-revoke', 'feedback', 'report', 'device',
+                             'devices/' + did + '/revoke', 'devices/' + did + '/unrevoke'):
+                with self.subTest(by_link=by_link, endpoint=endpoint):
+                    uid = self._member('commit-%d-%d' % (by_link, len(db.users())), 'goodpassword')
+                    db.update_user(uid, quota_gb=20)
+                    db.set_settings(client_devices=True, client_feedback=True, member_requests=True,
+                                    member_enabled=True, member_invites=True)
+                    u = db.user(uid)
+                    rec = members.create_invite('member', 1, 7, inviter=uid)
+                    devices.report(u, {'device_id': did, 'platform': 'windows'}, '198.51.100.1')
+                    self.cookie = '' if by_link else 'v2vm=' + db.new_member_session(uid)
+                    data = {'add_gb': 2, 'quota_gb': 1, 'id': rec['id'], 'valid_days': 7,
+                            'client': {'version': '1.0.0', 'platform': 'windows'}, 'text': 'synthetic report',
+                            'line': 'reality', 'host': 'example.com', 'device_id': did, 'platform': 'windows'}
+                    entered, resume = threading.Event(), threading.Event()
+                    result = []
+                    original_body = web.Handler.body_json
+                    def paused_body(handler, *args, **kwargs):
+                        value = original_body(handler, *args, **kwargs)
+                        entered.set()
+                        if not resume.wait(10):
+                            raise RuntimeError('member commit race timed out')
+                        return value
+                    url = ('/s/%s/api/' % u['sub_token'] if by_link else '/mem/api/') + endpoint
+                    worker = threading.Thread(target=lambda: result.append(self.req('POST', url, data)), daemon=True)
+                    with mock.patch.object(web.Handler, 'body_json', paused_body), mock.patch.object(notify, 'send') as sent:
+                        worker.start()
+                        try:
+                            self.assertTrue(entered.wait(5))
+                            if by_link:
+                                db.rotate_user(uid)
+                            else:
+                                db.end_member_session(None, uid)
+                            before = [db.q('SELECT * FROM ' + table) for table in
+                                      ('invites', 'requests', 'feedback', 'devices')]
+                            reports = db.settings()['line_reports']
+                        finally:
+                            resume.set()
+                            worker.join(5)
+                        self.assertFalse(worker.is_alive())
+                        self.assertEqual(result[0][0], 409, result[0][1])
+                        self.assertEqual([db.q('SELECT * FROM ' + table) for table in
+                                          ('invites', 'requests', 'feedback', 'devices')], before)
+                        self.assertEqual(db.settings()['line_reports'], reports)
+                        sent.assert_not_called()
+
+    def test_accepted_feedback_survives_deletion_before_its_http_reply(self):
+        from vps2vpn import feedback
+        uid = self._member('feedback-member', 'goodpassword')
+        db.set_settings(client_feedback=True)
+        self.cookie = 'v2vm=' + db.new_member_session(uid)
+        original = feedback.admin_get
+        def removed(fid):
+            feedback.admin_act(fid, 'delete', {})
+            return original(fid)
+        with mock.patch.object(feedback, 'admin_get', side_effect=removed), mock.patch.object(notify, 'send') as send:
+            status, body, _ = self.req('POST', '/mem/api/feedback', {
+                'client': {'platform': 'windows', 'version': '1.0.0'}, 'text': 'synthetic report'})
+        self.assertEqual(status, 200, body)
+        self.assertTrue(json.loads(body)['ok'])
+        self.assertEqual(db.q('SELECT * FROM feedback'), [])
+        send.assert_not_called()
+
+    def test_registration_does_not_mint_session_after_notification_restores_database(self):
+        from vps2vpn import members
+        rec = members.create_invite('admin', 5, 7)
+        snapshot = db.export_all()
+        def restore(*args, **kwargs):
+            db.import_all(snapshot)
+            return True
+        with mock.patch.object(notify, 'send', side_effect=restore):
+            status, body, _ = self.req('POST', '/mem/api/register', {
+                'code': rec['code'], 'name': 'new-member', 'password': 'goodpassword'})
+        self.assertEqual(status, 200, body)
+        self.assertIsNone(db.user_by_name('new-member'))
+        self.assertIsNone(db.member_session(self.cookie.split('=', 1)[1]))
+
     def test_2fa_changes_end_every_other_session(self):
         self.login()
         other = db.new_session()

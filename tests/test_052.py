@@ -86,7 +86,8 @@ class FailedActivationRollsBack(unittest.TestCase):
     SCRIPT = '\n'.join([
         'export PATH="$STUBS:$PATH"', 'source "$INSTALL"', 'set -euo pipefail', 'LIB="$LIBDIR"',
         'PY="$STUBS/fakepy"', 'SNAPSHOT=""',
-        'for f in need_root detect_arch install_packages prepare_system install_cores install_app install_units '
+        'for f in keep_going_if_cut_off need_root detect_arch install_packages prepare_system stage_app install_cores '
+        'install_app install_units '
         'show_result; do eval "$f() { :; }"; done',
         'sleep() { :; }', 'do_install', ''])
 
@@ -109,7 +110,7 @@ class FailedActivationRollsBack(unittest.TestCase):
         os.chmod(os.path.join(self.stubs, name), 0o755)
 
     def run_install(self, systemctl):
-        self.stub('systemctl', systemctl)
+        self.stub('systemctl', 'case "$1" in show) echo inactive; exit 0 ;; esac\n' + systemctl)
         env = dict(os.environ, STUBS=_posix(self.stubs), INSTALL=_posix(INSTALL_SH),
                    LIBDIR=_posix(os.path.join(self.tmp, 'lib')))
         out = subprocess.run([TEST_BASH, '-c', self.SCRIPT], env=env, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
@@ -120,14 +121,14 @@ class FailedActivationRollsBack(unittest.TestCase):
         # the first restart (the new code) fails, the one after the rollback works
         out, live = self.run_install('case "$1" in\n'
                                      '  restart) [ -f "$STUBS/restarted" ] && exit 0; : > "$STUBS/restarted"; exit 1 ;;\n'
-                                     '  is-active) exit 3 ;;\nesac\nexit 0\n')
+                                     '  is-active) exit 0 ;;\nesac\nexit 0\n')
         self.assertNotEqual(out.returncode, 0)
         self.assertIn('previous version was restored', out.stdout + out.stderr)
         self.assertEqual(live, 'old')
         self.assertFalse(os.path.exists(os.path.join(self.tmp, 'lib', 'app', 'vps2vpn.old')))
 
     def test_enable_fails(self):
-        out, live = self.run_install('case "$1" in enable) exit 1 ;; is-active) exit 3 ;; esac\nexit 0\n')
+        out, live = self.run_install('case "$1" in enable) exit 1 ;; is-active) exit 0 ;; esac\nexit 0\n')
         self.assertNotEqual(out.returncode, 0)
         self.assertIn('previous version was restored', out.stdout + out.stderr)
         self.assertEqual(live, 'old')

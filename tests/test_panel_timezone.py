@@ -11,6 +11,7 @@ from vps2vpn import clock, db, web
 
 SOURCE = (Path(__file__).resolve().parents[1] / 'vps2vpn/static/app.js').read_text(encoding='utf-8')
 FORM = SOURCE[SOURCE.index('function drawSettings()'):SOURCE.index('function clientPanel(')]
+OWNER = SOURCE[SOURCE.index('function pageCurrent('):SOURCE.index('async function saveSettings(')]
 
 
 @unittest.skipUnless(shutil.which('node'), 'needs Node.js')
@@ -18,7 +19,7 @@ class SettingsTimeZone(tu.Base):
     def submit_form(self, settings):
         script = r'''
 const fs = require('node:fs');
-const S = {data:{settings:JSON.parse(fs.readFileSync(0,'utf8')),cert:{}},viewSeq:1};
+const S = {view:'settings',data:{settings:JSON.parse(fs.readFileSync(0,'utf8')),cert:{}},viewSeq:1};
 let L = 'en', submitted;
 const nodes = [];
 function h(tag, attrs, ...children) {
@@ -37,13 +38,13 @@ const t = key=>key, icon = name=>h('i',null,name);
 const field = (...args)=>h('label',null,...args);
 const check = field, panel = field, tip = field, chip = field;
 const clientPanel = ()=>h('div'), certStatus = ()=>null;
-const $ = ()=>({replaceChildren(){}});
+const view={replaceChildren(){}},$=()=>view;
 const numOrNull = v=>v==='' ? null : Number(v);
 const toast = ()=>{}, err = error=>{throw error;};
 const api = async (path, body)=>{submitted=body;return {};};
 const load = async ()=>{}, renderShell = async ()=>{};
 '''
-        script += FORM + r'''
+        script += OWNER + FORM + r'''
 (async()=>{
   drawSettings();
   nodes.find(n=>n.dataset.k==='node_name').value='Changed name';
@@ -88,8 +89,9 @@ const f=Object.fromEntries(Object.entries({name:u.name,quota:0,reset:0,note:'Cha
   ips:0,mode:'date',exp:input.date,first:0,speed:0,slow:0}).map(([k,value])=>[k,{value:String(value)}]));
 const pick={value:()=>''}, load=async()=>{}, toast=()=>{}, t=k=>k, closeDrawer=()=>{};
 const err=e=>{throw e;}, api=async(path,body)=>{process.stdout.write(JSON.stringify(body));return {};};
+const view={},$=()=>view;
 '''
-                script += handler + r'''
+                script += OWNER + "\nconst current=pageCurrent(S.view);\n" + handler + r'''
 form.onsubmit({preventDefault(){}}).catch(e=>{console.error(e);process.exit(1);});
 '''
                 result = subprocess.run(['node', '-e', script],

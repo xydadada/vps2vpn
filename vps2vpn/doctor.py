@@ -211,11 +211,18 @@ def versions():
 
 
 def rule_mirror():
-    age = rules.mirror_age()
+    st = rules.mirror_status()
+    age = st['age']
+    fix = 'press "Update routing rules now"; the server needs to reach github.com'
+    if not st['present']:
+        return [_check('rules', False, 'never', fix, 'rules_never')]
+    if st['missing']:
+        return [_check('rules', False,
+                       'partial: %d of %d rule files (%d missing)' % (st['present'], st['expected'], st['missing']),
+                       fix, 'rules_partial', present=st['present'], expected=st['expected'], missing=st['missing'])]
     return [_check('rules', age is not None and age < 3 * 86400,
-                   'updated %s hours ago' % (age // 3600) if age is not None else 'never',
-                   'press "Update routing rules now"; the server needs to reach github.com',
-                   'rules_age' if age is not None else 'rules_never', h=age // 3600 if age is not None else 0)]
+                   'updated %s hours ago' % (age // 3600),
+                   fix, 'rules_age', h=age // 3600)]
 
 
 def speed_limits():
@@ -335,6 +342,7 @@ ZH_DETAIL = {
     'mem': '已用 {pct}%',
     'xray_ver': '当前 {v}，测试过的版本 {want}',
     'rules_age': _hours_zh,
+    'rules_partial': '只下载了一部分（{present}/{expected}，缺少 {missing} 个文件）',
     'rules_never': '从未更新',
     'limits_ok': '{n} 个账号在网卡 {dev} 上限速',
     'limits_partial': '限速没有完全生效（网卡 {dev}）',
@@ -344,6 +352,21 @@ ZH_DETAIL = {
     'check_failed': '这一项检查本身出错了',
 }
 ZH_PLAIN = {True: '正常', False: '有问题', None: '无法判断'}
+# Intentional or expected-unavailable ok=None states that should stay neutral rather than "unknown".
+NEUTRAL_KEYS = frozenset({'skip_xray', 'skip_hy2', 'self_chosen', 'limits_unsupported'})
+
+
+def is_unknown(r):
+    """True when a check crashed or could not verify (ok is None, excluding intentional skips)."""
+    return r.get('ok') is not True and r.get('ok') is not False and (r.get('key') or '') not in NEUTRAL_KEYS
+
+
+def check_state(r):
+    if r.get('ok') is True:
+        return 'ok'
+    if r.get('ok') is False:
+        return 'bad'
+    return 'skipped' if (r.get('key') or '') in NEUTRAL_KEYS else 'unknown'
 
 
 def localized(results, lang):
@@ -352,8 +375,9 @@ def localized(results, lang):
     out = []
     for r in results:
         r = dict(r)
+        state = check_state(r)
         if lang == 'en':
-            r.update(name=r['id'].replace('_', ' '), orig='')
+            r.update(name=r['id'].replace('_', ' '), orig='', state=state)
             out.append(r)
             continue
         name, fix = ZH_NAMES.get(r['id'], (r['id'].replace('_', ' '), ''))
@@ -363,9 +387,9 @@ def localized(results, lang):
         except (KeyError, IndexError, ValueError):
             zh = ''
         if not zh and r.get('detail'):
-            zh = ZH_PLAIN[r['ok']]                      # no translation: a word, and the original on hover
-        r.update(name=name, orig=r.get('detail') or '', detail=zh,
-                 fix=(fix or r.get('fix') or '') if r['ok'] is False else '')
+            zh = ZH_PLAIN.get(r.get('ok'), '无法判断')    # no translation: a word, and the original on hover
+        r.update(name=name, orig=r.get('detail') or '', detail=zh, state=state,
+                 fix=(fix or r.get('fix') or '') if r.get('ok') is False else '')
         out.append(r)
     return out
 
@@ -374,11 +398,22 @@ def report_text(results):
     mark = {True: ' OK ', False: 'FAIL', None: ' -- '}
     lines = []
     for r in results:
-        lines.append('[%s] %-20s %s' % (mark[r['ok']], r['id'], r['detail']))
-        if r['fix']:
+        lines.append('[%s] %-20s %s' % (mark.get(r.get('ok'), ' ?? '), r['id'], r.get('detail', '')))
+        if r.get('fix'):
             lines.append('       fix: ' + r['fix'])
-    bad = sum(r['ok'] is False for r in results)
-    lines.append('\n%s' % ('All good.' if not bad else '%d problem(s) found.' % bad))
+    bad = sum(r.get('ok') is False for r in results)
+    unk = sum(is_unknown(r) for r in results)
+    if not results:
+        summary = 'No checks ran.'
+    elif bad and unk:
+        summary = '%d problem(s) found, %d unknown.' % (bad, unk)
+    elif bad:
+        summary = '%d problem(s) found.' % bad
+    elif unk:
+        summary = '%d check(s) unknown (could not complete).' % unk
+    else:
+        summary = 'All good.'
+    lines.append('\n' + summary)
     return '\n'.join(lines)
 
 

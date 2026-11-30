@@ -668,6 +668,25 @@ def write_private(path, data):
         raise
 
 
+def _check_output_identity(output, inputs):
+    canonical = lambda path: os.path.normcase(os.path.realpath(path))
+    if canonical(output) in {canonical(path) for path in inputs}:
+        raise Problem('-o 不能覆盖输入文件')
+    try:
+        target = os.stat(output)
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise Problem('无法确认输出文件身份，没有写出文件') from None
+    for path in inputs:
+        try:
+            source = os.stat(path)
+        except OSError:
+            raise Problem('无法确认输入文件身份，没有写出文件') from None
+        if os.path.samestat(source, target):
+            raise Problem('-o 不能覆盖输入文件')
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description='把旧 legend 面板的账号（和分流规则）合并进 vps2vpn 备份文件。')
     ap.add_argument('--base', required=True, help='新 vps2vpn 面板导出的备份 JSON')
@@ -682,9 +701,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     now = a.now if a.now is not None else int(dt.datetime.now(dt.timezone.utc).timestamp())
     try:
-        ins = [os.path.abspath(p) for p in (a.base, a.settings, a.usage, a.template, a.lines) if p]
-        if os.path.abspath(a.output) in ins:
-            raise Problem('-o 不能覆盖输入文件')
+        inputs = [p for p in (a.base, a.settings, a.usage, a.template, a.lines) if p]
+        _check_output_identity(a.output, inputs)
         targets = dict(TARGETS)
         for m in a.map:
             k, _, v = m.partition('=')

@@ -963,9 +963,9 @@ class KickRetryOverHttps(OverHttps):
         results = []
         rotate = db.rotate_user
 
-        def slow_rotate(uid):
+        def slow_rotate(uid, **kw):
             time.sleep(0.5)
-            rotate(uid)
+            return rotate(uid, **kw)
         with mock.patch.object(db, 'rotate_user', slow_rotate):
             threads = [threading.Thread(target=lambda: results.append(self._kick(old, {'request_id': RID})))
                        for _ in range(2)]

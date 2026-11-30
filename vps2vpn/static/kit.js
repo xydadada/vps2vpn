@@ -210,6 +210,16 @@ function deviceRow(x,seenLabel,acts){const pf=PLATFORM_NAMES[x.platform]||x.plat
 /* history entries from the API -> chart points in Mbps */
 const toPoints=hist=>(hist||[]).map(x=>({t:x.at,down:x.download_bps*8/1e6,up:x.upload_bps*8/1e6}));
 
+/* N consecutive YYYY-MM-DD days ending at `today` (server host-local day, falling back to browser day);
+   uses UTC calendar math so browser DST transitions never skip or repeat a day. */
+function dayWindow(today,n=30){
+ const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(today||'');
+ let base=null;
+ if(m){const d=new Date(Date.UTC(+m[1],+m[2]-1,+m[3]));if(d.getUTCFullYear()===+m[1]&&d.getUTCMonth()===+m[2]-1&&d.getUTCDate()===+m[3])base=d;}
+ if(!base){const d=new Date();base=new Date(Date.UTC(d.getFullYear(),d.getMonth(),d.getDate()));}
+ const out=[];for(let i=n-1;i>=0;i--)out.push(new Date(base.getTime()-i*864e5).toISOString().slice(0,10));return out;
+}
+
 /* Day-by-day stacked bars (download + upload), with hover tooltip. */
 class DayBars{
  constructor(el,o){this.el=el;this.o=Object.assign({pad:[12,6,22,6],days:null},o||{});this.cv=h('canvas');this.tip=h('div',{class:'tip hide'});el.append(this.cv,this.tip);this.data=[];this.hover=null;this.grow=0;this.dirty=true;

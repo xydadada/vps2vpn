@@ -42,7 +42,7 @@ const T = {
     expiring: '账号将在 {d} 天后到期（{date}），需要续期请联系管理员。', low: '流量即将用完：仅剩 {left}。', slowed: '本期流量已用完，已降速到 {mbps} Mbps，下次重置或增加流量后恢复。', slowed_nr: '流量已用完，已降速到 {mbps} Mbps。这个账号不按月重置，增加流量后恢复：可以在下方申请，或联系管理员。', capped: '这个账号限速 {mbps} Mbps。',
     security: '账号安全', rotate: '更换订阅链接', rotate_tip: '链接不慎发给了他人？更换后旧链接立即失效，每台设备都需要重新导入。',
     rotate_q: '更换后旧链接立即失效，所有设备都需要重新导入。', rotated: '已更换，请重新导入到 App',
-    rotate_q_link: '更换后，当前页面的网址也会失效。如果还没有设置密码，建议先在上方设置；否则请务必保存好新链接。',
+    rotate_q_link: '更换后，当前页面的网址也会失效，请务必保存好新链接。通过链接设置的登录密码也会一起作废，需要在新页面重新设置。',
     new_link: '新的订阅链接', new_link_tip: '旧链接已失效。请复制并保存新链接，然后在每台设备上重新导入。', copy_short: '复制', close: '关闭',
     wx: '在微信 / QQ 中无法打开 App。请点击右上角 ···，选择「在浏览器打开」；或点击「复制订阅链接」，再到 App 中导入。'
   },
@@ -85,7 +85,7 @@ const T = {
     expiring: 'The account expires in {d} days ({date}); ask the admin to extend it.', low: 'Almost out of data: {left} left.', slowed: 'This period\'s data is used up: slowed down to {mbps} Mbps until the next reset or more data.', slowed_nr: 'The data is used up: slowed down to {mbps} Mbps. This account has no monthly reset; more data brings full speed back (ask below or ask the admin).', capped: 'This account is limited to {mbps} Mbps.',
     security: 'Account security', rotate: 'New subscription link', rotate_tip: 'Shared your link by mistake? Get a new one; the old link stops working at once. Re-import it on every device.',
     rotate_q: 'The old link stops working immediately and every device must re-import.', rotated: 'Done. Import the new link into your apps.',
-    rotate_q_link: 'The address of this very page stops working too. Set a password above first if you have none, or make sure to save the new link.',
+    rotate_q_link: 'The address of this very page stops working too, so save the new link. A password set through a link is cleared as well; set it again on the new page.',
     new_link: 'Your new subscription link', new_link_tip: 'The old link no longer works. Copy and keep this one, and re-import it on every device.', copy_short: 'Copy', close: 'Close',
     wx: 'Apps cannot be opened from inside WeChat / QQ. Tap ··· at the top right and choose "Open in browser", or copy the subscription link into your app.'
   }
@@ -97,24 +97,46 @@ const tn = (k, n) => (n === 1 && T[L] && T[L][k + '_1']) || t(k);
 const GB = 1073741824;
 // an empty number box is sent as null, not Number('') === 0: the server then asks for a number
 const numOrNull = v => (v === '' ? null : Number(v));
-const M = {hello: null, me: null, viewSeq: 0};
+const M = {hello: null, me: null, viewSeq: 0, sessionSeq: 0};
+// A session generation also changes when the same account signs in again (A -> B -> A).
+// Link rotation may finish after an ordinary home refresh, but never after leaving its session.
+const memberOwner = (page = true) => {
+  const session = M.sessionSeq, view = M.viewSeq;
+  return () => session === M.sessionSeq && (!page || view === M.viewSeq);
+};
+function requireMember(owner) {
+  if (!owner()) throw Object.assign(Error('member view superseded'), {superseded: true});
+}
 function setLang(l) { L = l === 'en' ? 'en' : 'zh'; KT = L === 'en' ? KT_EN : KT_ZH; document.documentElement.lang = L === 'zh' ? 'zh-CN' : 'en'; }
 const localDay = ms => { const d = new Date(ms); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 
-async function api(path, body) {
+async function api(path, body, owner = memberOwner()) {
+  requireMember(owner);
   const view = M.viewSeq;
   let r;
   try {
     r = await fetch('api/' + path, body === undefined ? {credentials: 'same-origin', cache: 'no-store'} : {
       method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json', 'X-V2V': '1'}, body: JSON.stringify(body)});
-  } catch (e) { throw Error(KT.net); }
+  } catch (e) { requireMember(owner); throw Error(KT.net); }
   let j = {};
   try { j = await r.json(); } catch (e) { /* empty */ }
+  requireMember(owner);
   if (r.status === 401 && path !== 'login') { if (view === M.viewSeq) renderLogin(); throw Error('login'); }
   if (!r.ok) throw Error(j.error || (KT.failed + ' (' + r.status + ')'));
   return j;
 }
-const err = e => { if (e.message !== 'login') toast(e.message, 'err'); };
+const err = e => { if (!e.superseded && e.message !== 'login') toast(e.message, 'err'); };
+async function copyMemberText(text, label, owner = memberOwner()) {
+  if (!owner()) return;
+  const s = String(text ?? '');
+  try {
+    await navigator.clipboard.writeText(s);
+    if (owner()) toast(KT.copied.replace(/ · $/, '') + (label ? ' · ' + label : ''));
+  } catch (e) {
+    // A denied clipboard promise can complete after logout; do not reopen the old secret in a modal.
+    if (owner()) await modal({title: KT.manual, text: KT.manual_tip, input: true, value: s, multiline: s.includes('\n'), confirm: KT.ok});
+  }
+}
 const field = (label, input, hint) => h('label', {class: 'field'}, h('span', null, label), input, hint ? h('em', null, hint) : null);
 const panel = (title, sub, right, ...body) => h('div', {class: 'panel'},
   h('div', {class: 'panel-h'}, h('h3', null, title), sub ? h('span', {class: 'sub'}, sub) : null, right ? h('div', {class: 'right'}, right) : null),
@@ -166,6 +188,7 @@ function frame(card) {
 }
 function renderLogin(code) {
   const view = ++M.viewSeq;
+  ++M.sessionSeq;
   M.me = null;
   const reg = code !== undefined;
   const f = {name: h('input', {type: 'text', autocomplete: 'username', required: true, maxlength: '32'}),
@@ -186,10 +209,11 @@ function renderLogin(code) {
       await api(reg ? 'register' : 'login', reg ? {code: f.code.value, name: f.name.value.trim(), password: f.pw.value} : {name: f.name.value.trim(), password: f.pw.value});
       if (view !== M.viewSeq) return;
       // hello was fetched before signing in, when the server leaves the admin's notice out: ask again
-      M.hello = await api('hello').catch(() => M.hello);
+      const hello = await api('hello').catch(() => M.hello);
       if (view !== M.viewSeq) return;
+      M.hello = hello;
       history.replaceState(null, '', location.pathname); await renderHome(); window.scrollTo(0, 0);
-    } catch (er) { if (!reg) f.pw.value = ''; msg.textContent = er.message === 'wrong name or password' ? t('wrong') : errText(er.message); b.disabled = false; }
+    } catch (er) { if (view !== M.viewSeq || er.superseded) return; if (!reg) f.pw.value = ''; msg.textContent = er.message === 'wrong name or password' ? t('wrong') : errText(er.message); b.disabled = false; }
   };
   frame(form); (reg && !code ? f.code : f.name).focus();
 }
@@ -205,9 +229,17 @@ async function renderHome() {
   const me = M.me, used = me.used_up + me.used_down, q = me.quota_gb ? Math.max(0, (me.quota_eff || 0) * GB) : null;   // null = unlimited; 0 = a capped plan that shared everything
   const frac = q == null ? 0 : q > 0 ? used / q : 1;
   const reason = {quota: 'r_quota', expired: 'r_expired', manual: 'r_manual', remote: 'r_remote', devices: 'r_devices'}[me.disabled_reason] || 'r_manual';
+  const owner = memberOwner();
   const logoutBtn = M.hello.mode === 'login' ? (() => {
     const b = h('button', {class: 'btn ghost'}, icon('out'), t('logout'));
-    b.onclick = async () => { b.disabled = true; try { await api('logout', {}); renderLogin(); } catch (e) { err(e); b.disabled = false; } };
+    b.onclick = async () => {
+      if (!owner()) return;
+      b.disabled = true;
+      ++M.sessionSeq;                 // sign-out intent invalidates old receipts before the network answers
+      const signingOut = memberOwner(false);
+      try { await api('logout', {}, signingOut); if (signingOut()) renderLogin(); }
+      catch (e) { if (signingOut()) { err(e); await renderHome(); } }
+    };
     return b;
   })() : null;
   const top = h('header', {class: 'm-top'}, brand(), h('div', {class: 'm-acts'},
@@ -238,7 +270,7 @@ async function renderHome() {
       onWindows() && im.vps2vpn ? h('div', {class: 'stack', style: 'margin:10px 0 0;gap:6px'},
         h('a', {class: 'btn primary', href: im.vps2vpn}, icon('bolt'), t('open_app')),
         h('a', {class: 'muted', style: 'font-size:12px', href: (me.client && ((me.client.files || {}).windows || me.client.url)) || 'https://github.com/xydadada/vps2vpn-client/releases/latest', target: '_blank', rel: 'noopener noreferrer'}, t('get_app'))) : null,
-      h('div', {class: 'act-grid', style: 'margin:10px 0'}, h('button', {class: onWindows() && im.vps2vpn ? 'btn' : 'btn primary', onclick: () => copyText(me.sub_url, t('copy'))}, icon('copy'), t('copy')),
+      h('div', {class: 'act-grid', style: 'margin:10px 0'}, h('button', {class: onWindows() && im.vps2vpn ? 'btn' : 'btn primary', onclick: () => copyMemberText(me.sub_url, t('copy'), owner)}, icon('copy'), t('copy')),
         h('a', {class: 'btn', href: im.clash}, 'Clash / FlClash')),
       h('div', {class: 'import-grid'},
         h('a', {class: 'btn', href: im.shadowrocket_conf, title: t('sr_full_tip')}, t('sr_full')), h('a', {class: 'btn', href: im.shadowrocket}, t('sr_nodes')),
@@ -268,8 +300,7 @@ async function renderHome() {
       h('div', {class: 'grid g-2'}, ...blocks))));
   Theme.mount();
   new Ring(ringBox.firstChild).set(frac, frac > .9 ? 'danger' : 'down');
-  const dl = []; for (let i = 29; i >= 0; i--) dl.push(localDay(Date.now() - i * 864e5));
-  new DayBars(days).set(me.history.map(x => ({day: x.day, upload: x.up, download: x.down})), dl);
+  new DayBars(days).set(me.history.map(x => ({day: x.day, upload: x.up, download: x.down})), dayWindow(me.today, 30));
 }
 
 function statusAlerts(me, used, q) {
@@ -298,10 +329,11 @@ function statusAlerts(me, used, q) {
 }
 
 function requestsPanel() {
+  const owner = memberOwner();
   const me = M.me, f = {gb: h('input', {type: 'number', min: '1', step: '1', value: '50'}), why: h('input', {type: 'text', maxlength: '300'})};
   const pend = me.requests.some(r => r.status === 'pending');
   const b = h('button', {class: 'btn primary', disabled: pend}, icon('plus'), t('send'));
-  b.onclick = async () => { b.disabled = true; try { await api('request', {add_gb: numOrNull(f.gb.value), reason: f.why.value}); toast(t('sent')); await renderHome(); } catch (e) { err(e); b.disabled = false; } };
+  b.onclick = async () => { b.disabled = true; try { await api('request', {add_gb: numOrNull(f.gb.value), reason: f.why.value}, owner); if (!owner()) return; toast(t('sent')); await renderHome(); } catch (e) { err(e); b.disabled = false; } };
   const list = me.requests.length ? h('div', {class: 'tl'}, me.requests.map(r => h('div', {class: 'tl-row'},
     h('b', {class: 'num'}, '+' + r.add_gb + ' GB' + (r.asked_gb ? t('asked').replace('{n}', r.asked_gb) : '')), h('span', {class: 'muted'}, fmt.time(r.created_at) + (r.reason ? ' · ' + r.reason : '') + (r.answer ? ' — ' + r.answer : '')),
     chip(r.status === 'approved' ? 'ok' : r.status === 'rejected' ? 'bad' : 'warn', t(r.status))))) : h('div', {class: 'muted m-tip'}, t('req_none'));
@@ -310,18 +342,21 @@ function requestsPanel() {
 }
 
 function devicesPanel() {
+  const owner = memberOwner();
   const list = h('div', {class: 'tl'}), info = h('p', {class: 'muted m-tip'});
   const fill = async () => {
-    let r; try { r = await api('devices'); } catch (e) { return; }
+    let r; try { r = await api('devices', undefined, owner); } catch (e) { return; }
+    if (!owner()) return;
     // nothing to say while no address is connected (the list below still shows the app's own devices)
     info.hidden = !r.online_ips;
     info.textContent = r.online_ips ? t(r.online_ips === 1 ? 'dv_online_1' : 'dv_online').replace('{n}', r.online_ips) + (r.max_ips ? t('dv_limit').replace('{m}', r.max_ips) : '') : '';
     list.replaceChildren(...(r.devices.length ? r.devices.map(x => {
       const b = h('button', {class: 'btn sm' + (x.revoked ? '' : ' danger')}, t(x.revoked ? 'dv_unrevoke' : 'dv_revoke'));
       b.onclick = async () => {
+        if (!owner()) return;
         if (!x.revoked && !await confirmBox(t('dv_revoke_t'), t('dv_revoke_q').replace('{d}', x.name || PLATFORM_NAMES[x.platform] || x.platform), {danger: true, confirm: t('dv_revoke')})) return;
         b.disabled = true;
-        try { await api(`devices/${x.device_id}/${x.revoked ? 'unrevoke' : 'revoke'}`, {}); toast(t('saved')); fill(); } catch (e) { err(e); b.disabled = false; }
+        try { await api(`devices/${x.device_id}/${x.revoked ? 'unrevoke' : 'revoke'}`, {}, owner); if (!owner()) return; toast(t('saved')); fill(); } catch (e) { err(e); b.disabled = false; }
       };
       return deviceRow(x, t('dv_seen'), [x.this_device ? chip('info', t('dv_this')) : null, x.revoked ? chip('bad', t('dv_revoked')) : null, b]);
     }) : [h('div', {class: 'muted m-tip'}, t('dv_none'))]));
@@ -330,11 +365,13 @@ function devicesPanel() {
   return panel(t('dv'), null, null, h('div', {class: 'stack'}, h('p', {class: 'muted m-tip'}, t('dv_tip')), info, list));
 }
 function feedbackPanel() {
+  const owner = memberOwner();
   const ta = h('textarea', {rows: '3', maxlength: '1000', style: 'width:100%;resize:vertical', placeholder: t('fb_ph')});
   const list = h('div', {class: 'tl'}), b = h('button', {class: 'btn primary'}, icon('check'), t('fb_send'));
   // reading the list is what marks the admin's answers as seen
   const fill = async () => {
-    let r; try { r = await api('feedback'); } catch (e) { return; }
+    let r; try { r = await api('feedback', undefined, owner); } catch (e) { return; }
+    if (!owner()) return;
     list.replaceChildren(...(r.items.length ? r.items.map(x => h('div', {class: 'tl-row'},
       h('span', {class: 'muted', style: 'overflow-wrap:anywhere'}, fmt.time(x.created_at) + (x.text ? ' · ' + x.text : '')),
       x.answer ? h('b', {style: 'overflow-wrap:anywhere'}, t('fb_reply') + x.answer) : null,
@@ -343,7 +380,7 @@ function feedbackPanel() {
   b.onclick = async () => {
     if (!ta.value.trim()) return ta.focus();
     b.disabled = true;
-    try { await api('feedback', {text: ta.value, client: {platform: 'web', version: 'web'}}); ta.value = ''; toast(t('fb_sent')); fill(); } catch (e) { err(e); }
+    try { await api('feedback', {text: ta.value, client: {platform: 'web', version: 'web'}}, owner); if (!owner()) return; ta.value = ''; toast(t('fb_sent')); fill(); } catch (e) { err(e); }
     b.disabled = false;
   };
   fill();
@@ -351,6 +388,7 @@ function feedbackPanel() {
     h('p', {class: 'muted m-tip'}, t('fb_tip')), ta, h('div', null, b), list));
 }
 function invitesPanel() {
+  const owner = memberOwner();
   const me = M.me;
   if (me.capacity == null) return panel(t('invites'), null, null, h('p', {class: 'muted m-tip'}, t('no_share')), invList());
   const f = {gb: h('input', {type: 'number', min: '0.1', step: '0.5', value: String(Math.min(10, me.capacity >= 1 ? Math.floor(me.capacity) : me.capacity))}),
@@ -360,8 +398,10 @@ function invitesPanel() {
   b.onclick = async () => {
     b.disabled = true;
     try {
-      const r = await api('invite', {quota_gb: numOrNull(f.gb.value), max_uses: numOrNull(f.uses.value), valid_days: numOrNull(f.days.value), note: f.note.value});
-      if (r.register_url) await copyText(r.register_url, t('inv_copied')); else await copyText(r.code, t('code'));
+      const r = await api('invite', {quota_gb: numOrNull(f.gb.value), max_uses: numOrNull(f.uses.value), valid_days: numOrNull(f.days.value), note: f.note.value}, owner);
+      if (!owner()) return;
+      if (r.register_url) await copyMemberText(r.register_url, t('inv_copied'), owner); else await copyMemberText(r.code, t('code'), owner);
+      if (!owner()) return;
       await renderHome();
     } catch (e) { err(e); b.disabled = false; }
   };
@@ -371,14 +411,16 @@ function invitesPanel() {
     h('div', null, b), invList()));
 }
 function invList() {
+  const owner = memberOwner();
   const me = M.me;
   const rows = me.invites.map(i => {
     const revBtn = i.status === 'unused' ? (() => {
       const b = h('button', {class: 'btn sm'}, t('revoke'));
       b.onclick = async () => {
+        if (!owner()) return;
         if (!await confirmBox(t('q_revoke'), t('revoke_tip').replace('{c}', i.code), {danger: true, confirm: t('revoke')})) return;
         b.disabled = true;
-        try { await api('invite-revoke', {id: i.id}); toast(t('revoked')); await renderHome(); } catch (e) { err(e); b.disabled = false; }
+        try { await api('invite-revoke', {id: i.id}, owner); if (!owner()) return; toast(t('revoked')); await renderHome(); } catch (e) { err(e); b.disabled = false; }
       };
       return b;
     })() : null;
@@ -386,7 +428,7 @@ function invList() {
       h('code', {class: 'code-chip'}, i.code),
       h('span', {class: 'muted'}, i.quota_gb + ' GB · ' + i.uses + '/' + i.max_uses + (i.used_by.length ? ' · ' + t('used_by') + ' ' + i.used_by.join(', ') : '') + ' · ' + fmt.time(i.valid_until)),
       h('span', {class: 'tl-acts'}, i.void ? chip('bad', t('st_void')) : chip(i.status === 'unused' ? 'ok' : 'off', t('st_' + i.status)),
-        i.status === 'unused' && i.register_url ? h('button', {class: 'btn sm', onclick: () => copyText(i.register_url, t('send_link'))}, icon('link')) : null,
+        i.status === 'unused' && i.register_url ? h('button', {class: 'btn sm', onclick: () => copyMemberText(i.register_url, t('send_link'), owner)}, icon('link')) : null,
         revBtn));
   });
   const sep = L === 'zh' ? '：' : ': ', joiner = L === 'zh' ? '，' : ', ';
@@ -395,19 +437,25 @@ function invList() {
 }
 
 function passwordPanel() {
+  const owner = memberOwner(), session = memberOwner(false);
   const me = M.me, f = {old: h('input', {type: 'password', autocomplete: 'current-password'}), nw: h('input', {type: 'password', autocomplete: 'new-password'})};
   const b = h('button', {class: 'btn'}, icon('lock'), me.has_login ? t('pw_change') : t('pw_set'));
-  b.onclick = async () => { b.disabled = true; try { await api('password', {old: f.old.value, new: f.nw.value}); toast(t('saved')); await renderHome(); } catch (e) { err(e); b.disabled = false; } };
+  b.onclick = async () => { b.disabled = true; try { await api('password', {old: f.old.value, new: f.nw.value}, owner); if (!owner()) return; toast(t('saved')); await renderHome(); } catch (e) { err(e); b.disabled = false; } };
   const rot = h('button', {class: 'btn'}, icon('refresh'), t('rotate'));
   const byLink = M.hello.mode === 'link';
   rot.onclick = async () => {
+    if (!owner()) return;
     if (!await confirmBox(t('q_rotate'), t(byLink ? 'rotate_q_link' : 'rotate_q'), {confirm: t('rotate')})) return;
+    if (!owner()) return;
     rot.disabled = true;
     let r;
-    try { r = await api('rotate', {}); } catch (e) { err(e); rot.disabled = false; return; }
+    try { r = await api('rotate', {}, session); } catch (e) { err(e); rot.disabled = false; return; }
+    if (!session()) return;
     // Show the new link before anything else: in link mode this page's own address has just stopped working.
     const ok = await modal({title: t('new_link'), text: t('new_link_tip') + '\n\n' + r.sub_url.replace(/(.{24})/g, '$1​'), confirm: t('copy_short'), cancel: t('close')});
-    if (ok) await copyText(r.sub_url, t('copy'));
+    if (!session()) return;
+    if (ok) await copyMemberText(r.sub_url, t('copy'), session);
+    if (!session()) return;
     toast(t('rotated'));
     if (r.base) { location.replace(r.base); return; }
     await renderHome();
@@ -420,7 +468,11 @@ function passwordPanel() {
 }
 
 async function boot() {
-  try { M.hello = await api('hello'); } catch (e) { failPage(e.message, boot); return; }
+  const owner = memberOwner();
+  let hello;
+  try { hello = await api('hello', undefined, owner); } catch (e) { if (owner() && !e.superseded) failPage(e.message, boot); return; }
+  if (!owner()) return;
+  M.hello = hello;
   setLang(M.hello.language); Theme.apply(Theme.get());
   document.title = (M.hello.node_name || 'vps2vpn') + ' · ' + t('title');
   const reg = (location.hash.match(/register=([A-Z0-9-]+)/i) || [])[1];

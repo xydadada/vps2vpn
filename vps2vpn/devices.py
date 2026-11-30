@@ -37,7 +37,7 @@ REPLAY_MAX = 2000
 
 _kicks = {}                       # user id -> [times]
 kick_lock = threading.Lock()      # one hard kick at a time: a retry racing the first one must not kick twice
-_replays = {}                     # (sha256 of the old token, request_id) -> (user id, new token, expires)
+_replays = {}                     # (sha256 of the old token, request_id) -> (user id, new token, expires, login_cleared)
 _replay_lock = threading.Lock()
 
 
@@ -65,7 +65,7 @@ def device_id(v):
     return v
 
 
-def report(u, d, ip, now=None):
+def report(u, d, ip, now=None, auth_guard=None):
     """The app's report. Returns True when this device has been revoked. Raises Refused for bad input.
 
     A second report within a minute (the app reconnecting) is answered but not stored: a 429 here would hide
@@ -80,6 +80,8 @@ def report(u, d, ip, now=None):
     now = int(now or time.time())
     masked = feedback.mask_ips(ip or '')
     with db.transaction() as c:
+        if auth_guard is not None:
+            auth_guard()
         row = c.execute('SELECT last_seen, revoked FROM devices WHERE user_id=? AND device_id=?', (u['id'], did)).fetchone()
         if row:
             if 0 <= now - row['last_seen'] < REPORT_GAP:
@@ -100,9 +102,11 @@ def listing(uid, this=''):
     return [dict(r, revoked=bool(r['revoked']), this_device=bool(this) and r['device_id'] == this) for r in rows]
 
 
-def set_revoked(uid, did, revoked):
+def set_revoked(uid, did, revoked, auth_guard=None):
     """False when the account has no such device."""
     with db.transaction() as c:
+        if auth_guard is not None:
+            auth_guard()
         return c.execute('UPDATE devices SET revoked=? WHERE user_id=? AND device_id=?',
                          (1 if revoked else 0, uid, did)).rowcount > 0
 
@@ -137,7 +141,7 @@ def _replay_key(old_token, rid):
     return hashlib.sha256(old_token.encode()).hexdigest(), rid
 
 
-def remember_kick(old_token, rid, uid, new_token, now=None):
+def remember_kick(old_token, rid, uid, new_token, now=None, login_cleared=False):
     """After a kick with a request_id: the same retry gets the same new link for REPLAY_SECONDS."""
     if not rid:
         return
@@ -147,11 +151,12 @@ def remember_kick(old_token, rid, uid, new_token, now=None):
             del _replays[k]
         while len(_replays) >= REPLAY_MAX:
             del _replays[next(iter(_replays))]
-        _replays[_replay_key(old_token, rid)] = (uid, new_token, now + REPLAY_SECONDS)
+        _replays[_replay_key(old_token, rid)] = (uid, new_token, now + REPLAY_SECONDS, bool(login_cleared))
 
 
-def replayed_kick(old_token, rid, now=None):
-    """(user id, new token) of the kick this old link and request_id already made, or None."""
+def replayed_kick(old_token, rid, now=None, with_cleared=False):
+    """(user id, new token) of the kick this old link and request_id already made, or None.
+    With `with_cleared=True`, returns (user id, new token, login_cleared) instead."""
     if not rid:
         return None
     now = now or time.time()
@@ -159,6 +164,8 @@ def replayed_kick(old_token, rid, now=None):
         hit = _replays.get(_replay_key(old_token, rid))
     if not hit or hit[2] <= now:
         return None
+    if with_cleared:
+        return hit[0], hit[1], len(hit) > 3 and bool(hit[3])
     return hit[0], hit[1]
 
 

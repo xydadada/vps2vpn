@@ -271,9 +271,35 @@ def write_configs(s=None, errors=None, changed=None):
                 errors.append('%s rejected the new config, kept the old one: %s' % (
                     os.path.basename(cmd[0]), (r.stdout + r.stderr)[-400:]))
                 continue
-        paths.write_atomic(path, text, 0o640, group)
+        hook = _write_hook[0]
+        if hook is not None:
+            hook(path, True)
+        try:
+            paths.write_atomic(path, text, 0o640, group)
+        except BaseException:
+            if hook is not None:
+                hook(path, False)
+            raise
         changed.append(path)
     return changed
+
+
+def cert_drift(s=None):
+    """True when an enabled QUIC core's on-disk config names a different certificate than certs.current()."""
+    s = s or db.settings()
+    cert = certs.current(s.get('domain') or s.get('public_host', ''))[0]
+    if s.get('hy2_enabled'):
+        conf = _read_json(paths.HY2_CONFIG)
+        tls = conf.get('tls') if isinstance(conf, dict) else None
+        if isinstance(tls, dict) and tls.get('cert') != cert:
+            return True
+    if s.get('tuic_enabled'):
+        conf = _read_json(paths.TUIC_CONFIG)
+        inbounds = conf.get('inbounds') if isinstance(conf, dict) else None
+        tls = inbounds[0].get('tls') if isinstance(inbounds, list) and inbounds and isinstance(inbounds[0], dict) else None
+        if isinstance(tls, dict) and tls.get('certificate_path') != cert:
+            return True
+    return False
 
 
 def check_path(path):
@@ -380,6 +406,15 @@ _unsaved = {}
 # accounts, so bytes counted for one account id are never billed to whoever has that id afterwards.
 # Lock order: _apply_lock, then this, then the database and TUIC meter locks.
 _unsaved_lock = threading.Lock()
+# Units still running pre-restore configs after a backup restore (#224): their counters belong
+# to pre-restore account IDs and are discarded until _apply restarts (or stops) each unit.
+_pre_restore = set()
+_pre_restore_lock = threading.Lock()
+
+
+def is_pre_restore(unit):
+    with _pre_restore_lock:
+        return unit in _pre_restore
 
 
 def save_traffic(s=None):
@@ -420,6 +455,8 @@ def replacing_accounts(s):
             print('could not reset traffic counters after restore: %s' % e, flush=True)
         _unsaved.clear()
         _tuic.forget_accounts()     # its own buffers (an unassigned remainder) outlive the reading above (#106)
+        with _pre_restore_lock:
+            _pre_restore.update(_ENABLED)
 
 
 def _save_before_restart(s, units):
@@ -445,6 +482,8 @@ def _save_before_restart(s, units):
 _restart_owed = set()
 _owed_loaded = [False]
 _CONFIG_UNITS = ((paths.XRAY_CONFIG, XRAY_UNIT), (paths.HY2_CONFIG, HY2_UNIT), (paths.TUIC_CONFIG, TUIC_UNIT))
+_UNIT_BY_PATH = dict(_CONFIG_UNITS)
+_write_hook = [None]
 
 
 def _owed_file():
@@ -512,10 +551,28 @@ def _apply(s, force):
     old_xray = None if force else _read_json(paths.XRAY_CONFIG)
     units = {XRAY_UNIT: s['reality_enabled'], HY2_UNIT: s['hy2_enabled'], TUIC_UNIT: s['tuic_enabled']}
     owed_before = set(_restart_owed)
+    with _pre_restore_lock:
+        stale_before = set(_pre_restore)
     changed = []
+
+    def mark_owed(path, writing):
+        unit = _UNIT_BY_PATH.get(path)
+        if not unit or not units.get(unit):
+            return
+        if writing:
+            mark_owed.had[unit] = unit in _restart_owed
+            _restart_owed.add(unit)
+            _sync_owed()
+        elif not mark_owed.had.get(unit):
+            _restart_owed.discard(unit)
+            _sync_owed()
+
+    mark_owed.had = {}
+    _write_hook[0] = mark_owed
     try:
         changed = write_configs(s, errors, changed)
     finally:
+        _write_hook[0] = None
         # a new file is owed its restart from the moment it is written, even if this call stops half way (#166)
         _restart_owed.update(unit for path, unit in _CONFIG_UNITS if path in changed and units[unit])
     restart = []
@@ -523,7 +580,7 @@ def _apply(s, force):
         # Users only added: hand them to the running core and keep everyone else connected. The file is
         # already written, so a later restart comes up in the same state. Not when an earlier file is still
         # waiting for its restart: the running core is then further behind than this one change (#166).
-        if force or XRAY_UNIT in owed_before or not s['reality_enabled'] or \
+        if force or XRAY_UNIT in owed_before or XRAY_UNIT in stale_before or not s['reality_enabled'] or \
                 not _xray_live_update(s, old_xray, _read_json(paths.XRAY_CONFIG)):
             restart.append(XRAY_UNIT)
         else:
@@ -534,7 +591,7 @@ def _apply(s, force):
         restart.append(TUIC_UNIT)
     # A restart that failed while the old process kept running: the file on disk is already the new one, so
     # the next call sees "no change, service active" and would call it done. Owe it until it works (#141).
-    restart += [u for u in sorted(_restart_owed) if u not in restart and units.get(u)]
+    restart += [u for u in sorted(_restart_owed | stale_before) if u not in restart and units.get(u)]
     # also when the config did not change but the service is down (protocol switched back on, crash)
     start = [u for u, on in units.items() if on and (u in restart or system.unit_active(u) is False)]
     # owed until each restart has worked: a systemctl that times out on one unit leaves the others untouched
@@ -545,6 +602,11 @@ def _apply(s, force):
             r = system.systemctl('disable', '--now', unit)
             if r.returncode == 0 or system.unit_active(unit) is False:
                 _restart_owed.discard(unit)        # stopped: it reads its file when it is switched back on
+                with _unsaved_lock:
+                    with _pre_restore_lock:
+                        _pre_restore.discard(unit)
+                    if unit == TUIC_UNIT:
+                        _tuic.forget_accounts()
             else:
                 # a protocol switched off that still serves (accounts it should no longer let in): an error,
                 # so apply_async tries again (#171). A unit that is not running at all is not one.
@@ -556,6 +618,11 @@ def _apply(s, force):
                 errors.append('%s did not start: %s' % (unit, (r.stderr or r.stdout or '').strip()[-200:]))
             else:
                 _restart_owed.discard(unit)
+                with _unsaved_lock:
+                    with _pre_restore_lock:
+                        _pre_restore.discard(unit)
+                    if unit == TUIC_UNIT:
+                        _tuic.forget_accounts()
     # after the cores: they now mark exactly the accounts these classes are for
     # A host that cannot shape at all (no tc / IFB, a container) is reported by the health check
     # ("limits_unsupported"); retrying would never help there, so only a failure that can pass counts.
@@ -580,16 +647,23 @@ def _count(v):
     return n if 0 <= n < 1 << 60 else 0
 
 
+def _cumulative_count(v):
+    """Strict non-negative counter for cumulative totals: missing or invalid values must not become 0."""
+    return v if type(v) is int and 0 <= v < (1 << 60) else None
+
+
 def collect_traffic(s=None):
     """Read and reset the per-user counters of both cores. Returns {user_id: (up, down)}."""
     s = s or db.settings()
     out = {}
+    with _pre_restore_lock:
+        stale = set(_pre_restore)
 
     def add(uid, up, down):
         a, b = out.get(uid, (0, 0))
         out[uid] = (a + up, b + down)
 
-    if s['reality_enabled'] and os.path.exists(paths.XRAY_BIN):
+    if s['reality_enabled'] and XRAY_UNIT not in stale and os.path.exists(paths.XRAY_BIN):
         try:
             r = subprocess.run([paths.XRAY_BIN, 'api', 'statsquery', '--server=127.0.0.1:%d' % s['traffic_api_port'],
                                 '-pattern', 'user>>>', '-reset'], capture_output=True, text=True, timeout=15)
@@ -604,7 +678,7 @@ def collect_traffic(s=None):
                     add(uid, v if parts[3] == 'uplink' else 0, v if parts[3] == 'downlink' else 0)
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
-    if s['hy2_enabled']:
+    if s['hy2_enabled'] and HY2_UNIT not in stale:
         try:
             req = urllib.request.Request('http://127.0.0.1:%d/traffic?clear=1' % s['hy2_stats_port'],
                                          headers={'Authorization': s['stats_secret']})
@@ -618,8 +692,11 @@ def collect_traffic(s=None):
         except (OSError, ValueError):
             pass
     if s['tuic_enabled']:
-        for uid, (up, down) in _tuic.collect(s, users={u['id'] for u in active_users()}).items():
-            add(uid, up, down)
+        if TUIC_UNIT in stale:
+            _tuic.forget_accounts()
+        else:
+            for uid, (up, down) in _tuic.collect(s, users={u['id'] for u in active_users()}).items():
+                add(uid, up, down)
     return out
 
 
@@ -680,7 +757,11 @@ class TuicMeter:
             return False
         if not isinstance(d, dict):
             return False
-        total = (_count(d.get('uploadTotal', 0)), _count(d.get('downloadTotal', 0)))
+        up_total = _cumulative_count(d.get('uploadTotal'))
+        down_total = _cumulative_count(d.get('downloadTotal'))
+        if up_total is None or down_total is None:
+            return False
+        total = (up_total, down_total)
         raw = d.get('connections')
         # A non-list snapshot is invalid, not a genuine zero-connection poll.
         # Advancing total/conns here loses the running per-connection baseline
@@ -723,16 +804,22 @@ class TuicMeter:
             else:
                 self.share[uid] = val
         if total[0] >= self.total[0] and total[1] >= self.total[1]:
-            self.pending[0] += max(0, total[0] - self.total[0] - sum(v[0] for v in seen.values()))
-            self.pending[1] += max(0, total[1] - self.total[1] - sum(v[1] for v in seen.values()))
+            # Totals and connection counters are read non-atomically: keep negative skew so the
+            # next sample offsets it instead of double-billing (#204).
+            self.pending[0] += total[0] - self.total[0] - sum(v[0] for v in seen.values())
+            self.pending[1] += total[1] - self.total[1] - sum(v[1] for v in seen.values())
+        else:
+            # Core restarted: drop any negative skew from the old instance while keeping positive remainder.
+            self.pending = [max(0, self.pending[0]), max(0, self.pending[1])]
         self.total, self.conns = total, conns
         weights = {k: v for k, v in self.share.items() if v > 0 and (users is None or k in users)}
         if not weights and users is not None and len(users) == 1:
             weights = {next(iter(users)): 1}
-        if any(self.pending) and weights:
+        if (self.pending[0] > 0 or self.pending[1] > 0) and weights:
             w, given = float(sum(weights.values())), [0, 0]
+            p0, p1 = max(0, self.pending[0]), max(0, self.pending[1])
             for uid, v in weights.items():
-                a, b = int(self.pending[0] * v / w), int(self.pending[1] * v / w)
+                a, b = int(p0 * v / w), int(p1 * v / w)
                 self._add(uid, a, b)
                 given[0], given[1] = given[0] + a, given[1] + b
             self.pending = [self.pending[0] - given[0], self.pending[1] - given[1]]   # rounding is carried, not lost
@@ -779,10 +866,10 @@ IP_RE = re.compile(r'"((?:[0-9a-fA-F:]*:)?(?:\d{1,3}\.){3}\d{1,3}|[0-9a-fA-F:]*:
 def _xray_api(s, *args, timeout=4):
     r = subprocess.run([paths.XRAY_BIN, 'api'] + list(args) + ['--server=127.0.0.1:%d' % s['traffic_api_port']],
                        capture_output=True, text=True, timeout=timeout)
-    return r.stdout if r.returncode == 0 else ''
+    return r.stdout if r.returncode == 0 else None
 
 
-_online_cache = {'at': None, 'value': None}
+_online_cache = {'at': None, 'value': None, 'reality_ok': False, 'seq': 0}
 
 
 def online_detail(s=None, max_age=4):
@@ -811,16 +898,21 @@ def online_detail(s=None, max_age=4):
         ok, value = fresh()          # someone else may have refreshed while we waited
         if ok:
             return value
-        value = _online_detail(s or db.settings())
+        value, reality_ok = _online_probe(s or db.settings())
         with _online_lock:
-            _online_cache.update(at=time.monotonic(), value=value)
+            _online_cache.update(at=time.monotonic(), value=value, reality_ok=reality_ok,
+                                 seq=_online_cache['seq'] + 1)
         return value
     finally:
         _online_refresh_lock.release()
 
 
 def _online_detail(s):
-    out, known = {}, False
+    return _online_probe(s)[0]
+
+
+def _online_probe(s):
+    out, known, reality_ok = {}, False, False
 
     def mark(uid, proto, ips=(), conns=0):
         d = out.setdefault(uid, {'protocols': set(), 'ips': set(), 'conns': 0, 'hy2': 0})
@@ -833,13 +925,23 @@ def _online_detail(s):
     if s['reality_enabled'] and os.path.exists(paths.XRAY_BIN):
         try:
             text = _xray_api(s, 'statsgetallonlineusers')
-            known = known or bool(text)
-            # Xray stats strings are not trusted numeric input: a single
-            # 5000-digit or Unicode-digit marker must not abort this snapshot.
-            ids = {_stat_uid('u' + marker) for marker in UID_RE.findall(text)}
-            for uid in ids - {None}:
-                ips = IP_RE.findall(_xray_api(s, 'statsonlineiplist', '-email', 'u%d' % uid))
-                mark(uid, 'reality', ips, max(1, len(ips)))
+            if text is not None:
+                known = True
+                reality_ok = True
+                # Xray stats strings are not trusted numeric input: a single
+                # 5000-digit or Unicode-digit marker must not abort this snapshot.
+                ids = {_stat_uid('u' + marker) for marker in UID_RE.findall(text)}
+                for uid in ids - {None}:
+                    try:
+                        ip_text = _xray_api(s, 'statsonlineiplist', '-email', 'u%d' % uid)
+                    except (OSError, subprocess.SubprocessError):
+                        ip_text = None
+                    if ip_text is None:
+                        reality_ok = False
+                        mark(uid, 'reality', (), 1)
+                    else:
+                        ips = IP_RE.findall(ip_text)
+                        mark(uid, 'reality', ips, max(1, len(ips)))
         except (OSError, subprocess.SubprocessError):
             pass
     if s['hy2_enabled']:
@@ -890,9 +992,9 @@ def _online_detail(s):
         except (OSError, ValueError):
             pass
     if not known:
-        return None
+        return None, False
     return {uid: {'protocols': sorted(d['protocols']), 'ips': sorted(d['ips']), 'conns': d['conns'],
-                  'devices': device_estimate(d['ips'], d['hy2'])} for uid, d in out.items()}
+                  'devices': device_estimate(d['ips'], d['hy2'])} for uid, d in out.items()}, reality_ok
 
 
 def device_estimate(ips, hy2_clients=0):
