@@ -577,6 +577,48 @@ def health():
     return out
 
 
+def unit_main_pid(unit):
+    """The main process of a running systemd unit, or None."""
+    if not paths.LIVE:
+        return None
+    out = run(['systemctl', 'show', '-p', 'MainPID', '--value', unit], timeout=10).stdout.strip()
+    return int(out) if out.isdigit() and int(out) > 0 else None
+
+
+def _proc_start(pid, proc):
+    """Start time of `pid` in clock ticks since boot (field 22 of stat): with the pid it names one process, so a
+    pid reused while we read is not taken for the same one."""
+    with open('%s/%d/stat' % (proc, pid)) as f:
+        text = f.read()
+    return int(text[text.rindex(')') + 2:].split()[19])     # the name in (...) may hold spaces
+
+
+def process_sample(pid, proc='/proc'):
+    """Open files, their limit, RSS and threads of one process, read only from /proc: counts, never what the
+    files point to (no addresses leave this). None when the process is gone, changed under us, or unreadable."""
+    try:
+        start = _proc_start(pid, proc)
+        fds = len(os.listdir('%s/%d/fd' % (proc, pid)))
+        limit = None
+        with open('%s/%d/limits' % (proc, pid)) as f:
+            for line in f:
+                if line.startswith('Max open files'):
+                    soft = line[len('Max open files'):].split()[0]
+                    limit = int(soft) if soft.isdigit() else None   # 'unlimited'
+        status = {}
+        with open('%s/%d/status' % (proc, pid)) as f:
+            for line in f:
+                k, _, v = line.partition(':')
+                status[k] = v.split()
+        rss = int(status['VmRSS'][0]) * 1024 if status.get('VmRSS') else 0     # kB; a kernel thread has none
+        threads = int(status['Threads'][0])
+        if _proc_start(pid, proc) != start:
+            return None
+    except (OSError, ValueError, IndexError, KeyError):
+        return None
+    return {'fds': fds, 'fd_limit': limit, 'rss': rss, 'threads': threads}
+
+
 def boot_id():
     """This boot's random id: interface counters restart with it. Kept private, never shown or sent."""
     try:
