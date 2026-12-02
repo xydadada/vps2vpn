@@ -17,7 +17,12 @@ def free_port():
             continue
         if system.port_free('tcp', p):      # checks IPv4 and IPv6, like the panel's dual-stack listener
             return p
-    return 54321
+    # #315: never hand back a port that was not checked; walk the rest of the range, then give up loudly
+    for p in [54321] + list(range(40001, 60001)):
+        if system.port_free('tcp', p):
+            return p
+    sys.exit('no free TCP port for the panel in 40001-60000 / 找不到可用的面板端口，'
+             'set one with V2V_PANEL_PORT')
 
 
 def panel_url(s, setup=False):

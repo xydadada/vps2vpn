@@ -1714,6 +1714,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         return self.json({'error': 'expire_at is out of supported range'}, 400)
             done = 0
             managed = bool(db.settings()['node_master'])
+            covered = set()
+            if action in ('extend', 'delete'):
+                chosen = {uid: db.user(uid) for uid in ids}
+                depth = {}
+                for uid, user in chosen.items():
+                    # Walk up the invite chain. #306: a selected ancestor's extension already reaches
+                    # every account carved from it, so extending that account again would add the days twice.
+                    n, cur, seen = 0, user, {uid}
+                    while cur and cur['invited_by'] and cur['invited_by'] not in seen:
+                        if action == 'extend' and not cur['invite_deduct']:
+                            break                       # propagation stops at an account with its own quota
+                        seen.add(cur['invited_by'])
+                        parent = chosen.get(cur['invited_by'])
+                        if (action == 'extend' and parent and parent['expire_at']
+                                and not (managed and parent['remote_id'])):
+                            covered.add(uid)
+                            break
+                        cur = parent if parent is not None else db.user(cur['invited_by'])
+                        n += 1
+                    depth[uid] = n
+                if action == 'delete':
+                    # #312: deleting an inviter re-hangs its children, so the order changes the outcome.
+                    # Delete the deepest accounts first (ties by id) whatever order the ids came in.
+                    ids = sorted(ids, key=lambda i: (-depth[i], i))
             for uid in ids:
                 u = db.user(uid)
                 if not u or (managed and u['remote_id']):    # the main server's accounts are changed over there
@@ -1734,7 +1758,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 elif action == 'delete':
                     db.delete_user(uid)
                 elif action == 'extend':
-                    if u['expire_at']:     # from the old date, or from today if it already passed
+                    if u['expire_at'] and uid not in covered:  # from the old date, or today if it passed
                         new_exp = int(max(u['expire_at'], now) + value * 86400)
                         db.update_user(uid, expire_at=new_exp)
                         _propagate_lifetime(uid, u['expire_at'], new_exp)
@@ -1790,10 +1814,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             db.rotate_user(uid)
             devices.forget_others(uid)          # every device imports the new link: the list starts again
         elif action == 'reset':
-            db.update_user(uid, used_up=0, used_down=0, extra_gb=0)   # a new period: last one's top-up ends
-            jobs.forget_quota_alerts(uid)
-            if u['disabled_reason'] == 'quota':
-                db.update_user(uid, enabled=1, disabled_reason='')
+            # #279: read and write in one transaction, so a manual disable in between is not undone
+            with db.transaction():
+                u = db.user(uid)
+                if not u:
+                    return self.json({'error': 'no such user'}, 404)
+                db.update_user(uid, used_up=0, used_down=0, extra_gb=0)   # a new period: last one's top-up ends
+                if u['disabled_reason'] == 'quota':
+                    db.update_user(uid, enabled=1, disabled_reason='')
+            jobs.forget_quota_alerts(uid)       # it has an in-memory cache: only after the commit
         elif action == 'login':
             pw = str(self.body_json().get('password') or '')
             if pw:
@@ -1809,30 +1838,36 @@ class Handler(http.server.BaseHTTPRequestHandler):
             fields = user_fields(self.body_json())
             if isinstance(fields, str):
                 return self.json({'error': fields}, 400)
-            if 'enabled' in fields:
-                fields['disabled_reason'] = '' if fields['enabled'] else 'manual'
-                if fields['enabled']:
-                    fields['paused_until'] = 0
-            period_ends = ''
-            if 'reset_day' in fields and fields['reset_day'] > 0 and fields['reset_day'] != u['reset_day']:
-                # The period running now ends the next time the new day comes: not at once (that would wipe
-                # what was used so far), and not a month after it (that would stretch it to ~50 days).
-                fields['last_reset'] = clock.label_after_change(fields['reset_day'])
-                period_ends = clock.date_of(clock.next_reset(fields['reset_day']))
-            other = db.user_by_name(fields['name']) if 'name' in fields else None
-            if other and other['id'] != uid:
-                return self.json({'error': 'name already used'}, 400)
-            db.update_user(uid, **fields)
-            exp_changed = 'expire_at' in fields and fields['expire_at'] != u['expire_at']
-            rst_changed = 'reset_day' in fields and fields['reset_day'] != u['reset_day']
-            after = fields.get('expire_after_days', u['expire_after_days'])
-            # "N days from first use" keeps expire_at at 0: a change of N alone is a lifetime change too
-            first_use = (exp_changed or after != u['expire_after_days']) and not fields.get('expire_at', u['expire_at'])
-            if exp_changed or rst_changed or first_use:
-                # Accounts carved from this one's quota share its lifetime and reset schedule.
-                _propagate_lifetime(uid, u['expire_at'], fields['expire_at'] if exp_changed else None,
-                                    u['reset_day'], fields['reset_day'] if rst_changed else None,
-                                    after if first_use else None)
+            # #279: read, save and pass the lifetime on in one transaction, so two saves (or a reset
+            # and a disable) cannot interleave and leave the account and its shared accounts apart
+            with db.transaction():
+                u = db.user(uid)
+                if not u:
+                    return self.json({'error': 'no such user'}, 404)
+                if 'enabled' in fields:
+                    fields['disabled_reason'] = '' if fields['enabled'] else 'manual'
+                    if fields['enabled']:
+                        fields['paused_until'] = 0
+                period_ends = ''
+                if 'reset_day' in fields and fields['reset_day'] > 0 and fields['reset_day'] != u['reset_day']:
+                    # The period running now ends the next time the new day comes: not at once (that would wipe
+                    # what was used so far), and not a month after it (that would stretch it to ~50 days).
+                    fields['last_reset'] = clock.label_after_change(fields['reset_day'])
+                    period_ends = clock.date_of(clock.next_reset(fields['reset_day']))
+                other = db.user_by_name(fields['name']) if 'name' in fields else None
+                if other and other['id'] != uid:
+                    return self.json({'error': 'name already used'}, 400)
+                db.update_user(uid, **fields)
+                exp_changed = 'expire_at' in fields and fields['expire_at'] != u['expire_at']
+                rst_changed = 'reset_day' in fields and fields['reset_day'] != u['reset_day']
+                after = fields.get('expire_after_days', u['expire_after_days'])
+                # "N days from first use" keeps expire_at at 0: a change of N alone is a lifetime change too
+                first_use = (exp_changed or after != u['expire_after_days']) and not fields.get('expire_at', u['expire_at'])
+                if exp_changed or rst_changed or first_use:
+                    # Accounts carved from this one's quota share its lifetime and reset schedule.
+                    _propagate_lifetime(uid, u['expire_at'], fields['expire_at'] if exp_changed else None,
+                                        u['reset_day'], fields['reset_day'] if rst_changed else None,
+                                        after if first_use else None)
             jobs.enforce()
             apply_async()
             after = db.user(uid)
@@ -2503,7 +2538,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.json({'ok': ok, 'who': who})
 
     def api_backup(self, method, s):
-        data = json.dumps(db.export_all(), ensure_ascii=False, indent=1)
+        try:
+            data = json.dumps(db.export_all(), ensure_ascii=False, indent=1)
+        except ValueError as e:
+            return self.json({'error': str(e)}, 413)
         name = 'vps2vpn-backup-%s.json' % time.strftime('%Y%m%d-%H%M')
         return self.send(200, data, 'application/json', {'Content-Disposition': 'attachment; filename=' + name,
                                                          'Cache-Control': 'no-store'})
@@ -2512,7 +2550,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if method != 'POST':
             return self.json({'error': 'POST only'}, 405)
         try:
-            body = self.body_json(limit=32 << 20)
+            body = self.body_json(limit=db.BACKUP_MAX)
             with cores.replacing_accounts(s), cluster.restoring():
                 db.import_all(body)
         except (ValueError, KeyError, TypeError, sqlite3.Error) as e:

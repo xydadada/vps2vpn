@@ -110,10 +110,20 @@ def probe(host, path, family, timeout=8):
         infos = socket.getaddrinfo(host, 443, family, socket.SOCK_STREAM)
         left = _budget(max(0.001, timeout - (time.perf_counter() - t0)))
         r['dns'] = _ms(t0)
-        addr = infos[0][4]
-        r['ip'] = addr[0]
+        addrs = list(dict.fromkeys(info[4][:2] for info in infos))
+        if not addrs:
+            raise ValueError('no address')
         t1 = time.perf_counter()
-        sock = socket.create_connection(addr[:2], timeout=left())
+        # A name often has several addresses and clients move on when one is down (#320). Each try gets
+        # an equal share of what is left of the budget, so one dead address cannot use it all up.
+        for i, addr in enumerate(addrs):
+            r['ip'] = addr[0]
+            try:
+                sock = socket.create_connection(addr, timeout=left() / (len(addrs) - i))
+                break
+            except OSError:
+                if i == len(addrs) - 1:
+                    raise
         r['connect'] = _ms(t1)
         t2 = time.perf_counter()
         sock.settimeout(left())
@@ -455,12 +465,25 @@ def history():
         return list(_load())
 
 
-def summary():
-    """Latest round plus per-site 24 h availability and median latency, for the panel."""
+def _median(values):
+    n = len(values)
+    if not n:
+        return None
+    mid = n // 2
+    return values[mid] if n % 2 else (values[mid - 1] + values[mid]) / 2
+
+
+def summary(now=None):
+    """Latest round plus per-site 24 h availability and median latency, for the panel.
+
+    Only rounds from the last 24 hours count (#333): after the monitor was off for a day, the kept
+    rounds are old and say nothing about today."""
     h = history()
     if not h:
         return {'latest': None, 'sites': [], 'history': []}
     last = h[-1]
+    since = (time.time() if now is None else now) - 86400
+    h = [e for e in h if e['at'] >= since]
     sites = []
     for tid, label, host, _ in TARGETS:
         row = {'id': tid, 'label': label, 'host': host}
@@ -471,7 +494,7 @@ def summary():
             ok = [x for x in seq if x['ok']]
             lat = sorted(x['total'] for x in ok)
             row['v' + tag] = {'now': last['sites'].get(tid + '/' + tag), 'uptime': round(len(ok) / len(seq), 4),
-                              'median_ms': lat[len(lat) // 2] if lat else None,
+                              'median_ms': _median(lat),
                               'spark': [x['total'] if x['ok'] else None for x in seq[-48:]]}
         sites.append(row)
     return {'latest': {k: last.get(k) for k in ('at', 'v6', 'region', 'chatgpt_region_ok', 'speed')}, 'sites': sites,
