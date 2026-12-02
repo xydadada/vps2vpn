@@ -485,6 +485,31 @@ class AdminWeb(tu.Base):
         self.assertEqual(results[0], [exp + 5 * 86400] * 3)
         self.assertEqual(results[0], results[1])
 
+    def test_single_reset_does_not_undo_a_disable_made_meanwhile(self):
+        """#279: a manual disable racing a reset ends up disabled, whatever the interleaving."""
+        self.login()
+        uid = db.add_user('racer', 10, expire_at=int(time.time()) + 86400)
+        db.update_user(uid, enabled=0, disabled_reason='quota', used_down=20 << 30)
+        real_update = db.update_user
+        other = []
+
+        def disable():
+            with db.transaction():
+                real_update(uid, enabled=0, disabled_reason='manual')
+
+        def racing_update(i, **fields):
+            real_update(i, **fields)
+            if not other:      # right after the reset's first write, another admin disables the account
+                other.append(threading.Thread(target=disable))
+                other[0].start()
+                other[0].join(0.2)
+        with mock.patch.object(db, 'update_user', racing_update):
+            st, body, _ = self.req('POST', '/adm/api/users/%d/reset' % uid, {})
+        other[0].join(5)
+        self.assertEqual(st, 200, body)
+        u = db.user(uid)
+        self.assertEqual((u['enabled'], u['disabled_reason']), (0, 'manual'))
+
     def test_bulk_delete_in_an_invite_chain_ignores_id_order(self):
         """#312: same set of accounts, any order, same invite links and carved quota afterwards."""
         self.login()
