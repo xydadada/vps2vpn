@@ -227,6 +227,19 @@ class MainBillsItOnce(tu.Base):
         self.assertTrue(cluster._wake.is_set())
         cluster._wake.clear()
 
+    def test_a_new_rate_does_not_reach_back_to_bytes_used_before_it(self):
+        """#285: 1 GB used at x1 before the rate became x100 and before the next answer: billed at x1."""
+        db.set_settings(servers=[self.server])
+        cluster.update_server(SID, rate=100)
+        self.assertEqual(cluster.view(db.settings())[0]['rate'], 100.0)    # the panel shows the new one
+        for down in (2 * GB, 2 * GB + 10):
+            ans = {'ok': True, 'info': INFO, 'idmap': {str(self.uid): 7}, 'traffic': {str(self.uid): [0, down]}}
+            with mock.patch.object(cluster, '_request', return_value=(ans, 'ab' * 32)):
+                cluster.sync_all(log=_quiet)
+        self.assertEqual(self._used(), GB + 1000)
+        saved = db.settings()['servers'][0]
+        self.assertEqual((saved['rate'], 'rate_next' in saved), (100.0, False))
+
     def test_malformed_settlements_are_refused(self):
         for bad in ('x', [{'id': 'z' * 32, 'rid': '1', 'up': 0, 'down': 0}],
                     [{'id': 'a' * 32, 'rid': '01', 'up': 0, 'down': 0}],

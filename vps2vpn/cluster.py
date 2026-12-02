@@ -643,6 +643,10 @@ def _apply_sync_answer(server, ans, got_pin, log=print, sent=None):
         server['billed'] = billed
     server.update(info=ans.get('info') or {}, idmap=new_idmap, seen=seen, health=ans.get('health') or {},
                   version=ans.get('version', ''), last_ok=int(time.time()), error='', fail_count=0, pin=got_pin)
+    if 'rate_next' in server:           # #285: a new rate starts from this answer's counts
+        rate_next = server.pop('rate_next')
+        if db.valid_rate(rate_next):
+            server['rate'] = float(rate_next)
 
 
 def _record_sync_error(server, e):
@@ -1000,7 +1004,7 @@ def leaving_view(s):
 
 
 def update_server(sid, **kv):
-    paused = False
+    wake = False
     with _lock:
         servers = db.settings()['servers']
         for x in servers:
@@ -1008,15 +1012,22 @@ def update_server(sid, **kv):
                 if 'name' in kv:
                     x['name'] = unique_name(str(kv['name']), db.settings(), sid) if str(kv['name']).strip() else x['name']
                 if 'enabled' in kv:
-                    paused = x.get('enabled', True) != bool(kv['enabled'])
+                    wake = x.get('enabled', True) != bool(kv['enabled'])
                     x['enabled'] = bool(kv['enabled'])
                 if 'rate' in kv:
                     if not db.valid_rate(kv['rate']):
                         raise ValueError('traffic rate must be 0-100')
-                    x['rate'] = float(kv['rate'])
+                    # #285: what it carried since its last answer was used at the old rate. The new one counts
+                    # from the next answer on (asked for right away), not for those bytes too.
+                    x.pop('rate_next', None)
+                    if x.get('seen') and float(kv['rate']) != server_rate(x):
+                        x['rate_next'] = float(kv['rate'])
+                        wake = True
+                    else:
+                        x['rate'] = float(kv['rate'])
         db.set_settings(servers=servers)
-    if paused:
-        sync_soon()             # #287: pausing switches its accounts off there, so tell it now, not in a minute
+    if wake:
+        sync_soon()             # #287: a pause switches its accounts off there: tell it now, not in a minute
 
 
 def view(s):
@@ -1026,7 +1037,8 @@ def view(s):
         info = x.get('info') or {}
         out.append({'id': x['id'], 'name': x['name'], 'host': info.get('public_host') or urllib.parse.urlsplit(x['url']).hostname,
                     'enabled': x.get('enabled', True), 'last_ok': x.get('last_ok', 0), 'error': x.get('error', ''),
-                    'version': x.get('version', ''), 'health': x.get('health') or {}, 'rate': server_rate(x),
+                    'version': x.get('version', ''), 'health': x.get('health') or {},
+                    'rate': float(x['rate_next']) if db.valid_rate(x.get('rate_next')) else server_rate(x),
                     'protocols': [p for p, k in (('reality', 'reality_enabled'), ('hy2', 'hy2_enabled'), ('tuic', 'tuic_enabled'))
                                   if info.get(k)], 'users': len(x.get('idmap') or {})})
     return out
