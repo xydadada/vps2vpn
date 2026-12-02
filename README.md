@@ -181,7 +181,7 @@ sudo bash install.sh
 
 | 设备 | 推荐 App | 说明 |
 |---|---|---|
-| Windows | **vps2vpn 客户端** | 到 [vps2vpn-client Releases](https://github.com/xydadada/vps2vpn-client/releases/latest) 下载 `vps2vpn-<版本>-windows-amd64-setup.exe`（安装版）或 `-portable.zip`（免安装）。基于开源的 FlClash，界面更简单，能显示剩余流量、到期时间和 AI 可用性。 |
+| Windows | **vps2vpn 客户端** | 到 [vps2vpn-client Releases](https://github.com/xydadada/vps2vpn-client/releases/latest) 下载 `vps2vpn-<版本>-windows-amd64-setup.exe`（安装版）或 `-portable.zip`（免安装）。界面简单，能显示剩余流量、到期时间和 AI 可用性。 |
 | Windows / macOS | Clash Verge Rev、FlClash、Mihomo Party | 拿到 Clash（mihomo / Clash Meta）配置，带分流规则。 |
 | Android | FlClash、Clash Meta for Android、Hiddify | FlClash / Clash Meta 拿 Clash 配置，Hiddify 拿 sing-box 配置，都带分流规则。 |
 | iPhone / iPad | Shadowrocket 小火箭（付费）、Stash、Karing | 小火箭用会员页上的「小火箭（完整配置：节点+分流+DNS）」按钮导入；Stash 拿 Clash 配置，Karing 拿 sing-box 配置。 |
