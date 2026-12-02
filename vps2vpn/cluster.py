@@ -511,6 +511,24 @@ def server_rate(server):
     return float(rate) if db.valid_rate(rate) else 1.0
 
 
+BILLED_DAYS = SETTLE_DAYS + 2   # outlives any settlement a node still keeps (its clock may differ a little)
+BILLED_MAX = 50000
+
+
+def _billed_record(server):
+    """Settlement ids already billed from this server, with when (#304). `settled` only holds the ids the node
+    still sends, to ack them; this one outlives the node's own list, so a node restored from a backup made
+    before our ack reached it (its old settlements are back) is acked again, not billed twice."""
+    rec = server.get('billed')
+    now = time.time()
+    out = {k: v for k, v in rec.items()
+           if isinstance(k, str) and _SETTLE_ID.fullmatch(k) and type(v) is int and now - v < BILLED_DAYS * 86400} \
+        if isinstance(rec, dict) else {}
+    if len(out) > BILLED_MAX:
+        out = dict(sorted(out.items(), key=lambda kv: kv[1])[-BILLED_MAX:])
+    return out
+
+
 def _apply_sync_answer(server, ans, got_pin, log=print):
     """Apply a node's sync response to `server` and record traffic deltas in DB."""
     _validate_sync_answer(ans)
@@ -538,12 +556,15 @@ def _apply_sync_answer(server, ans, got_pin, log=print):
     # that left; its plain traffic entry is then not billed a second time.
     settles = ans.get('settlements')
     settled = set(server.get('settled') or [])
+    billed = _billed_record(server)
     seen_now, settled_rids = set(), set()
     for x in settles or []:
         seen_now.add(x['id'])
-        if x['id'] in settled:
+        if x['id'] in settled or x['id'] in billed:
+            settled.add(x['id'])            # acked again: a node restored from a backup may send an old one
             continue
         settled.add(x['id'])
+        billed[x['id']] = int(time.time())
         uid, rid_key = int(x['rid']), x['rid']
         settled_rids.add(rid_key)
         if uid in known and rid_key in seen:
@@ -606,6 +627,7 @@ def _apply_sync_answer(server, ans, got_pin, log=print):
     # would be saved by the caller's error path and tell the node to drop a count that was never billed (#281).
     if settles is not None:
         server['settled'] = sorted(settled & seen_now)
+        server['billed'] = billed
     server.update(info=ans.get('info') or {}, idmap=new_idmap, seen=seen, health=ans.get('health') or {},
                   version=ans.get('version', ''), last_ok=int(time.time()), error='', fail_count=0, pin=got_pin)
 
@@ -914,7 +936,8 @@ def remove_server(sid, log=print):
             cur = db.settings()
             changes = {'servers': [x for x in cur['servers'] if x['id'] != sid]}
             if srv and not released:
-                keep = {k: srv[k] for k in ('id', 'name', 'url', 'key', 'pin', 'idmap', 'seen', 'settled', 'rate') if k in srv}
+                keep = {k: srv[k] for k in ('id', 'name', 'url', 'key', 'pin', 'idmap', 'seen', 'settled', 'billed',
+                                            'rate') if k in srv}
                 keep.update(removed_at=int(time.time()), error=why)
                 changes['servers_leaving'] = [x for x in cur['servers_leaving'] if x['id'] != sid] + [keep]
                 _leave_next[sid] = time.monotonic() + LEAVE_RETRY

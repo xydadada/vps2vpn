@@ -48,6 +48,18 @@ class NodeKeepsTheLastCount(tu.Base):
             other = cluster.handle_sync(db.settings(), {'master': 'x', 'master_id': 'm2', 'users': []})
         self.assertEqual(other['settlements'], [])                       # another main server never sees it
 
+    def test_a_restored_backup_keeps_the_unconfirmed_count(self):
+        """#304: the backup holds the last count of an account that is gone; restoring it must not drop it."""
+        first = self._sync([])
+        backup = db.export_all()
+        db.set_settings(node_settlements=[])
+        db.import_all(backup)
+        self.assertEqual(self._sync([])['settlements'], first['settlements'])
+        backup['settings']['node_settlements'] = [{'id': 'x'}, 'junk', {'id': 'f' * 32, 'master_id': 'm1', 'rid': 0,
+                                                                         'up': 1, 'down': 1, 'at': 1}]
+        db.import_all(backup)
+        self.assertEqual(db.settings()['node_settlements'], [])
+
     def test_bad_acks_are_ignored_and_the_list_is_bounded(self):
         first = self._sync([], settled_ack=['nope', 7, None, 'A' * 32])
         self.assertEqual(len(first['settlements']), 1)
@@ -112,6 +124,20 @@ class MainBillsItOnce(tu.Base):
             cluster.sync_all(log=_quiet)
         self.assertEqual(send.call_args[0][1]['settled_ack'], ['d' * 32])
         self.assertEqual(db.settings()['servers'][0]['settled'], [])
+
+    def test_an_old_settlement_sent_again_after_a_node_restore_is_not_billed_twice(self):
+        """#304: billed and acked, the node dropped it; then the node was restored from a backup made before
+        that and sends it again. Our ack list no longer has it, the billed record does."""
+        item = {'id': '9' * 32, 'rid': str(self.uid), 'up': 0, 'down': 3 * GB}
+        self._answer(self.server, {'settlements': [item]})
+        self._answer(self.server, {'settlements': []})
+        self.assertEqual(self.server['settled'], [])
+        self.server['seen'] = {str(self.uid): [0, 0]}                    # whatever baseline there is now
+        self._answer(self.server, {'settlements': [item]})
+        self.assertEqual(self._used(), 2 * GB)
+        self.assertEqual(self.server['settled'], ['9' * 32])             # acked again so the node drops it
+        self.server['billed'] = {'9' * 32: 1, 'bad': 5}                   # past BILLED_DAYS: forgotten
+        self.assertEqual(cluster._billed_record(self.server), {})
 
     def test_a_bill_that_rolls_back_is_not_confirmed(self):
         """#281: the write fails (a counter overflow); the error path saves the server, and must not save an ack

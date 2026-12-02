@@ -1168,14 +1168,25 @@ def _is_ip(host):
         return False
 
 
+def _settlement_ok(x):
+    ints = [x.get(k) for k in ('rid', 'up', 'down', 'at')]
+    return (isinstance(x.get('id'), str) and len(x['id']) == 32 and isinstance(x.get('master_id'), str)
+            and all(type(v) is int and 0 <= v <= MAX_SQLITE_INT for v in ints) and x['rid'] > 0)
+
+
 def import_all(data):
     if not isinstance(data, dict) or data.get('format') != 'vps2vpn-backup-1':
         raise ValueError('not a vps2vpn backup file')
     if not isinstance(data.get('settings'), dict) or not isinstance(data.get('users'), list):
         raise ValueError('not a vps2vpn backup file')
     keep = {k: v for k, v in data['settings'].items() if k in DEFAULTS}
-    # A node's unconfirmed last counts belong to the install that wrote them and the main server it served.
-    keep.pop('node_settlements', None)
+    # A node's unconfirmed last counts are kept (#304): the accounts they came from are gone, so nothing else
+    # holds them. Each is tagged with the main server it served (only that one is sent it), and a main server
+    # remembers the ids it billed for longer than a node keeps them, so one it already billed is not billed again.
+    if 'node_settlements' in keep:
+        items = keep['node_settlements']
+        keep['node_settlements'] = [x for x in items if isinstance(x, dict) and _settlement_ok(x)] \
+            if isinstance(items, list) else []
     # Route prefixes from a damaged/edited backup must not poison every future
     # HTTP request. The panel concatenates these values as strings on *all*
     # requests, and an empty or colliding admin path can lock out the owner.
