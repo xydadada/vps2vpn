@@ -502,9 +502,15 @@ class RestoreRouteSafety(Base):
         def link(uid, by, ded=1):
             return lambda d: row(d, uid).update(invited_by=by, invite_deduct=ded)
         for name, damage in (('self', link(a, a, 5)), ('loop of two', link(a, b)), ('loop of three', link(a, c)),
-                             ('unknown inviter', link(c, 9999)), ('deduction without inviter', link(c, 0, 1))):
+                             ('deduction without inviter', link(c, 0, 1))):
             with self.subTest(name):
                 self._refused_restore(damage)
+        # an inviter an older version deleted without detaching: detached, as delete_user does now
+        gone = db.export_all()
+        link(c, 9999)(gone)
+        db.import_all(gone)
+        self.assertEqual((db.user(c)['invited_by'], db.user(c)['invite_deduct']), (0, 0))
+        db.update_user(c, invited_by=b, invite_deduct=1)
         db.import_all(db.export_all())                       # a real chain still restores, with the same quotas
         self.assertEqual({u['id']: members.effective_quota(u) for u in db.users()}, before)
 
@@ -512,8 +518,12 @@ class RestoreRouteSafety(Base):
         # #325: an unknown account or status left a request the admin could neither approve nor reject.
         uid = db.add_user('asker2', quota_gb=1)
         db.add_request(uid, 5, 'more please')
-        self._refused_restore(lambda d: d['requests'][0].__setitem__('user_id', uid + 100))
         self._refused_restore(lambda d: d['requests'][0].__setitem__('status', 'archived'))
+        orphan = db.export_all()                     # an account gone without its request: the request is dropped
+        orphan['requests'][0]['user_id'] = uid + 100
+        db.import_all(orphan)
+        self.assertEqual(db.requests(), [])
+        db.add_request(uid, 5, 'more please')
         for status in ('pending', 'approved', 'rejected'):
             backup = db.export_all()
             backup['requests'][0]['status'] = status
@@ -530,7 +540,7 @@ class RestoreRouteSafety(Base):
         row = lambda d, code: next(x for x in d['invites'] if x['code'] == code)
         damages = (
             (member['code'], {'code': member['code'].lower()}), (member['code'], {'code': member['code'] + '!'}),
-            (admin['code'], {'uses': 1, 'max_uses': 1}), (member['code'], {'quota_gb': 0}),
+            (member['code'], {'quota_gb': 0}),
             (member['code'], {'quota_gb': None}), (member['code'], {'max_uses': 21}),
             (member['code'], {'inviter': inviter + 100}), (admin['code'], {'max_uses': 1001}),
             (admin['code'], {'quota_gb': 100001}))

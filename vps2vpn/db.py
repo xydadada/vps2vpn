@@ -1109,6 +1109,10 @@ def _check_import_relations(users, invites, requests):
     parent = {}
     for i, u in enumerate(users, 1):
         by, ded = u.get('invited_by', 0), u.get('invite_deduct', 0)
+        if by and by not in ids and u.get('id') is not None:
+            # an inviter deleted by an older version that left the link behind: detach, as delete_user does now
+            u['invited_by'], u['invite_deduct'] = 0, 0
+            by, ded = 0, 0
         if not by:
             if ded > 0:
                 raise ValueError('user %d: shares quota but has no inviter' % i)
@@ -1126,16 +1130,20 @@ def _check_import_relations(users, invites, requests):
             path.add(at)
             at = parent[at]
         done |= path
+    # #325: a request of an account that is gone is dropped (older versions could leave them behind)
+    if ids:                            # a backup from before ids were kept cannot say whose a request is
+        requests[:] = [r for r in requests if r['user_id'] in ids]
     for i, r in enumerate(requests, 1):
-        if r['user_id'] not in ids:
-            raise ValueError('request %d: user_id names no account in the backup' % i)     # #325
         if r.get('status', 'pending') not in ('pending', 'approved', 'rejected'):
             raise ValueError('request %d: invalid status' % i)
     # A code that can still be used must be one sign-up can find and redeem, on the terms creating it allows
     # (#319, #328). Used and revoked codes are history only and keep the looser rules.
+    now = time.time()
     for i, inv in enumerate(invites, 1):
         if inv.get('status', 'unused') != 'unused':
             continue
+        if inv.get('valid_until', 0) <= now or inv.get('uses', 0) >= inv.get('max_uses', 1):
+            continue                   # expired or used up: sign-up refuses it anyway, history only
         if members.normalize(inv['code']) != inv['code']:
             raise ValueError('invite %d: an unused code must be written as sign-up reads it' % i)
         uses, most = inv.get('uses', 0), inv.get('max_uses', 1)
