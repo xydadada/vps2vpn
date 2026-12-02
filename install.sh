@@ -27,7 +27,7 @@ XRAY_SHA256_arm64="4d30283ae614e3057f730f67cd088a42be6fdf91f8639d82cb69e48cde804
 HYSTERIA_SHA256_amd64="fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2"
 HYSTERIA_SHA256_arm64="e7c52241299fe85aba11e9d36e85d8d88ddbb5799ac0e33d272219d20e313bab"
 REPO="${V2V_REPO:-xydadada/vps2vpn}"          # where the panel code is downloaded from when not run from a checkout
-PINNED_TAG="v0.2.54"   # release used when GitHub's API cannot be reached; bump it with every release
+PINNED_TAG="v0.2.55"   # release used when GitHub's API cannot be reached; bump it with every release
 REF="${V2V_REF:-${V2V_BRANCH:-}}"   # development only: install this branch/tag/commit instead, UNVERIFIED
 LIB=/usr/local/lib/vps2vpn
 ETC=/etc/vps2vpn
@@ -927,12 +927,13 @@ clear_firewall_rules() {   # the ACCEPT rules the panel put in front of an iptab
 do_uninstall() {
   need_root
   say "removing vps2vpn / 正在卸载 vps2vpn"
-  systemctl disable --now vps2vpn vps2vpn-xray vps2vpn-hysteria vps2vpn-tuic vps2vpn-nft 2>/dev/null || true
+  systemctl disable --now vps2vpn vps2vpn-xray vps2vpn-hysteria vps2vpn-tuic vps2vpn-nft vps2vpn-egress 2>/dev/null || true
   clear_speed_limits     # after the panel stopped (it would put them back), before its code is deleted
   clear_firewall_rules   # after the panel stopped (it puts them back at every start)
   rm -f /etc/systemd/system/vps2vpn*.service /usr/local/bin/vps2vpn /etc/sysctl.d/99-vps2vpn.conf \
-    /etc/modules-load.d/vps2vpn.conf "$ETC/nft-hop.nft"
+    /etc/modules-load.d/vps2vpn.conf "$ETC/nft-hop.nft" "$ETC/nft-egress.nft"
   command -v nft >/dev/null && nft delete table inet vps2vpn 2>/dev/null || true
+  command -v nft >/dev/null && nft delete table inet vps2vpn_egress 2>/dev/null || true
   systemctl daemon-reload
   rm -rf "$LIB"
   if [ "${1:-}" = "--purge" ]; then rm -rf "$ETC" "$VAR" /var/lib/vps2vpn-tuic; userdel vps2vpn 2>/dev/null || true

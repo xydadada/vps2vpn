@@ -706,6 +706,9 @@ def _apply(s, force):
     if hop and hop.startswith('failed'):
         # Subscriptions stop listing the hop range; the watchdog tries again every 5 minutes.
         print('port hopping could not be set up (%s); listing only the Hysteria port' % hop, flush=True)
+    egress = system.egress_filter(s)
+    if egress and egress.startswith('failed'):
+        print('egress filter for the cores could not be set up (%s)' % egress, flush=True)
     if errors:
         raise RuntimeError('; '.join(errors))
     return changed

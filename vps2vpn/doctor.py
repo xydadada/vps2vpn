@@ -99,6 +99,19 @@ def port_hopping(s):
                    'vps2vpn apply --force   (needs the nftables package)', 'hop', range=s['hy2_hop_range'])]
 
 
+
+def egress_filter(s):
+    """The kernel rule that keeps the cores from connecting to private addresses (DNS rebinding, #313)."""
+    if not paths.LIVE:
+        return []
+    if not shutil.which('nft'):
+        return [_check('egress_filter', None, 'nft is not installed: cores may reach private addresses',
+                       'apt install nftables, then: vps2vpn apply --force', 'egress_nonft')]
+    r = system.run(['nft', 'list', 'table', 'inet', system.EGRESS_TABLE])
+    return [_check('egress_filter', r.returncode == 0 and 'reject' in r.stdout,
+                   'cores may not connect to private addresses', 'vps2vpn apply --force', 'egress')]
+
+
 def certificate(s):
     host = s['domain'] or s['public_host']
     if certs.trusted(host):
@@ -284,7 +297,7 @@ def speed_limits():
 def run_all():
     s = db.settings()
     out = []
-    for fn in (services, reality_handshake, hysteria_api, udp_listening, port_hopping, certificate, kernel,
+    for fn in (services, reality_handshake, hysteria_api, udp_listening, port_hopping, egress_filter, certificate, kernel,
                core_processes):
         try:
             out += fn(s)
@@ -314,6 +327,7 @@ ZH_NAMES = {
     'hysteria_port': ('UDP 端口归属', '这个 UDP 端口被其他程序占用，请在设置中更换端口'),
     'tuic_port': ('TUIC 端口归属', '这个 UDP 端口被其他程序占用，请在设置中更换 TUIC 端口'),
     'port_hopping': ('端口跳跃规则', '点击「重启代理服务」重新写入规则'),
+    'egress_filter': ('内网访问保护', '点击「重启代理服务」重新写入规则；没有 nftables 时请先在服务器上安装 nftables'),
     'certificate': ('证书', '在云服务商防火墙中放行 TCP 80，再到设置中点击「立即申请证书」。在此之前订阅链接使用 HTTP，链接和其中的账号信息可能在传输途中被读取或篡改'),
     'bbr': ('BBR 加速', '在设置中打开「自动网络调优」；内核太旧时需要升级系统'),
     'udp_buffers': ('UDP 缓冲区', '在设置中打开「自动网络调优」'),
@@ -352,6 +366,8 @@ ZH_DETAIL = {
     'udp_owner': 'UDP {port} 由 {owner} 占用',
     'udp_nobody': 'UDP {port} 上没有程序在监听',
     'hop': '端口范围 {range}',
+    'egress': '代理内核不能连接内网地址',
+    'egress_nonft': '没有安装 nft：代理内核可能被诱导连接内网地址',
     'le': '{host} 使用 Let\'s Encrypt 证书',
     'self_chosen': '自签名证书（在设置中选择）：订阅链接使用 HTTP，不加密',
     'self_pending': '自签名证书：订阅链接使用 HTTP，不加密；还没有申请 Let\'s Encrypt 证书',
