@@ -1715,6 +1715,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         db.update_user(uid, enabled=1, disabled_reason='')
                 elif action == 'rotate':
                     db.rotate_user(uid)
+                    devices.forget_others(uid)      # as the single-account rotate: in this transaction
                 elif action == 'delete':
                     db.delete_user(uid)
                 elif action == 'extend':

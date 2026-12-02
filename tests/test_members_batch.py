@@ -5,7 +5,7 @@ import unittest
 from unittest import mock
 
 from tests import test_unit as tu
-from vps2vpn import db, members
+from vps2vpn import db, devices, members, secure
 
 
 def mk(name, quota=0, **kv):
@@ -50,6 +50,42 @@ class UnlimitedInviterCodes(tu.Base):
         self.assertTrue(members.register(code['code'], 'friend', 'goodpassword'))
         admin = db.invite_by_code(members.create_invite('admin', 5, 7)['code'])
         self.assertFalse(members.void_code(admin))
+
+
+class _Web(tu.Web):
+    pass
+
+
+for _name in [n for n in dir(tu.Web) if n.startswith('test')]:
+    setattr(_Web, _name, None)
+
+
+class Admin(_Web):
+    def setUp(self):
+        super().setUp()
+        db.set_settings(setup_done=True, admin_hash=secure.hash_password('REDACTED-password'))
+        status, body, _ = self.req('POST', self.pp + '/api/login', {'username': 'admin', 'password': 'REDACTED-password'})
+        self.assertEqual(status, 200, body)
+
+    def post(self, path, body):
+        status, data, _ = self.req('POST', self.pp + '/api/' + path, body)
+        self.assertEqual(status, 200, data)
+        return json.loads(data)
+
+    def test_bulk_rotate_forgets_devices_like_the_single_rotate(self):
+        # #310
+        one, two, other = (mk(n, 10) for n in ('rot-one', 'rot-two', 'keep'))
+        for u in (one, two, other):
+            for i in (1, 2):
+                devices.report(u, {'device_id': '00000000-0000-4000-8000-00000000000%d' % i, 'platform': 'windows'},
+                               '192.0.2.1')
+            self.assertEqual(len(devices.listing(u['id'])), 2)
+        self.post('users/%d/rotate' % one['id'], {})
+        self.post('users-bulk', {'action': 'rotate', 'ids': [two['id'], 999999]})
+        self.assertEqual(devices.listing(one['id']), [])
+        self.assertEqual(devices.listing(two['id']), [])
+        self.assertEqual(len(devices.listing(other['id'])), 2)
+        self.assertNotEqual(db.user(two['id'])['sub_token'], two['sub_token'])
 
 
 if __name__ == '__main__':
