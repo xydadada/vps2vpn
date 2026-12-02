@@ -236,7 +236,9 @@ def _is_private_host(host):
         try:
             infos = socket.getaddrinfo(h, 443, type=socket.SOCK_STREAM)
         except OSError:
-            return False
+            return True      # fail closed: a name we cannot check is not shown to be public (#313)
+        if not infos:
+            return True
         for info in infos:
             try:
                 if _is_private_ip(ipaddress.ip_address(info[4][0].split('%', 1)[0])):
