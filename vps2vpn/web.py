@@ -1697,6 +1697,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         return self.json({'error': 'expire_at is out of supported range'}, 400)
             done = 0
             managed = bool(db.settings()['node_master'])
+            covered = set()
+            if action in ('extend', 'delete'):
+                chosen = {uid: db.user(uid) for uid in ids}
+                depth = {}
+                for uid, user in chosen.items():
+                    # Walk up the invite chain. #306: a selected ancestor's extension already reaches
+                    # every account carved from it, so extending that account again would add the days twice.
+                    n, cur, seen = 0, user, {uid}
+                    while cur and cur['invited_by'] and cur['invited_by'] not in seen:
+                        if action == 'extend' and not cur['invite_deduct']:
+                            break                       # propagation stops at an account with its own quota
+                        seen.add(cur['invited_by'])
+                        parent = chosen.get(cur['invited_by'])
+                        if (action == 'extend' and parent and parent['expire_at']
+                                and not (managed and parent['remote_id'])):
+                            covered.add(uid)
+                            break
+                        cur = parent if parent is not None else db.user(cur['invited_by'])
+                        n += 1
+                    depth[uid] = n
+                if action == 'delete':
+                    # #312: deleting an inviter re-hangs its children, so the order changes the outcome.
+                    # Delete the deepest accounts first (ties by id) whatever order the ids came in.
+                    ids = sorted(ids, key=lambda i: (-depth[i], i))
             for uid in ids:
                 u = db.user(uid)
                 if not u or (managed and u['remote_id']):    # the main server's accounts are changed over there
@@ -1717,7 +1741,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 elif action == 'delete':
                     db.delete_user(uid)
                 elif action == 'extend':
-                    if u['expire_at']:     # from the old date, or from today if it already passed
+                    if u['expire_at'] and uid not in covered:  # from the old date, or today if it passed
                         new_exp = int(max(u['expire_at'], now) + value * 86400)
                         db.update_user(uid, expire_at=new_exp)
                         _propagate_lifetime(uid, u['expire_at'], new_exp)

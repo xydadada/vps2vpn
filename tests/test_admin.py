@@ -459,6 +459,48 @@ class AdminWeb(tu.Base):
         st, body, _ = self.req('POST', '/adm/api/users-bulk', {'ids': ids, 'action': 'delete'})
         self.assertIsNone(db.user(ids[0]))
 
+    def _chain(self, exp):
+        a = db.add_user('chain-a', 100, expire_at=exp)
+        b = db.add_user('chain-b', 30, expire_at=exp)
+        c = db.add_user('chain-c', 10, expire_at=exp)
+        d = db.add_user('chain-d', 5, expire_at=exp)
+        e = db.add_user('chain-e', 10, expire_at=exp)
+        for child, parent, deduct in ((b, a, 10), (c, b, 10), (d, c, 5), (e, b, 10)):
+            db.update_user(child, invited_by=parent, invite_deduct=deduct)
+        return a, b, c, d, e
+
+    def test_bulk_extend_of_parent_and_child_adds_the_days_once(self):
+        """#306: the result must not depend on the order the accounts were selected in."""
+        self.login()
+        exp = int(time.time()) + 10 * 86400
+        results = []
+        for order in ((0, 1, 2), (2, 1, 0)):
+            for u in db.users():
+                db.delete_user(u['id'])
+            a, b, c, _, _ = self._chain(exp)
+            chosen = [(a, b, c)[i] for i in order]
+            st, body, _ = self.req('POST', '/adm/api/users-bulk', {'ids': chosen, 'action': 'extend', 'value': 5})
+            self.assertEqual(st, 200, body)
+            results.append([db.user(i)['expire_at'] for i in (a, b, c)])
+        self.assertEqual(results[0], [exp + 5 * 86400] * 3)
+        self.assertEqual(results[0], results[1])
+
+    def test_bulk_delete_in_an_invite_chain_ignores_id_order(self):
+        """#312: same set of accounts, any order, same invite links and carved quota afterwards."""
+        self.login()
+        exp = int(time.time()) + 10 * 86400
+        outcomes = []
+        for forward in (True, False):
+            for u in db.users():
+                db.delete_user(u['id'])
+            a, b, c, d, e = self._chain(exp)
+            chosen = [b, c] if forward else [c, b]
+            st, body, _ = self.req('POST', '/adm/api/users-bulk', {'ids': chosen, 'action': 'delete'})
+            self.assertEqual(st, 200, body)
+            name = {a: 'a', 0: ''}
+            outcomes.append([(name.get(db.user(i)['invited_by'], '?'), db.user(i)['invite_deduct']) for i in (d, e)])
+        self.assertEqual(outcomes[0], outcomes[1])
+
     def test_nonfinite_admin_numbers_are_bad_requests_without_changes(self):
         # JSON numbers such as 1e309 decode to float('inf'), then int(inf)
         # raises OverflowError. Every affected API should return HTTP 400.
