@@ -113,6 +113,23 @@ class MainBillsItOnce(tu.Base):
         self.assertEqual(send.call_args[0][1]['settled_ack'], ['d' * 32])
         self.assertEqual(db.settings()['servers'][0]['settled'], [])
 
+    def test_a_bill_that_rolls_back_is_not_confirmed(self):
+        """#281: the write fails (a counter overflow); the error path saves the server, and must not save an ack
+        for the settlement that was never billed."""
+        db.set_settings(servers=[self.server])
+        item = {'id': 'e' * 32, 'rid': str(self.uid), 'up': 0, 'down': 3 * GB}
+        answer = {'ok': True, 'info': {}, 'idmap': {}, 'traffic': {}, 'settlements': [item]}
+        with mock.patch.object(cluster, '_request', return_value=(answer, 'ab' * 32)), \
+                mock.patch.object(db, 'add_traffic_many', side_effect=OverflowError('too much')):
+            cluster.sync_all(log=_quiet)
+        saved = db.settings()['servers'][0]
+        self.assertEqual(saved.get('settled') or [], [])
+        self.assertIn('too much', saved['error'])
+        self.assertEqual(self._used(), 0)
+        with mock.patch.object(cluster, '_request', return_value=(answer, 'ab' * 32)):
+            cluster.sync_all(log=_quiet)                                 # the next round bills it
+        self.assertEqual(self._used(), 2 * GB)
+
     def test_malformed_settlements_are_refused(self):
         for bad in ('x', [{'id': 'z' * 32, 'rid': '1', 'up': 0, 'down': 0}],
                     [{'id': 'a' * 32, 'rid': '01', 'up': 0, 'down': 0}],

@@ -554,8 +554,6 @@ def _apply_sync_answer(server, ans, got_pin, log=print):
             seen[rid_key] = (0, 0)
         else:
             seen.pop(rid_key, None)
-    if settles is not None:
-        server['settled'] = sorted(settled & seen_now)
     for rid, pair in (ans.get('traffic') or {}).items():
         try:
             uid = int(rid)
@@ -604,6 +602,10 @@ def _apply_sync_answer(server, ans, got_pin, log=print):
     if deltas:
         # The shared DB writer also guards local core traffic and duplicates.
         db.add_traffic_many(deltas)
+    # Only now, with the bill written: an ack (or any other change to `server`) made before a write that fails
+    # would be saved by the caller's error path and tell the node to drop a count that was never billed (#281).
+    if settles is not None:
+        server['settled'] = sorted(settled & seen_now)
     server.update(info=ans.get('info') or {}, idmap=new_idmap, seen=seen, health=ans.get('health') or {},
                   version=ans.get('version', ''), last_ok=int(time.time()), error='', fail_count=0, pin=got_pin)
 
