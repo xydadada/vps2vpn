@@ -345,6 +345,16 @@ def links_base64(s, u):
 
 
 # --- Clash / mihomo -----------------------------------------------------------------
+# The download direction is bounded by the client's QUIC receive windows; mihomo's default
+# is 8 MiB per stream / 20 MiB per connection. Measured in the 2026-12-01 lab (#205 on the
+# client, 150 ms RTT, one stream): 230 -> 379 Mbit/s with 16/40, at 99 -> 113 MiB peak client
+# RSS; 32/80 gained more but peaked near 200 MiB, too much for phones.
+HY2_CLIENT_WINDOWS = {
+    'initial-stream-receive-window': 16 << 20, 'max-stream-receive-window': 16 << 20,
+    'initial-connection-receive-window': 40 << 20, 'max-connection-receive-window': 40 << 20,
+}
+
+
 def clash(s, u, base_url):
     g = names(s)
     proxies = []
@@ -352,7 +362,8 @@ def clash(s, u, base_url):
     for n in ns:
         if n['type'] == 'hy2':
             p = {'name': n['name'], 'type': 'hysteria2', 'server': n['server'], 'port': n['port'],
-                 'password': n['password'], 'sni': n['sni'], 'skip-cert-verify': False, 'alpn': ['h3']}
+                 'password': n['password'], 'sni': n['sni'], 'skip-cert-verify': False, 'alpn': ['h3'],
+                 **HY2_CLIENT_WINDOWS}
             if n.get('pin'):
                 p['fingerprint'] = n['pin']
             if n.get('hop'):

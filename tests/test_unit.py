@@ -468,6 +468,10 @@ class Subscriptions(Base):
         hy = c['proxies'][0]
         self.assertEqual(hy['type'], 'hysteria2')
         self.assertEqual(hy['ports'], '20000-40000')
+        # #205: larger client receive windows, measured in the lab
+        self.assertEqual(hy['max-stream-receive-window'], 16 << 20)
+        self.assertEqual(hy['max-connection-receive-window'], 40 << 20)
+        self.assertEqual(hy['initial-stream-receive-window'], hy['max-stream-receive-window'])
         self.assertEqual(len(hy['fingerprint']), 64)
         self.assertEqual(c['x-vps2vpn-pin'], hy['fingerprint'])     # the app trusts the panel by it
         self.assertEqual(c['rules'][-1], 'MATCH,漏网之鱼')
