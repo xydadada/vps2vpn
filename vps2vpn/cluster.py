@@ -596,7 +596,9 @@ def _apply_sync_answer(server, ans, got_pin, log=print, sent=None):
     old_idmap = server.get('idmap') or {}
     # #277: a node counts only the accounts we gave it. One it was never given gets no baseline here, so nothing
     # it reports for it is ever billed; one it was given and still holds (switched off, #302) keeps its own.
-    sent = {x['id'] for x in _pushed(server)} if sent is None else set(sent)
+    if sent is None:
+        sent = {x['id'] for x in _pushed(server)} if 'id' in server else known
+    sent = set(sent)
     new_idmap = {k: v for k, v in (ans.get('idmap') or {}).items() if int(k) in sent or k in seen}
     rate = server_rate(server)
     deltas = []
