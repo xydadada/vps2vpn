@@ -202,6 +202,29 @@ class TelegramCall(unittest.TestCase):
                 notify._call('token', 'sendMessage', {'text': 'hi'}, timeout=0.3)
             self.assertLess(time.monotonic() - t0, 2)
 
+    def test_cursor_is_dropped_after_a_long_idle(self):
+        # #338: after a week without updates Telegram may restart update_id lower than the old cursor
+        settings = {'tg_token': 'bot-token', 'tg_chat': '42', 'tg_verified': True, 'tg_bot': True, 'setup_done': True}
+
+        def msg(text, uid):
+            return {'update_id': uid, 'message': {'text': text, 'chat': {'id': 42, 'type': 'private'},
+                                                  'from': {'id': 42, 'is_bot': False}}}
+        replies = [{'ok': True, 'result': []}, {'ok': True, 'result': [msg('/status', 1000)]},
+                   {'ok': True, 'result': [msg('/help', 5)]}]
+        clock = iter([0.0, 10.0, 10.0 + notify.CURSOR_IDLE_RESET + 1] + [10 ** 7] * 10)
+        fake_time = mock.Mock(wraps=time)
+        fake_time.monotonic.side_effect = lambda: next(clock)
+        stop = mock.Mock()
+        stop.is_set.side_effect = [False] * 3 + [True]
+        handle = mock.Mock(return_value=None)
+        with mock.patch.object(notify.db, 'settings', return_value=settings), \
+                mock.patch.object(notify, '_bot_binding_active', return_value=True), \
+                mock.patch.object(notify, 'time', fake_time), \
+                mock.patch.object(notify, '_call', side_effect=replies) as call:
+            notify.bot_loop(stop, handle, lambda line: None)
+        self.assertEqual([c.args[2].get('offset') for c in call.call_args_list], [None, None, None])
+        self.assertEqual([c.args[0] for c in handle.call_args_list], ['/status', '/help'])
+
 
 if __name__ == '__main__':
     unittest.main()
