@@ -11,7 +11,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import paths
+from . import netio, paths
 
 FILE = os.path.join(paths.VAR, 'aicheck.json')
 UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) '
@@ -30,7 +30,9 @@ def _req(url, method='GET', data=None, headers=None, timeout=12):
     h.update(headers or {})
     r = urllib.request.Request(url, data=data, headers=h, method=method)
     try:
-        with urllib.request.urlopen(r, timeout=timeout) as resp:
+        # `timeout` is the whole request (lookup and body included), so a check thread never outlives the
+        # 20 s join in _run_once and cannot pile up across rounds
+        with netio.urlopen(r, timeout) as resp:
             return resp.status, resp.headers, resp.read(65536), resp.geturl()
     except urllib.error.HTTPError as e:
         try:

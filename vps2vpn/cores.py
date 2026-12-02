@@ -14,11 +14,13 @@ import time
 import urllib.request
 import uuid
 
-from . import certs, db, paths, shaper, system
+from . import certs, db, netio, paths, shaper, system
 
 XRAY_UNIT = 'vps2vpn-xray'
 HY2_UNIT = 'vps2vpn-hysteria'
 TUIC_UNIT = 'vps2vpn-tuic'
+TUIC_CONNECTIONS_MAX = 16 << 20   # sing-box /connections body; never buffer an unbounded one
+XRAY_ONLINE_BUDGET = 8           # seconds for all per-account Xray address lookups in one online snapshot
 XRAY_INBOUND = 'reality'          # tag of the REALITY inbound, used by the user API (`xray api adu`)
 _ENABLED = {XRAY_UNIT: 'reality_enabled', HY2_UNIT: 'hy2_enabled', TUIC_UNIT: 'tuic_enabled'}
 
@@ -773,8 +775,9 @@ class TuicMeter:
     def poll(s, timeout=3):
         req = urllib.request.Request('http://127.0.0.1:%d/connections' % s['tuic_api_port'],
                                      headers={'Authorization': 'Bearer ' + s['stats_secret']})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read())
+        # `timeout` is the whole request, and the body is capped: this runs at the front of the scheduler tick
+        with netio.urlopen(req, timeout) as resp:
+            return json.loads(netio.read(resp, TUIC_CONNECTIONS_MAX, 'TUIC connections response'))
 
     @staticmethod
     def owner(c):
@@ -981,9 +984,14 @@ def _online_probe(s):
                 # Xray stats strings are not trusted numeric input: a single
                 # 5000-digit or Unicode-digit marker must not abort this snapshot.
                 ids = {_stat_uid('u' + marker) for marker in UID_RE.findall(text)}
-                for uid in ids - {None}:
+                # One budget for the whole loop, not 4 s per account: this runs on the scheduler thread
+                # (device limits, abuse scan), and many online accounts must not hold a tick for minutes.
+                end = time.monotonic() + XRAY_ONLINE_BUDGET
+                for uid in sorted(ids - {None}):
+                    left = end - time.monotonic()
                     try:
-                        ip_text = _xray_api(s, 'statsonlineiplist', '-email', 'u%d' % uid)
+                        ip_text = (_xray_api(s, 'statsonlineiplist', '-email', 'u%d' % uid, timeout=min(4, left))
+                                   if left > 0.1 else None)
                     except (OSError, subprocess.SubprocessError):
                         ip_text = None
                     if ip_text is None:

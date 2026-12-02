@@ -13,7 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import db
+from . import db, netio
 
 API = 'https://api.telegram.org/bot%s/%s'
 _recent = {}          # key -> (monotonic time sent, every), so one problem does not flood the chat
@@ -30,8 +30,10 @@ MAX_UPDATE_ID = (1 << 53) - 1
 def _call(token, method, params=None, timeout=10):
     data = urllib.parse.urlencode(params or {}).encode() if params else None
     req = urllib.request.Request(API % (token, method), data=data)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read())
+    # `timeout` bounds the whole request (headers and body), not each read: a slow trickle cannot hold
+    # enforce() and the scheduler (getUpdates passes a timeout longer than its long poll).
+    with netio.urlopen(req, timeout) as r:
+        return json.loads(netio.read(r, 8 << 20, 'Telegram response'))
 
 
 def _target(s):
@@ -248,8 +250,8 @@ def send_file(name, data, caption='', s=None):
     req = urllib.request.Request(API % (s['tg_token'], 'sendDocument'), data=nl.join(parts),
                                  headers={'Content-Type': 'multipart/form-data; boundary=' + boundary})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return bool(json.loads(r.read()).get('ok'))
+        with netio.urlopen(req, 300, timeout=60) as r:
+            return bool(json.loads(netio.read(r, 1 << 20, 'Telegram response')).get('ok'))
     except (OSError, ValueError):
         return False
 

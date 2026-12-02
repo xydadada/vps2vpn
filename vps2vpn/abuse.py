@@ -12,7 +12,7 @@ import threading
 import time
 import urllib.request
 
-from . import cores, db, notify
+from . import cores, db, netio, notify
 
 FANOUT_TARGETS = 100       # distinct destinations...
 FANOUT_PORTS = 20          # ...on many different ports...
@@ -33,7 +33,7 @@ _check_lock = threading.Lock()     # two overlapping rounds must not both log/an
 def _hy2_streams(s):
     req = urllib.request.Request('http://127.0.0.1:%d/dump/streams' % s['hy2_stats_port'],
                                  headers={'Authorization': s['stats_secret']})
-    with urllib.request.urlopen(req, timeout=4) as r:
+    with netio.urlopen(req, 10, timeout=4) as r:     # 4 s idle, 10 s in all: a trickle cannot hold the scheduler
         body = r.read(STREAMS_MAX + 1)
     if len(body) > STREAMS_MAX:
         raise ValueError('Hysteria streams response too large')

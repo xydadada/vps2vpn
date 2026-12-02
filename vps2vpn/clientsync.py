@@ -14,13 +14,14 @@ import tempfile
 import threading
 import urllib.request
 
-from . import paths
+from . import netio, paths
 
 RELEASE_API = 'https://api.github.com/repos/xydadada/vps2vpn-client/releases/latest'
 # The client's update key (lib/vps2vpn/update_signing.dart in the client).
 PUBLIC_KEY = bytes.fromhex('39f3a52a75eaf2175a8e3c7f8e0d3c2b2a6dcea45a6e97a878864a61d9e7f7b5')
 MAX_INSTALLER = 512 << 20
 MAX_SIG = 4096
+DOWNLOAD_DEADLINE = 30 * 60      # one installer download, in all: a trickling mirror must not hold _lock for ever
 MANIFEST = '.vps2vpn-auto.json'        # names this module downloaded, so only those are ever removed
 # What an app installs by itself; a portable zip would only add a big file nobody updates from.
 SELF_UPDATING = re.compile(r'vps2vpn-v?(\d+(?:\.\d+){1,3})-(?:(windows)-[a-z0-9]+-setup\.exe|(android)-[a-z0-9]+\.apk)')
@@ -129,7 +130,7 @@ def _slot(name, m):
 
 def _get(url, limit, timeout=30):
     req = urllib.request.Request(url, headers={'User-Agent': 'vps2vpn-panel', 'Accept': 'application/vnd.github+json'})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with netio.urlopen(req, timeout * 2, timeout=timeout) as r:
         data = r.read(limit + 1)
     if len(data) > limit:
         raise ValueError('%s is larger than expected' % url)
@@ -142,7 +143,7 @@ def _download(url, dest_dir, name, timeout=60):
     digest, size = hashlib.sha256(), 0
     try:
         req = urllib.request.Request(url, headers={'User-Agent': 'vps2vpn-panel', 'Accept': 'application/octet-stream'})
-        with os.fdopen(fd, 'wb') as out, urllib.request.urlopen(req, timeout=timeout) as r:
+        with os.fdopen(fd, 'wb') as out, netio.urlopen(req, DOWNLOAD_DEADLINE, timeout=timeout) as r:
             declared = (getattr(r, 'headers', None) or {}).get('Content-Length')
             while True:
                 chunk = r.read(1 << 16)
