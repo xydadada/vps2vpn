@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 提问和交流 / Questions and ideas
+    url: https://github.com/xydadada/vps2vpn/discussions
+    about: 用法问题、想法和使用经验 / Usage questions, ideas and experience
+  - name: 安全问题 / Security report
+    url: https://github.com/xydadada/vps2vpn/security/advisories/new
+    about: 私下报告漏洞，不要公开发 / Report vulnerabilities privately
+  - name: 客户端的问题 / Client issues
+    url: https://github.com/xydadada/vps2vpn-client/issues/new/choose
+    about: 问题出在客户端时到这里报 / Report client problems in the vps2vpn-client repository
