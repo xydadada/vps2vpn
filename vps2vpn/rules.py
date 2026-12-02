@@ -13,7 +13,7 @@ import time
 import urllib.request
 import zlib
 
-from . import paths
+from . import netio, paths
 
 UPSTREAM = 'https://github.com/MetaCubeX/meta-rules-dat/raw/%s/geo/%s/%s.%s'
 CDN = 'https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@%s/geo/%s/%s.%s'
@@ -110,6 +110,7 @@ def used_sets(s):
 
 FORMATS = ('clash', 'singbox', 'shadowrocket')
 MAX_RULE_DOWNLOAD_BYTES = 50 << 20
+DOWNLOAD_DEADLINE = 10 * 60      # one rule download, in all: a trickling upstream must not hold the refresh lock
 MRS_ZSTD_MAGIC = b'\x28\xb5\x2f\xfd'  # outer zstd frame; Mihomo's MRS marker is inside
 
 MAX_SRS_DECODE_BYTES = 256 << 20   # bounded streaming validation, not a rule-set decode
@@ -290,7 +291,7 @@ def _content_length(headers):
 def _fetch(url, timeout=60):
     req = urllib.request.Request(url, headers={'User-Agent': 'vps2vpn-rules'})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with netio.urlopen(req, DOWNLOAD_DEADLINE, timeout=timeout) as r:
             headers = getattr(r, 'headers', None)
             te_vals = ((headers.get_all('Transfer-Encoding') or []) if hasattr(headers, 'get_all')
                        else ([headers.get('Transfer-Encoding')] if headers.get('Transfer-Encoding') else [])) if headers else []

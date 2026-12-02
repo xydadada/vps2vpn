@@ -23,7 +23,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import paths, secure
+from . import netio, paths, secure
 
 try:
     import fcntl                  # not on Windows, where the tests also run
@@ -32,6 +32,7 @@ except ImportError:               # pragma: no cover
 
 LE_DIRECTORY = 'https://acme-v02.api.letsencrypt.org/directory'
 LE_STAGING = 'https://acme-staging-v02.api.letsencrypt.org/directory'
+ACME_DEADLINE = 90     # one ACME request, in all: a trickling reply must not keep the single renewal worker alive
 
 _FIRST_CERT_RE = re.compile(r'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----', re.S)
 
@@ -334,7 +335,7 @@ class _Acme:
 
     @staticmethod
     def _get(url):
-        with urllib.request.urlopen(url, timeout=30) as r:
+        with netio.urlopen(url, ACME_DEADLINE, timeout=30) as r:
             return json.loads(r.read())
 
     def _nonce_get(self):
@@ -342,7 +343,7 @@ class _Acme:
             n, self._nonce = self._nonce, None
             return n
         req = urllib.request.Request(self.dir['newNonce'], method='HEAD')
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with netio.urlopen(req, ACME_DEADLINE, timeout=30) as r:
             return r.headers['Replay-Nonce']
 
     def post(self, url, payload, tries=3):
@@ -358,7 +359,7 @@ class _Acme:
         req = urllib.request.Request(url, data=body, headers={'Content-Type': 'application/jose+json',
                                                               'User-Agent': 'vps2vpn-acme'})
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with netio.urlopen(req, ACME_DEADLINE, timeout=60) as r:
                 self._nonce = r.headers.get('Replay-Nonce')
                 raw = r.read()
                 return r, (json.loads(raw) if raw and 'json' in r.headers.get('Content-Type', '') else raw)

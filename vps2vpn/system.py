@@ -12,7 +12,7 @@ import threading
 import time
 import urllib.request
 
-from . import paths
+from . import netio, paths
 
 
 def run(cmd, check=False, timeout=60):
@@ -404,12 +404,21 @@ def port_owner(proto, port):
 # --- encrypted DNS ------------------------------------------------------------------
 DOH = (('1.1.1.1', 'cloudflare-dns.com'), ('8.8.8.8', 'dns.google'), ('9.9.9.9', 'dns.quad9.net'))
 _doh_cache = {}
+DOH_DEADLINE = 6
 _doh_lock = threading.Lock()
 
 
 # One fixed health question (example.com, type A, id 0 as RFC 8484 asks), never a name a user looked up.
 _DOH_QUESTION = (b'\x00\x00\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00'
                  b'\x07example\x03com\x00\x00\x01\x00\x01')
+
+
+def _doh_complete(data):
+    head, sep, body = data.partition(b'\r\n\r\n')
+    if not sep:
+        return False
+    m = re.search(rb'(?im)^content-length:[ \t]*(\d{1,5})[ \t]*$', head)
+    return bool(m) and len(body) >= int(m.group(1))
 
 
 def _doh_answers(sock, name):
@@ -425,6 +434,8 @@ def _doh_answers(sock, name):
         if not chunk:
             break
         data += chunk
+        if _doh_complete(data):
+            break                       # the whole answer is here: do not wait for the peer to close
     head, sep, body = data.partition(b'\r\n\r\n')
     if not sep:
         return False
@@ -462,9 +473,9 @@ def doh_servers(max_age=86400):
     for ip, name in DOH:
         try:
             ctx = ssl.create_default_context()
-            with socket.create_connection((ip, 443), timeout=3) as raw:
+            # 3 s per wait, 6 s per resolver in all: a resolver trickling bytes cannot hold cores.apply()
+            with netio.Deadline(DOH_DEADLINE) as dl, dl.connect((ip, 443), timeout=3) as raw:
                 with ctx.wrap_socket(raw, server_hostname=name) as tls:
-                    tls.settimeout(3)
                     if _doh_answers(tls, name):
                         ok.append((ip, name))
         except (OSError, ValueError):
@@ -481,7 +492,7 @@ def public_ip(v6=False):
     ctx = ssl.create_default_context()
     for url in ('https://%s/cdn-cgi/trace' % host, 'https://one.one.one.one/cdn-cgi/trace'):
         try:
-            with urllib.request.urlopen(url, timeout=6, context=ctx) as response:
+            with netio.urlopen(url, 10, timeout=6, context=ctx) as response:
                 text = response.read(4096).decode()
             raw = next((line[3:].strip() for line in text.splitlines()
                         if line.startswith('ip=')), '')
@@ -496,6 +507,7 @@ def public_ip(v6=False):
 # --- REALITY camouflage site check ------------------------------------------------
 # Big sites that speak TLS 1.3 + HTTP/2. Xray warns against microsoft.com, apple.com and icloud.com
 # because so many servers already use them.
+TARGET_CHECK_DEADLINE = 15     # all camouflage-site checks together (each one has 5 s)
 GOOD_TARGETS = ['www.amd.com', 'www.nvidia.com', 'www.samsung.com', 'www.tesla.com', 'www.oracle.com',
                 'www.cisco.com', 'www.intel.com', 'www.lenovo.com', 'www.asus.com', 'www.sony.com',
                 'www.yahoo.co.jp', 'addons.mozilla.org']
@@ -508,7 +520,8 @@ def check_target(host, timeout=5):
         ctx = ssl.create_default_context()
         ctx.minimum_version = ssl.TLSVersion.TLSv1_3
         ctx.set_alpn_protocols(['h2', 'http/1.1'])
-        with socket.create_connection((host, 443), timeout=timeout) as raw:
+        # One deadline for the name lookup too: create_connection's timeout does not cover getaddrinfo()
+        with netio.Deadline(timeout) as dl, dl.connect((host, 443), timeout=timeout) as raw:
             with ctx.wrap_socket(raw, server_hostname=host) as tls:
                 ok = tls.version() == 'TLSv1.3' and tls.selected_alpn_protocol() == 'h2'
                 return {'host': host, 'ok': ok, 'ms': int((time.time() - t0) * 1000),
@@ -520,8 +533,15 @@ def check_target(host, timeout=5):
 def best_target():
     """Pick the fastest suitable camouflage site from this server."""
     import concurrent.futures as cf
-    with cf.ThreadPoolExecutor(8) as ex:
-        res = list(ex.map(check_target, GOOD_TARGETS))
+    # Every check has its own deadline; still never wait for a straggler past the total (a with-block would).
+    ex = cf.ThreadPoolExecutor(8)
+    try:
+        futs = [ex.submit(check_target, h) for h in GOOD_TARGETS]
+        cf.wait(futs, timeout=TARGET_CHECK_DEADLINE)
+    finally:
+        ex.shutdown(wait=False)
+    res = [f.result() if f.done() and not f.exception() else {'host': h, 'ok': False, 'ms': None, 'error': 'timeout'}
+           for f, h in zip(futs, GOOD_TARGETS)]
     good = sorted((r for r in res if r['ok']), key=lambda r: r['ms'])
     return (good[0]['host'] if good else GOOD_TARGETS[0]), res
 

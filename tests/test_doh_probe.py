@@ -91,7 +91,7 @@ class DohProbe(unittest.TestCase):
                 return False
 
         system._doh_cache.clear()
-        with mock.patch.object(system.socket, 'create_connection', Conn), \
+        with mock.patch.object(system.netio.Deadline, 'connect', lambda self, addr, timeout=None: Conn(addr, timeout)), \
                 mock.patch.object(system.ssl, 'create_default_context', Ctx):
             self.assertEqual(system.doh_servers(), [('8.8.8.8', 'dns.google')])
         system._doh_cache.clear()

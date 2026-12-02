@@ -110,13 +110,13 @@ class TrustAndRouting(tu.Base):
     def test_public_ip_probe_rejects_private_answers(self):
         def answer(text):
             return io.BytesIO(('ip=' + text + '\n').encode())
-        with mock.patch.object(system.urllib.request, 'urlopen',
+        with mock.patch.object(system.netio, '_open',
                                side_effect=lambda *a, **kw: answer('127.0.0.1')):
             self.assertEqual(system.public_ip(), '')
-        with mock.patch.object(system.urllib.request, 'urlopen',
+        with mock.patch.object(system.netio, '_open',
                                side_effect=lambda *a, **kw: answer('8.8.8.8')):
             self.assertEqual(system.public_ip(), '8.8.8.8')
-        with mock.patch.object(system.urllib.request, 'urlopen',
+        with mock.patch.object(system.netio, '_open',
                                side_effect=lambda *a, **kw: answer('2001:4860:4860::8888')):
             self.assertEqual(system.public_ip(v6=True), '2001:4860:4860::8888')
 
@@ -1432,7 +1432,7 @@ class CoreOnlineTelemetry(tu.Base):
     def test_bad_xray_online_marker_keeps_valid_online_users(self):
         settings = dict(db.settings(), reality_enabled=True, hy2_enabled=False, tuic_enabled=False)
 
-        def answer(settings, command, *extra):
+        def answer(settings, command, *extra, timeout=4):
             return 'u' + '9' * 5000 + ' u7 u8' if command == 'statsgetallonlineusers' else '"1.1.1.1": 1'
 
         with mock.patch.object(cores.os.path, 'exists', return_value=True), \
@@ -3453,7 +3453,7 @@ class ClientSync(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.web = {}
-        o = mock.patch.object(clientsync.urllib.request, 'urlopen', self._open)
+        o = mock.patch.object(clientsync.netio, '_open', self._open)
         o.start()
         self.addCleanup(o.stop)
 
@@ -3547,7 +3547,7 @@ class ClientSync(unittest.TestCase):
         # a body shorter than its Content-Length is a failed download, not an installer
         cut = io.BytesIO(b'w1')
         cut.headers = {'Content-Length': '3'}
-        with mock.patch.object(clientsync.urllib.request, 'urlopen', return_value=cut):
+        with mock.patch.object(clientsync.netio, '_open', return_value=cut):
             with self.assertRaisesRegex(ValueError, 'cut short'):
                 clientsync._download('https://dl.example/x', self.dir, 'x')
         self.assertEqual([n for n in os.listdir(self.dir) if n.endswith('.part')], [])

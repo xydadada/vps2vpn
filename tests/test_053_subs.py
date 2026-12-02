@@ -143,7 +143,7 @@ class _SyncBase(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.web = {}
-        o = mock.patch.object(clientsync.urllib.request, 'urlopen', self._open)
+        o = mock.patch.object(clientsync.netio, '_open', self._open)
         o.start()
         self.addCleanup(o.stop)
 
@@ -702,7 +702,7 @@ class AbuseRealityCoverage(tu.Base):
     def test_scan_omits_reality_ips_on_partial_user_ip_failure_and_keeps_on_empty_success(self):
         s = dict(db.settings(), reality_enabled=True, hy2_enabled=False, tuic_enabled=False)
 
-        def partial(_s, cmd, *args):
+        def partial(_s, cmd, *args, timeout=4):
             if cmd == 'statsgetallonlineusers':
                 return 'u7 u8'
             return '"198.51.100.1": 1' if args[-1] == 'u7' else None
