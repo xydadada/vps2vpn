@@ -252,6 +252,23 @@ def propagate_lifetime(uid, new_expire_at, new_reset_day=None, new_expire_after_
     return updated
 
 
+def inherit_lifetime(uid, inviter):
+    """`uid` was just put under `inviter` (its own inviter was deleted): it and the accounts carved from it take
+    the inviter's lifetime and reset schedule, as an account registered with the inviter's code would."""
+    exp = int(inviter['expire_at'] or 0)
+    after = None if exp else int(inviter.get('expire_after_days') or 0)
+    reset = int(inviter['reset_day'] or 0)
+    label = clock.label_after_change(reset) if reset else ''
+    with db.transaction():
+        child = db.user(uid)
+        if not child:
+            return []
+        fields = {'expire_at': exp, 'expire_after_days': 0} if exp else {}
+        fields['reset_day'] = reset
+        db.update_user(uid, **_inherited(child, fields, after, reset, label))
+        return [uid] + propagate_lifetime(uid, exp or None, reset, after)
+
+
 def _num(v, low, high, label, integer=False):
     if isinstance(v, bool):                       # JSON true is no amount
         raise Refused('%s must be a number' % label)

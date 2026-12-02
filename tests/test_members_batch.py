@@ -86,6 +86,33 @@ class SubFetch(tu.Base):
         self.assertEqual(db.user(u['id'])['sub_fetched_at'], 1005 + db.SUB_FETCH_QUIET)
 
 
+class DeleteReparent(tu.Base):
+    def life(self, uid):
+        u = db.user(uid)
+        return (u['invited_by'], u['expire_at'], u['expire_after_days'], u['reset_day'])
+
+    def test_reparented_invitees_take_the_new_inviters_lifetime(self):
+        # #308: delete_user moved the share to the grandparent but kept the deleted account's lifetime.
+        ea, eb = int(time.time()) + 90 * 86400, int(time.time()) + 10 * 86400
+        a = mk('del-a', 100, expire_at=ea, reset_day=1)['id']
+        b = mk('del-b', 30, invited_by=a, invite_deduct=10, expire_at=eb, reset_day=15)['id']
+        c = mk('del-c', 10, invited_by=b, invite_deduct=10, expire_at=eb, reset_day=15)['id']
+        d = mk('del-d', 5, invited_by=c, invite_deduct=5, expire_at=eb, reset_day=15)['id']
+        e = mk('del-e', 10, invited_by=b, invite_deduct=10, expire_at=eb, reset_day=15)['id']   # no share left
+        db.delete_user(b)
+        self.assertEqual(self.life(c), (a, ea, 0, 1))
+        self.assertEqual(self.life(d), (c, ea, 0, 1))
+        self.assertEqual(self.life(e), (0, eb, 0, 15))       # detached: keeps its own lifetime
+        self.assertNotEqual(db.user(c)['last_reset'], '')
+
+    def test_reparented_under_a_first_use_inviter(self):
+        a = mk('fu-a', 100, expire_after_days=30)['id']
+        b = mk('fu-b', 30, invited_by=a, invite_deduct=10, expire_after_days=7)['id']
+        c = mk('fu-c', 10, invited_by=b, invite_deduct=10, expire_after_days=7)['id']
+        db.delete_user(b)
+        self.assertEqual(self.life(c), (a, 0, 30, 0))
+
+
 class _Web(tu.Web):
     pass
 
