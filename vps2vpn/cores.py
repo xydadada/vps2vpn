@@ -122,8 +122,13 @@ def xray_config(s, users):
         'policy': {'levels': {'0': {'statsUserUplink': True, 'statsUserDownlink': True, 'statsUserOnline': True,
                                     'handshake': 4, 'connIdle': 300, 'bufferSize': 64}},
                    'system': {}},
-        # encrypted DNS when reachable from this server, the system resolver otherwise
-        'dns': {'servers': ['https+local://%s/dns-query' % ip for ip, _ in system.doh_servers()[:2]] + ['localhost'],
+        # encrypted DNS when reachable from this server, the system resolver otherwise.
+        # unexpectedIPs drops private addresses from every answer (#314): the router (IPIfNonMatch) and the
+        # outbound (UseIP) each look the name up again, so with a TTL-0 record a name could answer public to the
+        # geoip:private rule and private to the dial. Filtered at the resolver, no lookup can return one.
+        'dns': {'servers': [{'address': a, 'unexpectedIPs': ['geoip:private']}
+                            for a in ['https+local://%s/dns-query' % ip for ip, _ in system.doh_servers()[:2]]
+                            + ['localhost']],
                 'queryStrategy': 'UseIP'},
         'inbounds': [{
             'tag': XRAY_INBOUND, 'listen': _listen_addr(), 'port': s['reality_port'], 'protocol': 'vless',

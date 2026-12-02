@@ -130,6 +130,15 @@ class TrustAndRouting(tu.Base):
         self.assertEqual(config['routing']['rules'][0]['ip'], ['geoip:private'])
         self.assertEqual(config['routing']['rules'][0]['outboundTag'], 'block')
 
+    def test_xray_resolver_never_returns_private_addresses(self):
+        # #314: router and outbound resolve separately; a TTL-0 name could pass geoip:private and then dial a
+        # private address. Every DNS server must drop private answers so neither lookup can see one.
+        with mock.patch.object(system, 'doh_servers', return_value=[('192.0.2.53', 'dns.example')]):
+            servers = cores.xray_config(db.settings(), [])['dns']['servers']
+        self.assertEqual([x['address'] for x in servers], ['https+local://192.0.2.53/dns-query', 'localhost'])
+        for x in servers:
+            self.assertEqual(x['unexpectedIPs'], ['geoip:private'])
+
 
 class MemberNumericBounds(tu.Base):
     def test_oversized_json_numbers_are_refused_without_writes(self):
