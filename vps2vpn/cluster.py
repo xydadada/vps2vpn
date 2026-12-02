@@ -237,20 +237,29 @@ def handle_sync(s, body, base_url=''):
         gone = {}
         acked = set(_settlement_acks(body))
         owner = master_id or s['node_master_id']
-        settlements = [x for x in s['node_settlements'] if x.get('master_id') == owner and x.get('id') not in acked]
+        settlements = [x for x in s['node_settlements'] if x.get('master_id') == owner and x.get('id') not in acked
+                       and now - x.get('at', 0) < SETTLE_DAYS * 86400]
         for rid, u in list(mine.items()):
             if rid not in wanted:
                 if u['used_up'] or u['used_down']:
+                    if len(settlements) >= SETTLE_MAX:
+                        # #302: the list is full of counts not confirmed yet, and dropping one would lose it. This
+                        # account is switched off and kept instead (reported as usual) and leaves in a later sync,
+                        # once the main server has confirmed some.
+                        if u['enabled'] or u['disabled_reason'] != 'remote':
+                            db.update_user(u['id'], enabled=0, disabled_reason='remote')
+                            u.update(enabled=0, disabled_reason='remote')
+                            changed = True
+                        continue
                     gone[str(rid)] = [u['used_up'], u['used_down']]
                     settlements.append({'id': secrets.token_hex(16), 'master_id': owner, 'rid': rid,
                                         'up': u['used_up'], 'down': u['used_down'], 'at': int(now)})
                 db.delete_user(u['id'])
                 del mine[rid]
                 changed = True
-        settlements = [x for x in settlements if now - x.get('at', 0) < SETTLE_DAYS * 86400][-SETTLE_MAX:]
         if settlements != s['node_settlements']:
             db.set_settings(node_settlements=settlements)
-        if body.get('release') is True and not wanted:
+        if body.get('release') is True and not wanted and not mine:
             # the main server removed this one: nothing of it is left here, so this server is free again
             if s['node_master'] or s['node_master_id']:
                 db.set_settings(node_master='', node_master_id='')
@@ -731,7 +740,15 @@ def _release_leaving(log=print):
                 try:
                     with db.transaction():
                         _apply_sync_answer(target, ans, got_pin, log)
-                        db.set_settings(servers_leaving=rest)
+                        if ans['idmap']:
+                            # #302: it still keeps some (switched off) until it has room for their last counts
+                            target['error'] = 'still releasing %d accounts' % len(ans['idmap'])
+                            db.set_settings(servers_leaving=cur)
+                        else:
+                            db.set_settings(servers_leaving=rest)
+                    if ans['idmap']:
+                        _leave_next[rec['id']] = 0
+                        continue
                     _leave_next.pop(rec['id'], None)
                     log('removed server %s was told: the accounts it got from here are deleted there' % rec['name'])
                     continue
@@ -927,24 +944,34 @@ def remove_server(sid, log=print):
                     # neither bill it twice (a retried release) nor drop the bill (#194)
                     with db.transaction():
                         _apply_sync_answer(srv, ans, got_pin, log)
-                        db.set_settings(servers=[x for x in db.settings()['servers'] if x['id'] != sid])
-                        db.forget_server(sid)
-                    return True
+                        if not ans['idmap']:
+                            db.set_settings(servers=[x for x in db.settings()['servers'] if x['id'] != sid])
+                            db.forget_server(sid)
+                            return True
+                        # #302: it keeps some accounts (switched off) until its list of last counts has room;
+                        # the release is repeated next round, with our ack, until none is left
+                        _take_out(srv, sid, 'still releasing %d accounts' % len(ans['idmap']), retry=0)
+                    return False
                 except (SyncError, OverflowError) as e:
                     why = str(e)[:200]
                     log('server %s was not told it is removed (%s); trying again until it answers' % (srv['name'], e))
-            cur = db.settings()
-            changes = {'servers': [x for x in cur['servers'] if x['id'] != sid]}
-            if srv and not released:
-                keep = {k: srv[k] for k in ('id', 'name', 'url', 'key', 'pin', 'idmap', 'seen', 'settled', 'billed',
-                                            'rate') if k in srv}
-                keep.update(removed_at=int(time.time()), error=why)
-                changes['servers_leaving'] = [x for x in cur['servers_leaving'] if x['id'] != sid] + [keep]
-                _leave_next[sid] = time.monotonic() + LEAVE_RETRY
-            with db.transaction():
-                db.set_settings(**changes)
-                db.forget_server(sid)
+            _take_out(srv if not released else None, sid, why)
     return released
+
+
+def _take_out(srv, sid, why, retry=LEAVE_RETRY):
+    """Take server `sid` out of the list. With `srv` it waits in servers_leaving to be told again."""
+    cur = db.settings()
+    changes = {'servers': [x for x in cur['servers'] if x['id'] != sid]}
+    if srv:
+        keep = {k: srv[k] for k in ('id', 'name', 'url', 'key', 'pin', 'idmap', 'seen', 'settled', 'billed',
+                                    'rate') if k in srv}
+        keep.update(removed_at=int(time.time()), error=why)
+        changes['servers_leaving'] = [x for x in cur['servers_leaving'] if x['id'] != sid] + [keep]
+        _leave_next[sid] = time.monotonic() + retry
+    with db.transaction():
+        db.set_settings(**changes)
+        db.forget_server(sid)
 
 
 def forget_leaving(sid):

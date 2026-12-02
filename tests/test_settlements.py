@@ -60,6 +60,26 @@ class NodeKeepsTheLastCount(tu.Base):
         db.import_all(backup)
         self.assertEqual(db.settings()['node_settlements'], [])
 
+    def test_a_full_list_keeps_the_account_switched_off_instead_of_dropping_a_count(self):
+        """#302: SETTLE_MAX counts not confirmed yet. The account that leaves now is not deleted (its count would
+        have nowhere to go): it is switched off, still reported, and leaves once there is room."""
+        full = [{'id': '%032x' % i, 'master_id': 'm1', 'rid': 100 + i, 'up': 1, 'down': 1, 'at': 2 ** 40}
+                for i in range(3)]
+        db.set_settings(node_settlements=full)
+        with mock.patch.object(cluster, 'SETTLE_MAX', 3):
+            held = self._sync([], release=True)
+            guest = next(u for u in db.users() if u['remote_id'] == 9)
+            self.assertFalse(guest['enabled'])
+            self.assertEqual(held['idmap'], {'9': guest['id']})
+            self.assertEqual(held['traffic']['9'], [GB, 3 * GB])
+            self.assertEqual([x['id'] for x in held['settlements']], [x['id'] for x in full])
+            self.assertEqual(db.settings()['node_master_id'], 'm1')          # not free while one is left
+            done = self._sync([], release=True, settled_ack=[full[0]['id']])
+        self.assertEqual(done['idmap'], {})
+        self.assertEqual(done['settlements'][-1]['rid'], '9')
+        self.assertEqual(len(done['settlements']), 3)
+        self.assertEqual(db.settings()['node_master_id'], '')
+
     def test_bad_acks_are_ignored_and_the_list_is_bounded(self):
         first = self._sync([], settled_ack=['nope', 7, None, 'A' * 32])
         self.assertEqual(len(first['settlements']), 1)
@@ -138,6 +158,27 @@ class MainBillsItOnce(tu.Base):
         self.assertEqual(self.server['settled'], ['9' * 32])             # acked again so the node drops it
         self.server['billed'] = {'9' * 32: 1, 'bad': 5}                   # past BILLED_DAYS: forgotten
         self.assertEqual(cluster._billed_record(self.server), {})
+
+    def test_a_release_that_left_accounts_there_is_repeated(self):
+        """#302: the node kept an account (its list was full). The server waits in servers_leaving and is told
+        again, with our ack, until the node holds none."""
+        db.set_settings(servers=[self.server])
+        item = {'id': '8' * 32, 'rid': '999', 'up': 0, 'down': 5}
+        kept = {'ok': True, 'info': INFO, 'idmap': {str(self.uid): 7}, 'traffic': {str(self.uid): [0, 2 * GB]},
+                'settlements': [item]}
+        with mock.patch.object(cluster, '_request', return_value=(kept, 'ab' * 32)):
+            self.assertFalse(cluster.remove_server(SID, log=_quiet))
+        self.assertEqual(self._used(), GB)
+        [waiting] = db.settings()['servers_leaving']
+        self.assertEqual(waiting['settled'], ['8' * 32])
+        self.assertEqual(db.settings()['servers'], [])
+        last = {'id': '7' * 32, 'rid': str(self.uid), 'up': 0, 'down': 3 * GB}
+        gone = {'ok': True, 'info': INFO, 'idmap': {}, 'traffic': {str(self.uid): [0, 3 * GB]}, 'settlements': [last]}
+        with mock.patch.object(cluster, '_request', return_value=(gone, 'ab' * 32)) as send:
+            cluster._release_leaving(log=_quiet)
+        self.assertEqual(send.call_args[0][1]['settled_ack'], ['8' * 32])
+        self.assertEqual(self._used(), 2 * GB)
+        self.assertEqual(db.settings()['servers_leaving'], [])
 
     def test_a_bill_that_rolls_back_is_not_confirmed(self):
         """#281: the write fails (a counter overflow); the error path saves the server, and must not save an ack
