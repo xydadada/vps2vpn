@@ -927,12 +927,13 @@ clear_firewall_rules() {   # the ACCEPT rules the panel put in front of an iptab
 do_uninstall() {
   need_root
   say "removing vps2vpn / 正在卸载 vps2vpn"
-  systemctl disable --now vps2vpn vps2vpn-xray vps2vpn-hysteria vps2vpn-tuic vps2vpn-nft 2>/dev/null || true
+  systemctl disable --now vps2vpn vps2vpn-xray vps2vpn-hysteria vps2vpn-tuic vps2vpn-nft vps2vpn-egress 2>/dev/null || true
   clear_speed_limits     # after the panel stopped (it would put them back), before its code is deleted
   clear_firewall_rules   # after the panel stopped (it puts them back at every start)
   rm -f /etc/systemd/system/vps2vpn*.service /usr/local/bin/vps2vpn /etc/sysctl.d/99-vps2vpn.conf \
-    /etc/modules-load.d/vps2vpn.conf "$ETC/nft-hop.nft"
+    /etc/modules-load.d/vps2vpn.conf "$ETC/nft-hop.nft" "$ETC/nft-egress.nft"
   command -v nft >/dev/null && nft delete table inet vps2vpn 2>/dev/null || true
+  command -v nft >/dev/null && nft delete table inet vps2vpn_egress 2>/dev/null || true
   systemctl daemon-reload
   rm -rf "$LIB"
   if [ "${1:-}" = "--purge" ]; then rm -rf "$ETC" "$VAR" /var/lib/vps2vpn-tuic; userdel vps2vpn 2>/dev/null || true

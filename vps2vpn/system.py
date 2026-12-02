@@ -188,21 +188,22 @@ def nft_unit_text(nft_bin):
             'WantedBy=multi-user.target\n') % (paths.NFT_FILE, nft_bin, paths.NFT_FILE)
 
 
-def _persist_hopping(rules_text):
+def _persist_hopping(rules_text, rules_file=None, unit_file=None, unit=None):
     """Best effort: keep the rules across reboots (kernel nft state is lost on reboot)."""
+    rules_file, unit_file = rules_file or paths.NFT_FILE, unit_file or paths.NFT_UNIT
     try:
         # nft rules are read by root/systemd; avoid world-readable files in /etc/vps2vpn.
-        paths.write_atomic(paths.NFT_FILE, rules_text, 0o600)
-        unit = nft_unit_text(shutil.which('nft') or '/usr/sbin/nft')
+        paths.write_atomic(rules_file, rules_text, 0o600)
+        unit = unit or nft_unit_text(shutil.which('nft') or '/usr/sbin/nft')
         try:
-            with open(paths.NFT_UNIT, encoding='utf-8') as f:
+            with open(unit_file, encoding='utf-8') as f:
                 same = f.read() == unit
         except OSError:
             same = False
         if not same:
-            paths.write_atomic(paths.NFT_UNIT, unit, 0o644)
+            paths.write_atomic(unit_file, unit, 0o644)
             run(['systemctl', 'daemon-reload'], timeout=30)
-        run(['systemctl', 'enable', os.path.basename(paths.NFT_UNIT)], timeout=30)
+        run(['systemctl', 'enable', os.path.basename(unit_file)], timeout=30)
     except (OSError, subprocess.SubprocessError):
         pass
 
@@ -250,6 +251,109 @@ def port_hopping(s):
         return 'failed: ' + r.stderr[-200:]
     _persist_hopping(script)
     _hopping_failed = False
+    return 'ok'
+
+
+# --- egress filter for the cores (#313) ---------------------------------------------------------------
+# The REALITY target and the Hysteria masquerade are dialled by the cores through the system resolver, so a
+# camouflage name that later resolves to a private address (DNS rebinding) would make a core connect inside the
+# server's own network. The kernel refuses new connections from the cores' user to such addresses instead.
+EGRESS_TABLE = 'vps2vpn_egress'
+CORE_USER = 'vps2vpn'
+EGRESS_V4 = ('0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12',
+             '192.0.0.0/24', '192.0.2.0/24', '192.168.0.0/16', '198.18.0.0/15', '198.51.100.0/24',
+             '203.0.113.0/24', '224.0.0.0/3')      # 224/3: multicast, reserved and broadcast
+# Not 64:ff9b::/96: on an IPv6-only host with NAT64 that is how the cores reach the IPv4 internet.
+EGRESS_V6 = ('::/127', '::ffff:0:0/96', '100::/64', '2001:db8::/32', 'fc00::/7', 'fe80::/10', 'ff00::/8')
+
+_egress_failed = False
+
+
+def system_resolvers(path='/etc/resolv.conf'):
+    """The nameserver addresses the cores' system lookups go to (at most 3 are used by libc / Go)."""
+    out = []
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2 and parts[0] == 'nameserver':
+                    try:
+                        ip = ipaddress.ip_address(parts[1].split('%')[0])
+                    except ValueError:
+                        continue
+                    if str(ip) not in out:
+                        out.append(str(ip))
+    except OSError:
+        pass
+    return out[:3]
+
+
+def egress_rules(s, uid, resolvers):
+    """nft script: the cores' user (uid) may not open new connections to private / special addresses, except
+    the loopback ports they need (the panel's Hysteria auth, their own stats/API) and DNS to the system
+    resolver (127.0.0.53, or 169.254.169.254 on some clouds). Atomic replace, like nft_rules()."""
+    ports = sorted({int(p) for p in (s.get('hy2_auth_port') or 10088, s.get('traffic_api_port'),
+                                     s.get('hy2_stats_port'), s.get('tuic_api_port')) if p})
+    lines = [' chain output {',
+             '  type filter hook output priority 0; policy accept;',
+             '  meta skuid != %d accept' % int(uid),
+             '  ct state != new accept',
+             '  ip daddr 127.0.0.1 tcp dport { %s } accept' % ', '.join(str(p) for p in ports)]
+    for r in resolvers:
+        fam = 'ip6' if ':' in r else 'ip'
+        lines += ['  %s daddr %s udp dport 53 accept' % (fam, r), '  %s daddr %s tcp dport 53 accept' % (fam, r)]
+    lines += ['  ip daddr { %s } reject' % ', '.join(EGRESS_V4),
+              '  ip6 daddr { %s } reject' % ', '.join(EGRESS_V6),
+              ' }']
+    return ('table inet %s\ndelete table inet %s\ntable inet %s {\n%s\n}\n'
+            % (EGRESS_TABLE, EGRESS_TABLE, EGRESS_TABLE, '\n'.join(lines)))
+
+
+def egress_unit_text(nft_bin):
+    return ('[Unit]\n'
+            'Description=vps2vpn: cores may not connect to private addresses\n'
+            'After=network-pre.target nftables.service\n'
+            'Before=vps2vpn-xray.service vps2vpn-hysteria.service vps2vpn-tuic.service\n'
+            'Wants=network-pre.target\n'
+            'ConditionPathExists=%s\n'
+            '\n'
+            '[Service]\n'
+            'Type=oneshot\n'
+            'RemainAfterExit=yes\n'
+            'ExecStart=%s -f %s\n'
+            '\n'
+            '[Install]\n'
+            'WantedBy=multi-user.target\n') % (paths.NFT_EGRESS_FILE, nft_bin, paths.NFT_EGRESS_FILE)
+
+
+def egress_filter(s):
+    """(Re)load the egress rules for the cores' user and keep them for the next boot. Idempotent.
+    Returns None (not a live server), 'ok' or 'failed: <why>'. A host without nft (or without the
+    vps2vpn user) keeps working without the filter; the health check says so."""
+    global _egress_failed
+    if not paths.LIVE:
+        return None
+    if not shutil.which('nft'):
+        _egress_failed = True
+        return 'failed: nft is not installed'
+    try:
+        import pwd
+        uid = pwd.getpwnam(CORE_USER).pw_uid
+    except (ImportError, KeyError):
+        _egress_failed = True
+        return 'failed: no %s user' % CORE_USER
+    script = egress_rules(s, uid, system_resolvers())
+    try:
+        r = subprocess.run(['nft', '-f', '-'], input=script, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as e:
+        _egress_failed = True
+        return 'failed: %s' % e
+    if r.returncode != 0:
+        _egress_failed = True
+        return 'failed: ' + r.stderr[-200:]
+    _persist_hopping(script, paths.NFT_EGRESS_FILE, paths.NFT_EGRESS_UNIT,
+                     egress_unit_text(shutil.which('nft') or '/usr/sbin/nft'))
+    _egress_failed = False
     return 'ok'
 
 

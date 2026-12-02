@@ -609,6 +609,11 @@ def watchdog(s):
                 if system._hopping_failed or r.returncode != 0 or (expected and expected not in (r.stdout or '')):
                     res = system.port_hopping(cur)
                     log('port hopping table missing; restored (%s)' % res)
+    if paths.LIVE and s.get('setup_done') and not system._egress_failed and shutil.which('nft'):
+        # A firewall reload (`nft flush ruleset`) drops the cores' egress filter too: put it back.
+        if system.run(['nft', 'list', 'table', 'inet', system.EGRESS_TABLE]).returncode != 0:
+            with cores._apply_lock:
+                log('egress filter table missing; restored (%s)' % system.egress_filter(db.settings()))
 
 
 DEVICE_PAUSE = 600
