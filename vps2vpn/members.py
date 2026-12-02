@@ -197,16 +197,38 @@ def capacity(u, now=None):
     return None if room is None else max(0.0, round(room, 3))
 
 
-def propagate_lifetime(uid, new_expire_at, new_reset_day=None):
-    """Propagate expiry (and optionally reset_day) to all descendants carved from uid."""
+def _inherited(child, fields, after_days, new_reset_day, label):
+    """The lifetime fields one shared invitee takes from the account above it."""
+    out = dict(fields)
+    if after_days is not None:
+        if not after_days:
+            # "never" from now on: an invitee's own first-use clock only stood in for the inviter's, which now
+            # never starts, so it goes too
+            out.update(expire_at=0, expire_after_days=0)
+        elif not out.get('expire_at', child['expire_at']):
+            # N days from first use, not started here yet: the new N. One whose own clock already runs keeps
+            # its date until the inviter's starts and replaces it (enforce -> propagate_lifetime).
+            out['expire_after_days'] = after_days
+    if new_reset_day and int(new_reset_day) != child['reset_day']:
+        out['last_reset'] = label
+    return out
+
+
+def propagate_lifetime(uid, new_expire_at, new_reset_day=None, new_expire_after_days=None):
+    """Propagate expiry (and optionally reset_day) to all descendants carved from uid.
+
+    `new_expire_after_days` is the "N days from first use" of an account without an end date yet
+    (0 = never ends); pass it only when that account's expire_at is 0. Returns the ids changed."""
     fields = {}
     if new_expire_at is not None:
         fields['expire_at'] = int(new_expire_at)
         if int(new_expire_at):
             fields['expire_after_days'] = 0
+            new_expire_after_days = None
     if new_reset_day is not None:
         fields['reset_day'] = int(new_reset_day)
-    if not fields:
+    after_days = None if new_expire_after_days is None else int(new_expire_after_days)
+    if not fields and after_days is None:
         return []
     updated = []
     label = clock.label_after_change(new_reset_day) if new_reset_day else ''
@@ -222,11 +244,10 @@ def propagate_lifetime(uid, new_expire_at, new_reset_day=None):
                     continue
                 visited.add(cid)
                 if child.get('invite_deduct', 0) > 0:
-                    child_fields = dict(fields)
-                    if new_reset_day and int(new_reset_day) != child['reset_day']:
-                        child_fields['last_reset'] = label
-                    db.update_user(cid, **child_fields)
-                    updated.append(cid)
+                    child_fields = _inherited(child, fields, after_days, new_reset_day, label)
+                    if child_fields:
+                        db.update_user(cid, **child_fields)
+                        updated.append(cid)
                     queue.append(cid)
     return updated
 

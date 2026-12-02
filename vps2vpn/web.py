@@ -238,44 +238,18 @@ def _is_private_host(host):
     return False
 
 
-def _propagate_lifetime(uid, old_expire, new_expire=None, old_reset=None, new_reset=None):
-    """Propagate expiry and reset_day recursively to accounts carved from this user's quota."""
-    if hasattr(members, 'propagate_lifetime'):
-        updated = members.propagate_lifetime(uid, new_expire, new_reset)
-        if updated and new_reset and not old_reset:
-            if clock.reached(new_reset):
-                month = clock.month()
-                for cid in updated:
-                    child = db.user(cid)
-                    if child and not child['last_reset']:
-                        db.update_user(cid, last_reset=month)
-        return
-    by_inviter = {}
-    for x in db.users():
-        if x['invited_by'] and x['invite_deduct']:
-            by_inviter.setdefault(x['invited_by'], []).append(x)
-    queue = [uid]
-    seen = {uid}
-    label = clock.label_after_change(new_reset) if new_reset else ''
-    while queue:
-        cur = queue.pop(0)
-        for child in by_inviter.get(cur, ()):
-            cid = child['id']
-            if cid in seen:
-                continue
-            seen.add(cid)
-            upd = {}
-            if new_expire is not None:
-                upd['expire_at'] = int(new_expire)
-                if int(new_expire):
-                    upd['expire_after_days'] = 0
-            if new_reset is not None:
-                upd['reset_day'] = int(new_reset)
-                if new_reset > 0 and int(new_reset) != child['reset_day']:
-                    upd['last_reset'] = label          # the same period end as the account it came from
-            if upd:
-                db.update_user(cid, **upd)
-            queue.append(cid)
+def _propagate_lifetime(uid, old_expire, new_expire=None, old_reset=None, new_reset=None, new_after=None):
+    """Propagate expiry and reset_day recursively to accounts carved from this user's quota.
+    Returns the ids changed."""
+    updated = members.propagate_lifetime(uid, new_expire, new_reset, new_after)
+    if updated and new_reset and not old_reset:
+        if clock.reached(new_reset):
+            month = clock.month()
+            for cid in updated:
+                child = db.user(cid)
+                if child and not child['last_reset']:
+                    db.update_user(cid, last_reset=month)
+    return updated
 
 
 def _csv_cell(v):
@@ -1810,10 +1784,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             db.update_user(uid, **fields)
             exp_changed = 'expire_at' in fields and fields['expire_at'] != u['expire_at']
             rst_changed = 'reset_day' in fields and fields['reset_day'] != u['reset_day']
-            if exp_changed or rst_changed:
+            after = fields.get('expire_after_days', u['expire_after_days'])
+            # "N days from first use" keeps expire_at at 0: a change of N alone is a lifetime change too
+            first_use = (exp_changed or after != u['expire_after_days']) and not fields.get('expire_at', u['expire_at'])
+            if exp_changed or rst_changed or first_use:
                 # Accounts carved from this one's quota share its lifetime and reset schedule.
                 _propagate_lifetime(uid, u['expire_at'], fields['expire_at'] if exp_changed else None,
-                                    u['reset_day'], fields['reset_day'] if rst_changed else None)
+                                    u['reset_day'], fields['reset_day'] if rst_changed else None,
+                                    after if first_use else None)
             jobs.enforce()
             apply_async()
             after = db.user(uid)

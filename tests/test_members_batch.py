@@ -140,6 +140,30 @@ class Admin(_Web):
         with self.assertRaises(members.Refused):          # one waiting request per member still holds
             members.request_more(users[0], 5, 'again')
 
+    def lifetimes(self, *ids):
+        return [(db.user(i)['expire_at'], db.user(i)['expire_after_days']) for i in ids]
+
+    def test_first_use_days_reach_shared_invitees(self):
+        # #309: only expire_at changes were propagated; "N days from first use" keeps expire_at at 0.
+        a = mk('fu-a', 100)['id']
+        b = mk('fu-b', 20, invited_by=a, invite_deduct=20)['id']
+        c = mk('fu-c', 5, invited_by=b, invite_deduct=5)['id']
+        free = mk('fu-free', 5, invited_by=a, invite_deduct=0)['id']
+        self.post('users/%d/save' % a, {'expire_at': 0, 'expire_after_days': 30})
+        self.assertEqual(self.lifetimes(a, b, c, free), [(0, 30)] * 3 + [(0, 0)])
+        db.update_user(b, expire_at=2000000000, expire_after_days=0)     # b's own clock started first
+        db.update_user(c, expire_at=0, expire_after_days=30)
+        self.post('users/%d/save' % a, {'note': 'x', 'expire_at': 0, 'expire_after_days': 30})   # no change
+        self.assertEqual(self.lifetimes(b, c), [(2000000000, 0), (0, 30)])
+        self.post('users/%d/save' % a, {'expire_at': 0, 'expire_after_days': 60})
+        self.assertEqual(self.lifetimes(a, b, c), [(0, 60), (2000000000, 0), (0, 60)])
+        self.post('users/%d/save' % a, {'expire_at': 0, 'expire_after_days': 0})     # never
+        self.assertEqual(self.lifetimes(a, b, c), [(0, 0)] * 3)
+        self.post('users/%d/save' % a, {'expire_at': 2100000000, 'expire_after_days': 0})
+        self.assertEqual(self.lifetimes(b, c), [(2100000000, 0)] * 2)
+        self.post('users/%d/save' % a, {'expire_at': 0, 'expire_after_days': 7})     # a date back to first use
+        self.assertEqual(self.lifetimes(a, b, c), [(0, 7)] * 3)
+
 
 if __name__ == '__main__':
     unittest.main()
