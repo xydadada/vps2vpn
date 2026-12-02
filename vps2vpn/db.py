@@ -908,11 +908,29 @@ def events(kind=None, limit=100):
 
 
 # --- backup -------------------------------------------------------------------
-def export_all():
+# Largest backup the panel restores (#305). The browser posts it as compact JSON, so that is what counts.
+BACKUP_MAX = 64 << 20
+
+
+def _json_size(data):
+    return len(json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode())
+
+
+def export_all(limit=BACKUP_MAX):
+    """Everything a restore needs. A backup must always be restorable (#305): if it would be larger than
+    `limit`, finished history (used, revoked or expired invite codes, answered traffic requests) is left
+    out; if the accounts alone are larger, it raises ValueError instead of writing a file restore refuses."""
     with transaction():
-        return {'format': 'vps2vpn-backup-1', 'settings': settings(), 'users': users(),
+        data = {'format': 'vps2vpn-backup-1', 'settings': settings(), 'users': users(),
                 'invites': [dict(r) for r in q('SELECT * FROM invites')],
                 'requests': [dict(r) for r in q('SELECT * FROM requests')]}
+    if limit and _json_size(data) > limit:
+        now = int(time.time())
+        data['invites'] = [i for i in data['invites'] if i['status'] == 'unused' and i['valid_until'] > now]
+        data['requests'] = [r for r in data['requests'] if r['status'] == 'pending']
+        if _json_size(data) > limit:
+            raise ValueError('backup larger than %d MiB: too large to restore' % (limit >> 20))
+    return data
 
 
 IMPORT_DEFAULTS = {'enabled': 1, 'note': '', 'disabled_reason': '', 'last_reset': '', 'login_hash': '', 'sub_ua': '',

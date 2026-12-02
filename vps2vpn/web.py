@@ -2521,7 +2521,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.json({'ok': ok, 'who': who})
 
     def api_backup(self, method, s):
-        data = json.dumps(db.export_all(), ensure_ascii=False, indent=1)
+        try:
+            data = json.dumps(db.export_all(), ensure_ascii=False, indent=1)
+        except ValueError as e:
+            return self.json({'error': str(e)}, 413)
         name = 'vps2vpn-backup-%s.json' % time.strftime('%Y%m%d-%H%M')
         return self.send(200, data, 'application/json', {'Content-Disposition': 'attachment; filename=' + name,
                                                          'Cache-Control': 'no-store'})
@@ -2530,7 +2533,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if method != 'POST':
             return self.json({'error': 'POST only'}, 405)
         try:
-            body = self.body_json(limit=32 << 20)
+            body = self.body_json(limit=db.BACKUP_MAX)
             with cores.replacing_accounts(s), cluster.restoring():
                 db.import_all(body)
         except (ValueError, KeyError, TypeError, sqlite3.Error) as e:

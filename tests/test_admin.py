@@ -303,6 +303,32 @@ class TelegramCommands(tu.Base):
         self.assertEqual(len(sent[0][2]), notify.MAX_TEXT)
 
 
+class BackupSize(tu.Base):
+    """#305: an export is never larger than what the panel restores."""
+
+    def test_finished_history_is_dropped_to_fit_and_accounts_alone_too_big_is_an_error(self):
+        uid = db.add_user('backup-size', 10)
+        now = int(time.time())
+        db.add_invite(code='LIVE', kind='admin', valid_until=now + 86400, note='x' * 2000)
+        for i in range(20):
+            db.add_invite(code='OLD%d' % i, kind='admin', valid_until=now - 1, status='used', note='x' * 2000)
+        pending = db.add_request(uid, 5, 'please')
+        for i in range(20):
+            rid = db.add_request(uid, 5, 'y' * 2000)
+            db.x("UPDATE requests SET status='approved' WHERE id=?", (rid,))
+        full = db.export_all()
+        self.assertEqual((len(full['invites']), len(full['requests'])), (21, 21))
+        small = db._json_size(full) - 40000
+        trimmed = db.export_all(limit=small)
+        self.assertLessEqual(db._json_size(trimmed), small)
+        self.assertEqual([i['code'] for i in trimmed['invites']], ['LIVE'])
+        self.assertEqual([r['id'] for r in trimmed['requests']], [pending])
+        self.assertEqual(len(trimmed['users']), len(full['users']))
+        with self.assertRaises(ValueError):
+            db.export_all(limit=1000)
+        self.assertGreaterEqual(db.BACKUP_MAX, 64 << 20)
+
+
 class History(tu.Base):
     def test_sample_and_reload(self):
         path = os.path.join(tu.ROOT if hasattr(tu, 'ROOT') else '.', 'hist-test.json')
