@@ -2275,8 +2275,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with devices.kick_lock:
                 with db.transaction():
                     stale = not self._member_auth_current(u, by_link)
-                    wait = 0 if stale else devices.kick_allowed(u['id'])
-                    if not stale and not wait:
+                    busy = 0 if stale or not (by_link and rid) else devices.replay_room()
+                    wait = 0 if stale or busy else devices.kick_allowed(u['id'])
+                    if not stale and not busy and not wait:
                         keep = this or str(d.get('device_id') or '').strip().lower()
                         cleared = db.rotate_user(u['id'], by_link=by_link)
                         nu = db.user(u['id'])
@@ -2285,6 +2286,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if stale:
                     return self.kick_retry(s, old, rid) if by_link else self.json(
                         {'error': 'account credentials changed; retry'}, 409)
+                if busy:
+                    return self.json({'error': 'too many new links on this server right now; try again shortly',
+                                      'code': 'rate_limited'}, 429, headers={'Retry-After': str(busy)})
                 if wait:
                     return self.json({'error': 'too many new links, wait an hour', 'code': 'rate_limited'}, 429,
                                      headers={'Retry-After': str(wait)})
