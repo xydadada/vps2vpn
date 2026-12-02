@@ -592,8 +592,15 @@ def record_sub_fetch(u, ua, now=None):
     quiet = SUB_FETCH_QUIET if u.get('sub_ua', '') == ua else SUB_FETCH_SWITCH
     if 0 <= now - int(u.get('sub_fetched_at') or 0) < quiet:
         return False
-    x('UPDATE users SET sub_fetched_at=?, sub_ua=? WHERE id=?', (now, ua, u['id']))
-    return True
+    # `u` was read when the request began; another fetch may have written since. Check again against the row
+    # in the same statement, so concurrent fetches with one old snapshot write once.
+    with _lock:
+        cur = connect().execute(
+            "UPDATE users SET sub_fetched_at=:now, sub_ua=:ua WHERE id=:id AND NOT ("
+            ":now - COALESCE(sub_fetched_at, 0) >= 0 AND :now - COALESCE(sub_fetched_at, 0) < "
+            "CASE WHEN COALESCE(sub_ua, '') = :ua THEN :quiet ELSE :switch END)",
+            {'now': now, 'ua': ua, 'id': u['id'], 'quiet': SUB_FETCH_QUIET, 'switch': SUB_FETCH_SWITCH})
+        return cur.rowcount == 1
 
 
 def rotate_user(uid, by_link=False):

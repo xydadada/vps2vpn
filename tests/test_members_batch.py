@@ -72,6 +72,20 @@ class Lists(tu.Base):
         self.assertNotIn(live['id'], [i['id'] for i in db.invites()])
 
 
+class SubFetch(tu.Base):
+    def test_fetches_from_one_old_snapshot_write_once(self):
+        # #323: every caller holding the same stale row passed the quiet-window check.
+        u = mk('fetcher', 10)
+        stale = db.user(u['id'])
+        self.assertTrue(db.record_sub_fetch(stale, 'clash', now=1000))
+        self.assertFalse(db.record_sub_fetch(stale, 'clash', now=1001))          # same app, same old snapshot
+        self.assertFalse(db.record_sub_fetch(stale, 'sing-box', now=1002))       # another app within 5 s
+        self.assertEqual((db.user(u['id'])['sub_fetched_at'], db.user(u['id'])['sub_ua']), (1000, 'clash'))
+        self.assertTrue(db.record_sub_fetch(stale, 'sing-box', now=1000 + db.SUB_FETCH_SWITCH))
+        self.assertTrue(db.record_sub_fetch(stale, 'sing-box', now=1005 + db.SUB_FETCH_QUIET))
+        self.assertEqual(db.user(u['id'])['sub_fetched_at'], 1005 + db.SUB_FETCH_QUIET)
+
+
 class _Web(tu.Web):
     pass
 
