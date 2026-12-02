@@ -806,7 +806,10 @@ def tg_command(text):
     if cmd == '/expiring':
         return tg_expiring(s)
     if cmd == '/backup':
-        data = json.dumps(db.export_all(), ensure_ascii=False).encode()
+        try:
+            data = json.dumps(db.export_all(), ensure_ascii=False).encode()
+        except ValueError as e:
+            return '⚠️ %s' % e
         return ('file', 'vps2vpn-%s.json' % time.strftime('%Y%m%d-%H%M'), data,
                 '备份（含密钥，请妥善保存）' if zh else 'Backup (contains keys, keep it private)')
     if cmd == '/doctor':

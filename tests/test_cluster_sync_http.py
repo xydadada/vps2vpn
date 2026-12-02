@@ -25,6 +25,47 @@ class NodeSyncHttpErrors(tu.Base):
                                          {'users': []})
                     conn.close.assert_called()
 
+    def test_a_node_that_drips_its_answer_is_cut_off_at_the_time_limit(self):
+        """#282: a byte now and then keeps each read under the socket timeout; the whole request still ends."""
+        import socket
+        import threading
+        import time
+        ours, theirs = socket.socketpair()
+        stop = threading.Event()
+
+        def drip():
+            while not stop.wait(0.02):
+                try:
+                    theirs.send(b' ')
+                except OSError:
+                    return
+        threading.Thread(target=drip, daemon=True).start()
+
+        class Answer:
+            status = 200
+
+            def read(self, n):              # like a body read: keeps reading until n bytes or the end
+                out = b''
+                ours.settimeout(1)
+                while len(out) < n:
+                    chunk = ours.recv(4096)
+                    if not chunk:
+                        break
+                    out += chunk
+                return out
+        conn = mock.Mock()
+        conn.sock = ours
+        conn.getresponse.return_value = Answer()
+        with mock.patch.object(socket.socket, 'getpeercert', create=True, return_value=b'fixture cert'), \
+                mock.patch.object(cluster.http.client, 'HTTPSConnection', return_value=conn):
+            started = time.monotonic()
+            with self.assertRaisesRegex(cluster.SyncError, 'longer than'):
+                cluster._request({'url': 'https://node.example/admin', 'key': 'secret'}, {'users': []}, timeout=0.2)
+        self.assertLess(time.monotonic() - started, 2)
+        stop.set()
+        ours.close()
+        theirs.close()
+
     def test_failing_node_does_not_block_healthy_node_sync(self):
         servers = [
             {'id': '11111111', 'name': 'Offline', 'url': 'https://offline.example/panel',

@@ -1355,5 +1355,16 @@ class DeployerTarget(unittest.TestCase):
         self.assertEqual(args[args.index('-p') + 1], '2222')
 
 
+class FreePortFallback(unittest.TestCase):
+    """#315: the fallback port is checked too, and no free port is an error, not a guess."""
+
+    def test_fallback_is_checked_and_exhaustion_exits(self):
+        with mock.patch.object(cli.system, 'port_free', side_effect=lambda proto, p: p == 40002):
+            self.assertEqual(cli.free_port(), 40002)
+        with mock.patch.object(cli.system, 'port_free', return_value=False):
+            with self.assertRaises(SystemExit):
+                cli.free_port()
+
+
 if __name__ == '__main__':
     unittest.main()

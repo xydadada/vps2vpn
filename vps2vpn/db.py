@@ -908,11 +908,29 @@ def events(kind=None, limit=100):
 
 
 # --- backup -------------------------------------------------------------------
-def export_all():
+# Largest backup the panel restores (#305). The browser posts it as compact JSON, so that is what counts.
+BACKUP_MAX = 64 << 20
+
+
+def _json_size(data):
+    return len(json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode())
+
+
+def export_all(limit=BACKUP_MAX):
+    """Everything a restore needs. A backup must always be restorable (#305): if it would be larger than
+    `limit`, finished history (used, revoked or expired invite codes, answered traffic requests) is left
+    out; if the accounts alone are larger, it raises ValueError instead of writing a file restore refuses."""
     with transaction():
-        return {'format': 'vps2vpn-backup-1', 'settings': settings(), 'users': users(),
+        data = {'format': 'vps2vpn-backup-1', 'settings': settings(), 'users': users(),
                 'invites': [dict(r) for r in q('SELECT * FROM invites')],
                 'requests': [dict(r) for r in q('SELECT * FROM requests')]}
+    if limit and _json_size(data) > limit:
+        now = int(time.time())
+        data['invites'] = [i for i in data['invites'] if i['status'] == 'unused' and i['valid_until'] > now]
+        data['requests'] = [r for r in data['requests'] if r['status'] == 'pending']
+        if _json_size(data) > limit:
+            raise ValueError('backup larger than %d MiB: too large to restore' % (limit >> 20))
+    return data
 
 
 IMPORT_DEFAULTS = {'enabled': 1, 'note': '', 'disabled_reason': '', 'last_reset': '', 'login_hash': '', 'sub_ua': '',
@@ -1168,14 +1186,25 @@ def _is_ip(host):
         return False
 
 
+def _settlement_ok(x):
+    ints = [x.get(k) for k in ('rid', 'up', 'down', 'at')]
+    return (isinstance(x.get('id'), str) and len(x['id']) == 32 and isinstance(x.get('master_id'), str)
+            and all(type(v) is int and 0 <= v <= MAX_SQLITE_INT for v in ints) and x['rid'] > 0)
+
+
 def import_all(data):
     if not isinstance(data, dict) or data.get('format') != 'vps2vpn-backup-1':
         raise ValueError('not a vps2vpn backup file')
     if not isinstance(data.get('settings'), dict) or not isinstance(data.get('users'), list):
         raise ValueError('not a vps2vpn backup file')
     keep = {k: v for k, v in data['settings'].items() if k in DEFAULTS}
-    # A node's unconfirmed last counts belong to the install that wrote them and the main server it served.
-    keep.pop('node_settlements', None)
+    # A node's unconfirmed last counts are kept (#304): the accounts they came from are gone, so nothing else
+    # holds them. Each is tagged with the main server it served (only that one is sent it), and a main server
+    # remembers the ids it billed for longer than a node keeps them, so one it already billed is not billed again.
+    if 'node_settlements' in keep:
+        items = keep['node_settlements']
+        keep['node_settlements'] = [x for x in items if isinstance(x, dict) and _settlement_ok(x)] \
+            if isinstance(items, list) else []
     # Route prefixes from a damaged/edited backup must not poison every future
     # HTTP request. The panel concatenates these values as strings on *all*
     # requests, and an empty or colliding admin path can lock out the owner.

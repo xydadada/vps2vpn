@@ -13,7 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import db
+from . import db, netio
 
 API = 'https://api.telegram.org/bot%s/%s'
 _recent = {}          # key -> (monotonic time sent, every), so one problem does not flood the chat
@@ -25,13 +25,19 @@ MAX_TEXT = 4000
 # Telegram promises its large integers fit a double (53 bits). Anything beyond is a corrupt response and
 # would push the getUpdates cursor past every real update, so it is never used as an offset.
 MAX_UPDATE_ID = (1 << 53) - 1
+# After a week without updates Telegram may start update_id again from a random, possibly lower, number; an old
+# cursor above it would hide every new command. Every update we saw is confirmed by later polls and Telegram keeps
+# updates only 24 hours, so after this long with none the cursor is dropped (well before the week).
+CURSOR_IDLE_RESET = 2 * 86400
 
 
 def _call(token, method, params=None, timeout=10):
     data = urllib.parse.urlencode(params or {}).encode() if params else None
     req = urllib.request.Request(API % (token, method), data=data)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read())
+    # `timeout` bounds the whole request (headers and body), not each read: a slow trickle cannot hold
+    # enforce() and the scheduler (getUpdates passes a timeout longer than its long poll).
+    with netio.urlopen(req, timeout) as r:
+        return json.loads(netio.read(r, 8 << 20, 'Telegram response'))
 
 
 def _target(s):
@@ -248,8 +254,8 @@ def send_file(name, data, caption='', s=None):
     req = urllib.request.Request(API % (s['tg_token'], 'sendDocument'), data=nl.join(parts),
                                  headers={'Content-Type': 'multipart/form-data; boundary=' + boundary})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return bool(json.loads(r.read()).get('ok'))
+        with netio.urlopen(req, 300, timeout=60) as r:
+            return bool(json.loads(netio.read(r, 1 << 20, 'Telegram response')).get('ok'))
     except (OSError, ValueError):
         return False
 
@@ -282,6 +288,7 @@ def bot_loop(stop, handle, log):
     """Long-poll the bot for commands. Only the owner's chat (the one saved when alerts were connected) is
     answered; everything else is ignored. `handle(text) -> reply text or ('file', name, bytes, caption)`."""
     offset, token, primed = None, None, False
+    seen_at = time.monotonic()          # when the cursor last moved
     while not stop.is_set():
         s = db.settings()
         if not (s.get('tg_token') and s.get('tg_chat') and s.get('tg_verified') is True
@@ -291,6 +298,8 @@ def bot_loop(stop, handle, log):
             continue
         if token != s['tg_token']:
             token, offset, primed = s['tg_token'], None, False
+        if offset is not None and primed and time.monotonic() - seen_at > CURSOR_IDLE_RESET:
+            offset = None               # a new update_id sequence may start below it (#338); stay primed
         try:
             params = {'timeout': 25 if primed else 0, 'allowed_updates': '["message"]'}
             if offset is not None:
@@ -339,6 +348,7 @@ def bot_loop(stop, handle, log):
                 continue                  # never replay or rewind on out-of-order data
             offset = update_id + 1
             advanced = True
+            seen_at = time.monotonic()
             # Taking an update confirms it, so the panel's pairing check (find_chat) can no longer read it:
             # a pairing code is noted for that check, from anyone (knowing the code is what pairing proves).
             _bind_seen_note(token, upd.get('message'))

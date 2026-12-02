@@ -263,6 +263,9 @@ def main():
 
     # --- server configs
     xc = cores.xray_config(s, [u])
+    raw_xray = os.path.join(ROOT, 'xray-raw.json')            # as generated, before the test overrides below
+    with open(raw_xray, 'w') as f:
+        json.dump(xc, f)
     hc = cores.hysteria_config(s, [u])
     tc = cores.tuic_config(s, [u])
     # Keep localhost deterministic for the denial probes. Public DoH often cannot resolve it.
@@ -282,6 +285,9 @@ def main():
     r = subprocess.run([SINGBOX, 'check', '-c', paths.TUIC_CONFIG], capture_output=True, text=True)
     check('sing-box accepts the TUIC server config', r.returncode == 0, (r.stdout + r.stderr).strip()[-160:])
     env = {'XRAY_LOCATION_ASSET': ASSETS}
+    r = subprocess.run([XRAY, 'run', '-test', '-c', raw_xray], capture_output=True, text=True, env=dict(os.environ, **env))
+    check('xray accepts the generated config as is (DNS section included)', r.returncode == 0,
+          (r.stdout + r.stderr).strip().splitlines()[-1][:160])
     r = subprocess.run([XRAY, 'run', '-test', '-c', paths.XRAY_CONFIG], capture_output=True, text=True, env=dict(os.environ, **env))
     check('xray accepts the server config', r.returncode == 0, (r.stdout + r.stderr).strip().splitlines()[-1][:160])
     # the scratch file the panel validates before replacing a live config (its name must stay readable by Xray)

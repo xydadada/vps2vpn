@@ -28,7 +28,7 @@
 ## 改代码时要守的约定（第七次审计留下的）
 - **数字字段**：`web.number(v, whole, empty)` 拒收 true/false（`int(True) == 1` 会悄悄把端口改成 1、配额改成 1 GB）。null 和 `''` 按 `empty` 处理。以后新加数字字段，用它，别直接 `int()` / `float()`。
 - **账号名**：创建和改名都去掉控制字符（含 `\x85`、U+2028、U+2029）。名字会写进 Clash 文件的注释行，换行会让它变成一段新的 YAML。
-- **锁的顺序**：先 `cluster._node_lock`，再 `db.transaction()`，`handle_sync` 和 `api_node_key` 都这样，别反过来。
+- **锁的顺序**：`cores._unsaved_lock`（要的话）在最外面，然后 `cluster._node_lock`，最后 `db.transaction()`。`handle_sync`、`api_node_key` 和恢复备份都这样，别反过来。
 - **成员发来的文字**：写进 Telegram 通知前，先解析成数字再格式化（如申请流量用 `%g`），不用原文。
 - **成员页额度**：有效配额为 0（额度全分出去了）显示 0 B 和 100%，只有 null 才表示不限。
 - **`install.sh`**：整个脚本是 `set -euo pipefail`。清理类命令每一步都要能失败而不中断（`|| true`，或放进 `if`）。测试要用「命令全部失败」的桩，不能只用永远成功的。

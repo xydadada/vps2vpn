@@ -268,6 +268,16 @@ class Settings(Base):
         self.assertIsInstance(web.validate_settings({'reality_target': 'printer.local'}, s), str)
         self.assertTrue(web._is_private_ip(web.ipaddress.ip_address('64:ff9b::7f00:1')))       # NAT64 of 127.0.0.1
         self.assertTrue(web._is_private_ip(web.ipaddress.ip_address('2002:c0a8:0101::1')))     # 6to4 of 192.168.1.1
+        # #313: a camouflage name that does not resolve (or resolves to nothing) is refused, not waved through
+        with mock.patch.object(web.paths, 'LIVE', True), \
+                mock.patch.object(web.socket, 'getaddrinfo', side_effect=OSError('no such name')):
+            self.assertTrue(web._is_private_host('gone.example'))
+        with mock.patch.object(web.paths, 'LIVE', True), mock.patch.object(web.socket, 'getaddrinfo', return_value=[]):
+            self.assertTrue(web._is_private_host('empty.example'))
+        one = [(web.socket.AF_INET, web.socket.SOCK_STREAM, 6, '', ('203.0.113.7', 443))]
+        with mock.patch.object(web.paths, 'LIVE', True), mock.patch.object(web.socket, 'getaddrinfo', return_value=one), \
+                mock.patch.object(web, '_is_private_ip', return_value=False):
+            self.assertFalse(web._is_private_host('site.example'))
         ok = web.validate_settings({'domain': 'Vpn.Example.com', 'hy2_obfs': 'random', 'node_name': 'a#b\nc'}, s)
         self.assertEqual(ok['public_host'], 'vpn.example.com')
         self.assertEqual(len(ok['hy2_obfs']), 16)

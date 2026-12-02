@@ -85,10 +85,10 @@ class CachedTelemetry(tu.Base):
             paths.write_atomic(monitor.FILE, json.dumps(document))
             monitor._hist = None
             self.assertEqual(monitor.history(), expected)
-            report = monitor.summary()
+            report = monitor.summary(now=123)
             self.assertEqual(report['latest']['at'] if expected else None,
                              123 if expected else None)
-        self.assertEqual(monitor.summary()['sites'][0]['v4']['median_ms'], 12.5)
+        self.assertEqual(monitor.summary(now=123)['sites'][0]['v4']['median_ms'], 12.5)
 
 
 class TrustAndRouting(tu.Base):
@@ -110,13 +110,13 @@ class TrustAndRouting(tu.Base):
     def test_public_ip_probe_rejects_private_answers(self):
         def answer(text):
             return io.BytesIO(('ip=' + text + '\n').encode())
-        with mock.patch.object(system.urllib.request, 'urlopen',
+        with mock.patch.object(system.netio, '_open',
                                side_effect=lambda *a, **kw: answer('127.0.0.1')):
             self.assertEqual(system.public_ip(), '')
-        with mock.patch.object(system.urllib.request, 'urlopen',
+        with mock.patch.object(system.netio, '_open',
                                side_effect=lambda *a, **kw: answer('8.8.8.8')):
             self.assertEqual(system.public_ip(), '8.8.8.8')
-        with mock.patch.object(system.urllib.request, 'urlopen',
+        with mock.patch.object(system.netio, '_open',
                                side_effect=lambda *a, **kw: answer('2001:4860:4860::8888')):
             self.assertEqual(system.public_ip(v6=True), '2001:4860:4860::8888')
 
@@ -129,6 +129,15 @@ class TrustAndRouting(tu.Base):
         self.assertEqual(config['inbounds'][0]['sniffing']['destOverride'], ['http', 'tls', 'quic'])
         self.assertEqual(config['routing']['rules'][0]['ip'], ['geoip:private'])
         self.assertEqual(config['routing']['rules'][0]['outboundTag'], 'block')
+
+    def test_xray_resolver_never_returns_private_addresses(self):
+        # #314: router and outbound resolve separately; a TTL-0 name could pass geoip:private and then dial a
+        # private address. Every DNS server must drop private answers so neither lookup can see one.
+        with mock.patch.object(system, 'doh_servers', return_value=[('192.0.2.53', 'dns.example')]):
+            servers = cores.xray_config(db.settings(), [])['dns']['servers']
+        self.assertEqual([x['address'] for x in servers], ['https+local://192.0.2.53/dns-query', 'localhost'])
+        for x in servers:
+            self.assertEqual(x['unexpectedIPs'], ['geoip:private'])
 
 
 class MemberNumericBounds(tu.Base):
@@ -963,13 +972,49 @@ class Monitor(tu.Base):
             monitor._append({'at': 1000 + i, 'v6': False, 'region': 'SG', 'chatgpt_region_ok': True,
                              'speed': {'ok': True, 'mbps': 300 + i},
                              'sites': {'github/4': {'ok': i != 1, 'total': 100.0 + i}, 'chatgpt/4': {'ok': True, 'total': 50.0}}})
-        sm = monitor.summary()
+        sm = monitor.summary(now=1002)
         gh = next(x for x in sm['sites'] if x['id'] == 'github')
         self.assertAlmostEqual(gh['v4']['uptime'], 2 / 3, places=3)
         self.assertEqual(gh['v4']['spark'], [100.0, None, 102.0])
         self.assertEqual(sm['latest']['region'], 'SG')
         with open(monitor.FILE, encoding='utf-8') as f:
             self.assertEqual(len(json.load(f)), 3)
+
+    def test_summary_counts_only_the_last_24_hours_and_true_median(self):
+        """#333 old rounds after a pause do not count; #326 even count averages the middle two."""
+        monitor._hist = []
+        for at, ok, total in ((1000, False, 1.0), (100000, True, 10.0), (100300, True, 100.0)):
+            monitor._append({'at': at, 'v6': False, 'sites': {'github/4': {'ok': ok, 'total': total}}})
+        gh = next(x for x in monitor.summary(now=100300)['sites'] if x['id'] == 'github')
+        self.assertEqual(gh['v4']['uptime'], 1)
+        self.assertEqual(gh['v4']['median_ms'], 55.0)
+        self.assertEqual(gh['v4']['spark'], [10.0, 100.0])
+        stale = monitor.summary(now=100300 + 2 * 86400)
+        self.assertEqual(stale['latest']['at'], 100300)
+        self.assertNotIn('v4', next(x for x in stale['sites'] if x['id'] == 'github'))
+
+    def test_probe_tries_the_next_address_when_one_is_down(self):
+        """#320: the first DNS answer being unreachable must not fail the whole probe."""
+        infos = [(socket.AF_INET, socket.SOCK_STREAM, 0, '', ('192.0.2.1', 443)),
+                 (socket.AF_INET, socket.SOCK_STREAM, 0, '', ('192.0.2.2', 443))]
+        tls = mock.MagicMock()
+        tls.recv.side_effect = [b'HTTP/1.1 204 No Content\r\n\r\n', b'']
+        ctx = mock.MagicMock()
+        ctx.wrap_socket.return_value = tls
+        tried = []
+
+        def connect(addr, timeout):
+            tried.append(addr)
+            if addr[0] == '192.0.2.1':
+                raise ConnectionRefusedError('refused')
+            return mock.MagicMock()
+        with mock.patch.object(monitor.socket, 'getaddrinfo', return_value=infos), \
+                mock.patch.object(monitor.socket, 'create_connection', side_effect=connect), \
+                mock.patch.object(monitor.ssl, 'create_default_context', return_value=ctx):
+            r = monitor.probe('example.com', '/', socket.AF_INET)
+        self.assertTrue(r['ok'], r)
+        self.assertEqual(r['ip'], '192.0.2.2')
+        self.assertEqual(tried, [('192.0.2.1', 443), ('192.0.2.2', 443)])
 
 
 # Real zstd frame generated from the bytes b'MRS\\x01fixture'. This verifies outer
@@ -1341,13 +1386,53 @@ class CoreOnlineTelemetry(tu.Base):
         counters = {'u' + '9' * 5000: {'tx': 10, 'rx': 10},
                     'u7': {'tx': 5, 'rx': 6}}
         with mock.patch.object(cores.urllib.request, 'urlopen',
-                               return_value=io.BytesIO(json.dumps(counters).encode())):
+                               side_effect=lambda *a, **k: io.BytesIO(json.dumps(counters).encode())):
             self.assertEqual(cores.collect_traffic(settings), {7: (5, 6)})
+
+    def test_reply_lost_after_the_core_reset_keeps_the_usage(self):
+        # #286: the core zeroes its counters before its reply reaches us. A reply cut short must not lose them.
+        settings = dict(db.settings(), reality_enabled=False, hy2_enabled=True, tuic_enabled=False)
+        counters = {'u7': {'tx': 5, 'rx': 6}}
+
+        def cut_reply(req, timeout=None):
+            if req.full_url.endswith('?clear=1'):
+                counters.clear()                     # the reset happened, then the reply broke
+                return io.BytesIO(b'{"u7": {"tx"')
+            return io.BytesIO(json.dumps(counters).encode())
+
+        with mock.patch.object(cores.urllib.request, 'urlopen', side_effect=cut_reply):
+            self.assertEqual(cores.collect_traffic(settings), {7: (5, 6)})
+
+        # The resetting read failed before any reset: nothing is counted, so the next read cannot bill it twice.
+        counters.update({'u7': {'tx': 5, 'rx': 6}})
+
+        def refused(req, timeout=None):
+            if req.full_url.endswith('?clear=1'):
+                raise OSError('connection reset')
+            return io.BytesIO(json.dumps(counters).encode())
+
+        with mock.patch.object(cores.urllib.request, 'urlopen', side_effect=refused):
+            self.assertEqual(cores.collect_traffic(settings), {})
+
+    def test_xray_reply_lost_after_the_reset_keeps_the_usage(self):
+        settings = dict(db.settings(), reality_enabled=True, hy2_enabled=False, tuic_enabled=False)
+        live = {'value': 100}
+
+        def run(args, **kw):
+            if '-reset' in args:
+                live['value'] = 0
+                return mock.Mock(returncode=0, stdout='{"stat": [')
+            return mock.Mock(returncode=0, stdout=json.dumps(
+                {'stat': [{'name': 'user>>>u7>>>traffic>>>uplink', 'value': live['value']}]}))
+
+        with mock.patch.object(cores.os.path, 'exists', return_value=True), \
+                mock.patch.object(cores.subprocess, 'run', side_effect=run):
+            self.assertEqual(cores.collect_traffic(settings), {7: (100, 0)})
 
     def test_bad_xray_online_marker_keeps_valid_online_users(self):
         settings = dict(db.settings(), reality_enabled=True, hy2_enabled=False, tuic_enabled=False)
 
-        def answer(settings, command, *extra):
+        def answer(settings, command, *extra, timeout=4):
             return 'u' + '9' * 5000 + ' u7 u8' if command == 'statsgetallonlineusers' else '"1.1.1.1": 1'
 
         with mock.patch.object(cores.os.path, 'exists', return_value=True), \
@@ -3368,7 +3453,7 @@ class ClientSync(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.web = {}
-        o = mock.patch.object(clientsync.urllib.request, 'urlopen', self._open)
+        o = mock.patch.object(clientsync.netio, '_open', self._open)
         o.start()
         self.addCleanup(o.stop)
 
@@ -3462,7 +3547,7 @@ class ClientSync(unittest.TestCase):
         # a body shorter than its Content-Length is a failed download, not an installer
         cut = io.BytesIO(b'w1')
         cut.headers = {'Content-Length': '3'}
-        with mock.patch.object(clientsync.urllib.request, 'urlopen', return_value=cut):
+        with mock.patch.object(clientsync.netio, '_open', return_value=cut):
             with self.assertRaisesRegex(ValueError, 'cut short'):
                 clientsync._download('https://dl.example/x', self.dir, 'x')
         self.assertEqual([n for n in os.listdir(self.dir) if n.endswith('.part')], [])

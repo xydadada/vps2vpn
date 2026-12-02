@@ -14,11 +14,13 @@ import time
 import urllib.request
 import uuid
 
-from . import certs, db, paths, shaper, system
+from . import certs, db, netio, paths, shaper, system
 
 XRAY_UNIT = 'vps2vpn-xray'
 HY2_UNIT = 'vps2vpn-hysteria'
 TUIC_UNIT = 'vps2vpn-tuic'
+TUIC_CONNECTIONS_MAX = 16 << 20   # sing-box /connections body; never buffer an unbounded one
+XRAY_ONLINE_BUDGET = 8           # seconds for all per-account Xray address lookups in one online snapshot
 XRAY_INBOUND = 'reality'          # tag of the REALITY inbound, used by the user API (`xray api adu`)
 _ENABLED = {XRAY_UNIT: 'reality_enabled', HY2_UNIT: 'hy2_enabled', TUIC_UNIT: 'tuic_enabled'}
 
@@ -122,8 +124,13 @@ def xray_config(s, users):
         'policy': {'levels': {'0': {'statsUserUplink': True, 'statsUserDownlink': True, 'statsUserOnline': True,
                                     'handshake': 4, 'connIdle': 300, 'bufferSize': 64}},
                    'system': {}},
-        # encrypted DNS when reachable from this server, the system resolver otherwise
-        'dns': {'servers': ['https+local://%s/dns-query' % ip for ip, _ in system.doh_servers()[:2]] + ['localhost'],
+        # encrypted DNS when reachable from this server, the system resolver otherwise.
+        # unexpectedIPs drops private addresses from every answer (#314): the router (IPIfNonMatch) and the
+        # outbound (UseIP) each look the name up again, so with a TTL-0 record a name could answer public to the
+        # geoip:private rule and private to the dial. Filtered at the resolver, no lookup can return one.
+        'dns': {'servers': [{'address': a, 'unexpectedIPs': ['geoip:private']}
+                            for a in ['https+local://%s/dns-query' % ip for ip, _ in system.doh_servers()[:2]]
+                            + ['localhost']],
                 'queryStrategy': 'UseIP'},
         'inbounds': [{
             'tag': XRAY_INBOUND, 'listen': _listen_addr(), 'port': s['reality_port'], 'protocol': 'vless',
@@ -466,25 +473,42 @@ def is_pre_restore(unit):
 def save_traffic(s=None):
     """Read and reset the cores' counters and add them to the users' usage. Returns the deltas.
     A failed database write raises, and what was read is billed with the next successful one."""
-    s = s or db.settings()
     with _unsaved_lock:
-        known = db.user_ids()
-        fresh = collect_traffic(s)
-        for uid, (up, down) in fresh.items():
-            if up or down:
-                up0, down0 = _unsaved.get(uid, (0, 0))
-                _unsaved[uid] = (up0 + up, down0 + down)
-        # Accounts deleted meanwhile have nobody left to bill.
-        for uid in [uid for uid in _unsaved if uid not in known]:
-            del _unsaved[uid]
-        # This server's multiplier bills its own accounts; a main server's accounts are billed there.
-        rate = float(s.get('traffic_rate', 1)) if db.valid_rate(s.get('traffic_rate', 1)) else 1.0
-        remote = {u['id'] for u in db.users() if u['remote_id']} if rate != 1 else set()
-        deltas = [(uid, up, down) if uid in remote else (uid, db.billed(up, rate), db.billed(down, rate))
-                  for uid, (up, down) in _unsaved.items()]
-        if deltas:
-            db.add_traffic_many(deltas)
-        _unsaved.clear()
+        return _save_traffic_held(s or db.settings())
+
+
+@contextlib.contextmanager
+def counted_up(s=None):
+    """Hold while accounts are deleted (#316): what the cores counted so far is stored first, and no
+    collection runs until the block ends, so an account's stored usage is final when it goes. A failed
+    collection is reported and the block still runs: the cores keep counting what was not read."""
+    with _unsaved_lock:
+        try:
+            _save_traffic_held(s or db.settings())
+        except Exception as e:
+            print('traffic collection before deleting accounts failed: %s' % e, flush=True)
+        yield
+
+
+def _save_traffic_held(s):
+    """save_traffic's work; the caller holds _unsaved_lock."""
+    known = db.user_ids()
+    fresh = collect_traffic(s)
+    for uid, (up, down) in fresh.items():
+        if up or down:
+            up0, down0 = _unsaved.get(uid, (0, 0))
+            _unsaved[uid] = (up0 + up, down0 + down)
+    # Accounts deleted meanwhile have nobody left to bill.
+    for uid in [uid for uid in _unsaved if uid not in known]:
+        del _unsaved[uid]
+    # This server's multiplier bills its own accounts; a main server's accounts are billed there.
+    rate = float(s.get('traffic_rate', 1)) if db.valid_rate(s.get('traffic_rate', 1)) else 1.0
+    remote = {u['id'] for u in db.users() if u['remote_id']} if rate != 1 else set()
+    deltas = [(uid, up, down) if uid in remote else (uid, db.billed(up, rate), db.billed(down, rate))
+              for uid, (up, down) in _unsaved.items()]
+    if deltas:
+        db.add_traffic_many(deltas)
+    _unsaved.clear()
     return deltas
 
 
@@ -702,6 +726,66 @@ def _cumulative_count(v):
     return v if type(v) is int and 0 <= v < (1 << 60) else None
 
 
+_COUNTER_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
+
+
+def _read_and_reset(query):
+    """query(reset) -> {(uid, 0 up / 1 down): bytes}. Xray (-reset) and Hysteria (clear=1) zero their counters
+    before the reply reaches us, so a reply cut short would lose that usage (#286). The counters are therefore
+    read first without resetting; when the resetting read fails, a third read tells whether the reset
+    happened (a counter went down) and the first read stands in for the lost reply. Only the bytes that
+    arrived between the first read and the reset are lost then. When that cannot be told, nothing is counted,
+    as before: counting a reset that did not happen would bill the same bytes twice."""
+    try:
+        before = query(False)
+    except _COUNTER_ERRORS:
+        before = None
+    try:
+        return query(True)
+    except _COUNTER_ERRORS:
+        if not before:
+            return {}
+    try:
+        after = query(False)
+    except _COUNTER_ERRORS:
+        return {}
+    return {k: v for k, v in before.items() if after.get(k, 0) < v}
+
+
+def _xray_counters(s, reset):
+    r = subprocess.run([paths.XRAY_BIN, 'api', 'statsquery', '--server=127.0.0.1:%d' % s['traffic_api_port'],
+                        '-pattern', 'user>>>'] + (['-reset'] if reset else []),
+                       capture_output=True, text=True, timeout=15)
+    if r.returncode:
+        raise OSError('xray statsquery exited with %s' % r.returncode)
+    stats = json.loads(r.stdout or '{}')
+    out = {}
+    for st in (stats.get('stat') if isinstance(stats, dict) else None) or []:
+        if not isinstance(st, dict) or not isinstance(st.get('name'), str):
+            continue
+        parts = st['name'].split('>>>')        # user>>>u12>>>traffic>>>uplink
+        uid = _stat_uid(parts[1]) if len(parts) == 4 else None
+        if uid is not None and parts[3] in ('uplink', 'downlink'):
+            k = (uid, 0 if parts[3] == 'uplink' else 1)
+            out[k] = out.get(k, 0) + _count(st.get('value', 0))
+    return out
+
+
+def _hy2_counters(s, reset):
+    req = urllib.request.Request('http://127.0.0.1:%d/traffic%s' % (s['hy2_stats_port'], '?clear=1' if reset else ''),
+                                 headers={'Authorization': s['stats_secret']})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        data = json.loads(resp.read())
+    out = {}
+    for name, t in (data.items() if isinstance(data, dict) else ()):
+        uid = _stat_uid(name)
+        if uid is not None and isinstance(t, dict):
+            # Hysteria reports tx = bytes from the client (upload), rx = bytes to the client (download)
+            out[(uid, 0)] = out.get((uid, 0), 0) + _count(t.get('tx', 0))
+            out[(uid, 1)] = out.get((uid, 1), 0) + _count(t.get('rx', 0))
+    return out
+
+
 def collect_traffic(s=None):
     """Read and reset the per-user counters of both cores. Returns {user_id: (up, down)}."""
     s = s or db.settings()
@@ -714,33 +798,11 @@ def collect_traffic(s=None):
         out[uid] = (a + up, b + down)
 
     if s['reality_enabled'] and XRAY_UNIT not in stale and os.path.exists(paths.XRAY_BIN):
-        try:
-            r = subprocess.run([paths.XRAY_BIN, 'api', 'statsquery', '--server=127.0.0.1:%d' % s['traffic_api_port'],
-                                '-pattern', 'user>>>', '-reset'], capture_output=True, text=True, timeout=15)
-            stats = json.loads(r.stdout or '{}')
-            for st in (stats.get('stat') if isinstance(stats, dict) else None) or []:
-                if not isinstance(st, dict) or not isinstance(st.get('name'), str):
-                    continue
-                parts = st['name'].split('>>>')        # user>>>u12>>>traffic>>>uplink
-                uid = _stat_uid(parts[1]) if len(parts) == 4 else None
-                if uid is not None and parts[3] in ('uplink', 'downlink'):
-                    v = _count(st.get('value', 0))
-                    add(uid, v if parts[3] == 'uplink' else 0, v if parts[3] == 'downlink' else 0)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
+        for (uid, i), v in _read_and_reset(lambda reset: _xray_counters(s, reset)).items():
+            add(uid, v if i == 0 else 0, v if i == 1 else 0)
     if s['hy2_enabled'] and HY2_UNIT not in stale:
-        try:
-            req = urllib.request.Request('http://127.0.0.1:%d/traffic?clear=1' % s['hy2_stats_port'],
-                                         headers={'Authorization': s['stats_secret']})
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                data = json.loads(resp.read())
-            for name, t in (data.items() if isinstance(data, dict) else ()):
-                uid = _stat_uid(name)
-                if uid is not None and isinstance(t, dict):
-                    # Hysteria reports tx = bytes from the client (upload), rx = bytes to the client (download)
-                    add(uid, _count(t.get('tx', 0)), _count(t.get('rx', 0)))
-        except (OSError, ValueError):
-            pass
+        for (uid, i), v in _read_and_reset(lambda reset: _hy2_counters(s, reset)).items():
+            add(uid, v if i == 0 else 0, v if i == 1 else 0)
     if s['tuic_enabled']:
         if TUIC_UNIT in stale:
             _tuic.forget_accounts()
@@ -773,8 +835,9 @@ class TuicMeter:
     def poll(s, timeout=3):
         req = urllib.request.Request('http://127.0.0.1:%d/connections' % s['tuic_api_port'],
                                      headers={'Authorization': 'Bearer ' + s['stats_secret']})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read())
+        # `timeout` is the whole request, and the body is capped: this runs at the front of the scheduler tick
+        with netio.urlopen(req, timeout) as resp:
+            return json.loads(netio.read(resp, TUIC_CONNECTIONS_MAX, 'TUIC connections response'))
 
     @staticmethod
     def owner(c):
@@ -981,9 +1044,14 @@ def _online_probe(s):
                 # Xray stats strings are not trusted numeric input: a single
                 # 5000-digit or Unicode-digit marker must not abort this snapshot.
                 ids = {_stat_uid('u' + marker) for marker in UID_RE.findall(text)}
-                for uid in ids - {None}:
+                # One budget for the whole loop, not 4 s per account: this runs on the scheduler thread
+                # (device limits, abuse scan), and many online accounts must not hold a tick for minutes.
+                end = time.monotonic() + XRAY_ONLINE_BUDGET
+                for uid in sorted(ids - {None}):
+                    left = end - time.monotonic()
                     try:
-                        ip_text = _xray_api(s, 'statsonlineiplist', '-email', 'u%d' % uid)
+                        ip_text = (_xray_api(s, 'statsonlineiplist', '-email', 'u%d' % uid, timeout=min(4, left))
+                                   if left > 0.1 else None)
                     except (OSError, subprocess.SubprocessError):
                         ip_text = None
                     if ip_text is None:
