@@ -62,11 +62,17 @@ def write_atomic(path, data, mode=0o600, group=None):
     os.makedirs(parent, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix='.' + os.path.basename(path) + '.', suffix='.tmp', dir=parent)
     try:
+        # #343: hand the descriptor to a file object first, so a failing chmod still closes it.
         try:
-            os.fchmod(fd, mode)
-        except AttributeError:
-            os.chmod(tmp, mode)
-        with os.fdopen(fd, 'wb') as f:
+            f = os.fdopen(fd, 'wb')
+        except BaseException:
+            os.close(fd)
+            raise
+        with f:
+            try:
+                os.fchmod(f.fileno(), mode)
+            except AttributeError:
+                os.chmod(tmp, mode)
             f.write(data)
             f.flush()
             os.fsync(f.fileno())

@@ -23,10 +23,22 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 from vps2vpn import bench, bench_compare  # noqa: E402
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
+def free_ports(count):
+    """#334: `count` distinct loopback ports. Every socket stays bound until all are chosen, so the
+    system cannot hand out the same port twice; another program can still take one before mihomo binds."""
+    held = []
+    try:
+        for _ in range(count):
+            s = socket.socket()
+            held.append(s)
+            s.bind(('127.0.0.1', 0))
+        ports = [s.getsockname()[1] for s in held]
+    finally:
+        for s in held:
+            s.close()
+    if len(set(ports)) != len(ports):
+        raise RuntimeError('could not reserve distinct local ports')
+    return ports
 
 
 MAX_SUBSCRIPTION_BYTES = 8 * 1024 * 1024
@@ -70,9 +82,14 @@ class _SubscriptionRedirect(urllib.request.HTTPRedirectHandler):
 def parse_proxies(raw):
     if len(raw) > MAX_SUBSCRIPTION_BYTES:
         raise ValueError('subscription exceeds the 8 MiB limit')
-    # The server returns JSON (valid YAML), optionally prefixed by comment lines.
-    content = raw.decode('utf-8')
-    conf = json.loads(''.join(line for line in content.splitlines(True) if not line.lstrip().startswith('#')))
+    # The server returns JSON (valid YAML), optionally prefixed by comment lines. Only that JSON form is read:
+    # the tool has no YAML parser (#342), so block-style YAML gets a readable error instead of a traceback.
+    try:
+        content = raw.decode('utf-8')
+        conf = json.loads(''.join(line for line in content.splitlines(True) if not line.lstrip().startswith('#')))
+    except ValueError:
+        raise ValueError('not a JSON-form Clash config: use your vps2vpn subscription link, or a config '
+                         'downloaded from it (?format=clash); block-style YAML files are not supported') from None
     proxies = conf.get('proxies') if isinstance(conf, dict) else None
     if not isinstance(proxies, list) or not proxies:
         raise ValueError('subscription must contain a nonempty proxies list')
@@ -106,12 +123,16 @@ def fetch_proxies(url, insecure=False, ca_file=None):
     return parse_proxies(raw)
 
 
-def wait_port(port, timeout=15):
+def wait_port(port, timeout=15, proc=None):
+    """True once 127.0.0.1:port accepts connections. With proc, False as soon as that process has exited:
+    a listener left by something else must not pass for the core we just started."""
     end = time.monotonic() + timeout
     while time.monotonic() < end:
+        if proc is not None and proc.poll() is not None:
+            return False
         try:
             socket.create_connection(('127.0.0.1', port), timeout=1).close()
-            return True
+            return proc is None or proc.poll() is None
         except OSError:
             time.sleep(0.2)
     return False
@@ -120,7 +141,8 @@ def wait_port(port, timeout=15):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('subscription', nargs='?', help='your subscription link')
-    ap.add_argument('--config', help='use a Clash config file instead of a link')
+    ap.add_argument('--config', help='use a JSON-form Clash config file (as vps2vpn serves it) instead of a link; '
+                                     'block-style YAML is not supported')
     tls = ap.add_mutually_exclusive_group()
     tls.add_argument('--insecure', action='store_true', help='explicitly allow unverified HTTPS or plaintext HTTP subscriptions')
     tls.add_argument('--ca-file', help='PEM CA certificate for a private subscription server')
@@ -151,7 +173,11 @@ def main():
         sys.exit('mihomo not found: download it from https://github.com/MetaCubeX/mihomo/releases and pass --mihomo')
     if a.config:
         with open(a.config, 'rb') as f:
-            proxies = parse_proxies(f.read(MAX_SUBSCRIPTION_BYTES + 1))
+            raw = f.read(MAX_SUBSCRIPTION_BYTES + 1)
+        try:
+            proxies = parse_proxies(raw)
+        except ValueError as error:
+            sys.exit('--config: %s' % error)
     else:
         proxies = fetch_proxies(a.subscription, insecure=a.insecure, ca_file=a.ca_file)
     if a.compare and len(proxies) + (not a.no_direct) > bench_compare.MAX_PATHS:
@@ -162,7 +188,7 @@ def main():
     rows = []
     comparison = None
     try:
-        ports = {p['name']: free_port() for p in proxies}
+        ports = dict(zip((p['name'] for p in proxies), free_ports(len(proxies))))
         conf = {'mode': 'rule', 'log-level': 'warning', 'ipv6': True, 'allow-lan': False, 'proxies': proxies,
                 'listeners': [{'name': 'in%d' % i, 'type': 'mixed', 'listen': '127.0.0.1', 'port': ports[p['name']],
                                'proxy': p['name']} for i, p in enumerate(proxies)],
@@ -171,7 +197,7 @@ def main():
             json.dump(conf, f)
         proc = subprocess.Popen([a.mihomo, '-d', work], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         startup_deadline = time.monotonic() + 15
-        if not all(wait_port(p, max(0, startup_deadline - time.monotonic()) if a.compare else 15)
+        if not all(wait_port(p, max(0, startup_deadline - time.monotonic()) if a.compare else 15, proc)
                    for p in ports.values()):
             sys.exit('mihomo did not start; run it by hand with -d %s to see why' % work)
         if a.compare:

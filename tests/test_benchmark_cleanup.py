@@ -31,7 +31,7 @@ class LaunchCleanup(unittest.TestCase):
 
             with mock.patch.object(bench_tool.sys, 'argv', ['bench.py', '--config', config, '--mihomo', core]), \
                     mock.patch.object(bench_tool.tempfile, 'mkdtemp', return_value=work), \
-                    mock.patch.object(bench_tool, 'free_port', return_value=18080), \
+                    mock.patch.object(bench_tool, 'free_ports', return_value=[18080]), \
                     mock.patch.object(bench_tool.subprocess, 'Popen', side_effect=fail_launch):
                 with self.assertRaisesRegex(PermissionError, 'synthetic launch failure'):
                     bench_tool.main()

@@ -25,12 +25,25 @@ def _note(text):
 
 
 def until_of(text):
-    """'YYYY-MM-DDTHH:MM' (or with a space) in the owner's time zone -> seconds since the epoch."""
+    """'YYYY-MM-DDTHH:MM' (or with a space) in the owner's time zone -> seconds since the epoch.
+
+    Daylight saving (#339): a wall time the clocks skip is refused rather than moved to another hour; a wall time
+    that happens twice (clocks going back) means its first occurrence. The panel sends the stored timestamp back
+    unchanged when the end time was not edited, so a saved second occurrence survives editing the note (#340)."""
     m = re.fullmatch(r'\s*(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?\s*', str(text))
     if not m:
         raise ValueError('until: expected YYYY-MM-DD HH:MM')
     y, mo, d, hh, mm, ss = (int(x or 0) for x in m.groups())
-    return int(dt.datetime(y, mo, d, hh, mm, ss, tzinfo=clock.zone()).timestamp())
+    wall = dt.datetime(y, mo, d, hh, mm, ss)
+    tz = clock.zone()                       # None: the server's own clock
+    found = []
+    for fold in (0, 1):
+        ts = int(wall.replace(tzinfo=tz, fold=fold).timestamp())
+        if dt.datetime.fromtimestamp(ts, tz).replace(tzinfo=None, fold=0) == wall:
+            found.append(ts)
+    if not found:
+        raise ValueError('until: that local time does not exist (daylight saving time skips it)')
+    return min(found)
 
 
 def clean(d, now=None):
