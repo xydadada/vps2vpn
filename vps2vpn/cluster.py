@@ -538,8 +538,9 @@ def _billed_record(server):
     return out
 
 
-def _apply_sync_answer(server, ans, got_pin, log=print):
-    """Apply a node's sync response to `server` and record traffic deltas in DB."""
+def _apply_sync_answer(server, ans, got_pin, log=print, sent=None):
+    """Apply a node's sync response to `server` and record traffic deltas in DB. `sent`: the ids of the accounts
+    the request gave it (default: what it would be given now)."""
     _validate_sync_answer(ans)
     known = db.user_ids()
     old_seen = server.get('seen') or {}
@@ -552,7 +553,10 @@ def _apply_sync_answer(server, ans, got_pin, log=print):
         except (TypeError, ValueError, OverflowError):
             continue
     old_idmap = server.get('idmap') or {}
-    new_idmap = ans.get('idmap') or {}
+    # #277: a node counts only the accounts we gave it. One it was never given gets no baseline here, so nothing
+    # it reports for it is ever billed; one it was given and still holds (switched off, #302) keeps its own.
+    sent = {x['id'] for x in _pushed(server)} if sent is None else set(sent)
+    new_idmap = {k: v for k, v in (ans.get('idmap') or {}).items() if int(k) in sent or k in seen}
     rate = server_rate(server)
     deltas = []
 
@@ -672,6 +676,7 @@ def sync_one(server, s=None, log=print):
         gen = _generation[0]
         payload = {'master': s['node_name'] or 'main', 'master_id': s['install_id'], 'users': _pushed(server),
                    'settled_ack': list(server.get('settled') or [])}
+        sent = [x['id'] for x in payload['users']]
     try:
         ans, got_pin = _request(server, payload)
         with _lock:
@@ -680,7 +685,7 @@ def sync_one(server, s=None, log=print):
                 server['error'] = 'data was restored meanwhile'
                 return False
             with db.transaction():
-                _apply_sync_answer(server, ans, got_pin, log)
+                _apply_sync_answer(server, ans, got_pin, log, sent)
     except (SyncError, OverflowError) as e:
         alert = None
         with _lock:
@@ -739,7 +744,7 @@ def _release_leaving(log=print):
             if err is None:
                 try:
                     with db.transaction():
-                        _apply_sync_answer(target, ans, got_pin, log)
+                        _apply_sync_answer(target, ans, got_pin, log, sent=())
                         if ans['idmap']:
                             # #302: it still keeps some (switched off) until it has room for their last counts
                             target['error'] = 'still releasing %d accounts' % len(ans['idmap'])
@@ -790,13 +795,13 @@ def _sync_all(log):
         try:
             ans, got_pin = _request(srv, dict(payload, users=pushed, settled_ack=list(srv.get('settled') or [])))
             _validate_sync_answer(ans)
-            results.append((srv['id'], srv.get('url'), ans, got_pin, None))
+            results.append((srv['id'], srv.get('url'), ans, got_pin, None, [x['id'] for x in pushed]))
         except SyncError as e:
-            results.append((srv['id'], srv.get('url'), None, '', e))
+            results.append((srv['id'], srv.get('url'), None, '', e, ()))
     # Persist traffic + updated server state atomically per-server so a crash never double-counts
     # and concurrent removals/restores are never clobbered.
     alerts = []
-    for sid, surl, ans, got_pin, err in results:
+    for sid, surl, ans, got_pin, err, sent in results:
         with _lock:
             if _generation[0] != gen:
                 log('server sync answers dropped: the data was restored meanwhile')
@@ -815,7 +820,7 @@ def _sync_all(log):
                         if alert:
                             alerts.append(alert)
                     else:
-                        _apply_sync_answer(target, ans, got_pin, log)
+                        _apply_sync_answer(target, ans, got_pin, log, sent)
                     db.set_settings(servers=cur_servers)
             except (SyncError, OverflowError) as e:
                 # The failed transaction rolled back all traffic writes.
@@ -943,7 +948,7 @@ def remove_server(sid, log=print):
                     # billing its last traffic and taking it out are one commit: a crash between them must
                     # neither bill it twice (a retried release) nor drop the bill (#194)
                     with db.transaction():
-                        _apply_sync_answer(srv, ans, got_pin, log)
+                        _apply_sync_answer(srv, ans, got_pin, log, sent=())
                         if not ans['idmap']:
                             db.set_settings(servers=[x for x in db.settings()['servers'] if x['id'] != sid])
                             db.forget_server(sid)

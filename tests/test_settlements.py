@@ -180,6 +180,23 @@ class MainBillsItOnce(tu.Base):
         self.assertEqual(self._used(), 2 * GB)
         self.assertEqual(db.settings()['servers_leaving'], [])
 
+    def test_a_node_cannot_bill_an_account_it_was_not_given(self):
+        """#277: B may use only this server; a node that reports it anyway never gets a baseline for it."""
+        other = db.add_user('homebody', 50, servers=db.MAIN_SERVER)
+        db.set_settings(servers=[self.server])
+        for down in (GB, 5 * GB):
+            ans = {'ok': True, 'info': INFO, 'idmap': {str(self.uid): 7, str(other): 8},
+                   'traffic': {str(self.uid): [0, 2 * GB], str(other): [0, down]}}
+            with mock.patch.object(cluster, '_request', return_value=(ans, 'ab' * 32)) as send:
+                cluster.sync_all(log=_quiet)
+            self.assertEqual([u['id'] for u in send.call_args[0][1]['users']], [self.uid])
+        saved = db.settings()['servers'][0]
+        self.assertNotIn(str(other), saved['seen'])
+        self.assertNotIn(str(other), saved['idmap'])
+        u = db.user(other)
+        self.assertEqual(u['used_up'] + u['used_down'], 0)
+        self.assertEqual(self._used(), GB)                               # the one it was given is billed
+
     def test_a_bill_that_rolls_back_is_not_confirmed(self):
         """#281: the write fails (a counter overflow); the error path saves the server, and must not save an ack
         for the settlement that was never billed."""
