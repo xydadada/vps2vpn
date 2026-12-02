@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.55
+
+- The cores can no longer open connections to private or special addresses (kernel rule `inet vps2vpn_egress`, loaded at boot, shown in `vps2vpn doctor`), so a camouflage domain that later resolves to an internal address cannot be used to reach it (#313).
+  核心进程不能再连内网和特殊地址（内核规则 `inet vps2vpn_egress`，开机加载，`vps2vpn doctor` 里能看到），伪装域名之后解析到内网也碰不到内网（#313）。
 
 - Hysteria no longer restarts when an account changes: it asks the panel who may log in (loopback only), and a stopped account's connections are closed through Hysteria's kick. A restart used to stall every HY2 user for about 30 s (#222).
   改账号不再重启 Hysteria：它向面板（只听本机）查询谁能登录，停用账号的连接用 Hysteria 的 kick 断开。以前每次重启会让所有 HY2 用户卡住约 30 秒（#222）。
@@ -12,6 +15,14 @@
   会员：有效期向下传播、删号后改挂、作废邀请码、批量换链接、管理员邀请码列表和申请队列。
 - Security: 2FA replay is blocked across restarts (#307); speed-limit marks never collide (#291); kick memory is bounded without dropping live retries (#294 #317).
   安全：2FA 验证码重启后也不能重放（#307）；限速标记不会撞车（#291）；硬踢记录有上限且不丢有效重试（#294 #317）。
+- Multi-server billing: settlements are acknowledged only after the bill is written, the main server remembers billed settlements so a restore keeps a node's unconfirmed ones without billing twice, and no settlement is silently dropped (#277 #278 #281 #282 #285 #287 #290 #302 #304 #316).
+  多服务器计费：入账成功才确认尾账；主服务器记住已入账的尾账，恢复备份时保留子节点没确认的尾账且不重复计费；尾账不再被静默丢弃。
+- Every outbound request (rules, certificates, Telegram, client updates, AI check, public IP, core APIs, DoH, REALITY target probe) has one total time limit and a size cap, so a slow peer cannot stall the scheduler (#284 #292 #293 #295–#300 #303 #331 #338).
+  所有对外请求（规则、证书、Telegram、客户端更新、AI 体检、公网 IP、核心接口、DoH、REALITY 目标探测）都有总时限和大小上限，慢速对端卡不住调度。
+- Security: Xray drops private addresses from DNS answers (#314); admin writes re-check the session after the body arrives (#289); usage is kept when a core's reply is lost after its reset (#286); feedback read receipts carry the reply version (#329, `features.feedback_seen_versions`).
+  安全：Xray 丢弃解析到内网的 DNS 结果；管理员写操作读完请求体后再查登录；核心回包丢失不少算流量；反馈已读回执带回复版本。
+- Monitor uses the last 24 h, a true median and every DNS address; bulk extend/delete no longer depend on order; backups share a 64 MiB limit with restore (#279 #305 #306 #312 #315 #320 #326 #333).
+  监控只算最近 24 小时、中位数算对、多个 IP 逐个试；批量续期和删除与顺序无关；备份和恢复统一 64 MiB 上限。
 - Misc: write_atomic fd leak (#343), benchmark inputs and ports (#334 #336 #342), deployer records folder permissions (#341), maintenance end time and DST (#339 #340), client mirror cleanup (#337).
   其他：write_atomic 句柄泄漏、测速工具输入和端口、部署器记录目录权限、维护结束时间和夏令时、客户端镜像清理。
 
