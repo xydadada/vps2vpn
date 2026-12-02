@@ -85,10 +85,10 @@ class CachedTelemetry(tu.Base):
             paths.write_atomic(monitor.FILE, json.dumps(document))
             monitor._hist = None
             self.assertEqual(monitor.history(), expected)
-            report = monitor.summary()
+            report = monitor.summary(now=123)
             self.assertEqual(report['latest']['at'] if expected else None,
                              123 if expected else None)
-        self.assertEqual(monitor.summary()['sites'][0]['v4']['median_ms'], 12.5)
+        self.assertEqual(monitor.summary(now=123)['sites'][0]['v4']['median_ms'], 12.5)
 
 
 class TrustAndRouting(tu.Base):
@@ -963,13 +963,49 @@ class Monitor(tu.Base):
             monitor._append({'at': 1000 + i, 'v6': False, 'region': 'SG', 'chatgpt_region_ok': True,
                              'speed': {'ok': True, 'mbps': 300 + i},
                              'sites': {'github/4': {'ok': i != 1, 'total': 100.0 + i}, 'chatgpt/4': {'ok': True, 'total': 50.0}}})
-        sm = monitor.summary()
+        sm = monitor.summary(now=1002)
         gh = next(x for x in sm['sites'] if x['id'] == 'github')
         self.assertAlmostEqual(gh['v4']['uptime'], 2 / 3, places=3)
         self.assertEqual(gh['v4']['spark'], [100.0, None, 102.0])
         self.assertEqual(sm['latest']['region'], 'SG')
         with open(monitor.FILE, encoding='utf-8') as f:
             self.assertEqual(len(json.load(f)), 3)
+
+    def test_summary_counts_only_the_last_24_hours_and_true_median(self):
+        """#333 old rounds after a pause do not count; #326 even count averages the middle two."""
+        monitor._hist = []
+        for at, ok, total in ((1000, False, 1.0), (100000, True, 10.0), (100300, True, 100.0)):
+            monitor._append({'at': at, 'v6': False, 'sites': {'github/4': {'ok': ok, 'total': total}}})
+        gh = next(x for x in monitor.summary(now=100300)['sites'] if x['id'] == 'github')
+        self.assertEqual(gh['v4']['uptime'], 1)
+        self.assertEqual(gh['v4']['median_ms'], 55.0)
+        self.assertEqual(gh['v4']['spark'], [10.0, 100.0])
+        stale = monitor.summary(now=100300 + 2 * 86400)
+        self.assertEqual(stale['latest']['at'], 100300)
+        self.assertNotIn('v4', next(x for x in stale['sites'] if x['id'] == 'github'))
+
+    def test_probe_tries_the_next_address_when_one_is_down(self):
+        """#320: the first DNS answer being unreachable must not fail the whole probe."""
+        infos = [(socket.AF_INET, socket.SOCK_STREAM, 0, '', ('192.0.2.1', 443)),
+                 (socket.AF_INET, socket.SOCK_STREAM, 0, '', ('192.0.2.2', 443))]
+        tls = mock.MagicMock()
+        tls.recv.side_effect = [b'HTTP/1.1 204 No Content\r\n\r\n', b'']
+        ctx = mock.MagicMock()
+        ctx.wrap_socket.return_value = tls
+        tried = []
+
+        def connect(addr, timeout):
+            tried.append(addr)
+            if addr[0] == '192.0.2.1':
+                raise ConnectionRefusedError('refused')
+            return mock.MagicMock()
+        with mock.patch.object(monitor.socket, 'getaddrinfo', return_value=infos), \
+                mock.patch.object(monitor.socket, 'create_connection', side_effect=connect), \
+                mock.patch.object(monitor.ssl, 'create_default_context', return_value=ctx):
+            r = monitor.probe('example.com', '/', socket.AF_INET)
+        self.assertTrue(r['ok'], r)
+        self.assertEqual(r['ip'], '192.0.2.2')
+        self.assertEqual(tried, [('192.0.2.1', 443), ('192.0.2.2', 443)])
 
 
 # Real zstd frame generated from the bytes b'MRS\\x01fixture'. This verifies outer

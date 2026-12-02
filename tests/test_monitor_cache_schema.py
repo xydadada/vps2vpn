@@ -29,7 +29,7 @@ class MonitorCacheSchema(tu.Base):
             json.dump(rows, out)
         monitor._hist = None
         result = monitor.history()
-        json.dumps(monitor.summary(), allow_nan=False)
+        json.dumps(monitor.summary(now=123), allow_nan=False)
         return result
 
     def test_extreme_required_measurements_do_not_discard_good_rows(self):
@@ -50,8 +50,8 @@ class MonitorCacheSchema(tu.Base):
                 bad = dict(self.good, speed=value)
                 expected = {key: val for key, val in bad.items() if key != 'speed'}
                 self.assertEqual(self.load([self.good, bad]), [self.good, expected])
-                self.assertIsNone(monitor.summary()['latest']['speed'])
-                self.assertEqual(monitor.summary()['sites'][0]['v4']['median_ms'], 12.5)
+                self.assertIsNone(monitor.summary(now=123)['latest']['speed'])
+                self.assertEqual(monitor.summary(now=123)['sites'][0]['v4']['median_ms'], 12.5)
 
     def test_timestamp_requires_supported_integer_date(self):
         for value in (-1, 253402300800, 10 ** 400, float('nan'), 123.0, True, None):
@@ -80,7 +80,7 @@ class MonitorCacheSchema(tu.Base):
                  'loc': ['US'], 'error': {'cause': float('nan')}, 'extra': float('nan')}
         row = dict(self.good, sites={'github/4': probe})
         self.assertEqual(self.load([self.good, row])[-1]['sites']['github/4'], {'ok': False})
-        self.assertEqual(monitor.summary()['sites'][0]['v4']['uptime'], 0.5)
+        self.assertEqual(monitor.summary(now=123)['sites'][0]['v4']['uptime'], 0.5)
 
     def test_bad_site_does_not_erase_another_valid_site_in_the_same_round(self):
         row = dict(self.good, sites={'github/4': {'ok': True, 'total': float('nan')},
@@ -144,7 +144,7 @@ class MonitorCacheSchema(tu.Base):
         self.assertEqual(monitor.history(), [self.good, expected])
         monitor._append(dict(row, at=10 ** 400))
         self.assertEqual(monitor.history(), [self.good, expected])
-        json.dumps(monitor.summary(), allow_nan=False)
+        json.dumps(monitor.summary(now=123), allow_nan=False)
 
 
 if __name__ == '__main__':
