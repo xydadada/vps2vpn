@@ -479,6 +479,86 @@ class RestoreRouteSafety(Base):
         db.import_all(backup)
         self.assertEqual(db.user(uid)['login_hash'], '')
 
+    def test_restore_refuses_names_that_differ_only_in_case(self):
+        # #322 / #327: sign-in finds a name COLLATE NOCASE, so only one of them could ever be found.
+        db.add_user('member1', quota_gb=1)
+        db.add_user('other', quota_gb=1)
+        self._refused_restore(lambda d: d['users'][1].__setitem__('name', 'MEMBER1'))
+        self._refused_restore(lambda d: d['users'][1].__setitem__('id', d['users'][0]['id']))
+        db.import_all(db.export_all())
+        self.assertEqual(len(db.users()), 2)
+
+    def test_restore_refuses_an_invite_tree_sign_up_cannot_make(self):
+        # #335: a self-invite or a loop charged an account for its own quota; an unknown inviter charged nobody.
+        from vps2vpn import members
+        a = db.add_user('top', quota_gb=10)
+        b = db.add_user('mid', quota_gb=3)
+        c = db.add_user('leaf', quota_gb=1)
+        db.update_user(b, invited_by=a, invite_deduct=3)
+        db.update_user(c, invited_by=b, invite_deduct=1)
+        before = {u['id']: members.effective_quota(u) for u in db.users()}
+        row = lambda d, uid: next(u for u in d['users'] if u['id'] == uid)
+
+        def link(uid, by, ded=1):
+            return lambda d: row(d, uid).update(invited_by=by, invite_deduct=ded)
+        for name, damage in (('self', link(a, a, 5)), ('loop of two', link(a, b)), ('loop of three', link(a, c)),
+                             ('unknown inviter', link(c, 9999)), ('deduction without inviter', link(c, 0, 1))):
+            with self.subTest(name):
+                self._refused_restore(damage)
+        db.import_all(db.export_all())                       # a real chain still restores, with the same quotas
+        self.assertEqual({u['id']: members.effective_quota(u) for u in db.users()}, before)
+
+    def test_restore_refuses_requests_nobody_can_decide(self):
+        # #325: an unknown account or status left a request the admin could neither approve nor reject.
+        uid = db.add_user('asker2', quota_gb=1)
+        db.add_request(uid, 5, 'more please')
+        self._refused_restore(lambda d: d['requests'][0].__setitem__('user_id', uid + 100))
+        self._refused_restore(lambda d: d['requests'][0].__setitem__('status', 'archived'))
+        for status in ('pending', 'approved', 'rejected'):
+            backup = db.export_all()
+            backup['requests'][0]['status'] = status
+            db.import_all(backup)
+            self.assertEqual(db.requests()[0]['status'], status)
+
+    def test_restore_refuses_unused_codes_sign_up_cannot_redeem(self):
+        # #319 / #328: an unused code must be one sign-up can find, with a use left, on the terms
+        # creating it allows; a 0 GB member code made an unlimited account charged to nobody.
+        from vps2vpn import members
+        inviter = db.add_user('sharer', quota_gb=50)
+        member = members.create_invite('member', 2, 7, inviter=inviter)
+        admin = members.create_invite('admin', 0, 7)          # 0 GB: unlimited, as an admin may give
+        row = lambda d, code: next(x for x in d['invites'] if x['code'] == code)
+        damages = (
+            (member['code'], {'code': member['code'].lower()}), (member['code'], {'code': member['code'] + '!'}),
+            (admin['code'], {'uses': 1, 'max_uses': 1}), (member['code'], {'quota_gb': 0}),
+            (member['code'], {'quota_gb': None}), (member['code'], {'max_uses': 21}),
+            (member['code'], {'inviter': inviter + 100}), (admin['code'], {'max_uses': 1001}),
+            (admin['code'], {'quota_gb': 100001}))
+        for code, change in damages:
+            with self.subTest(code=code, change=change):
+                def damage(d):
+                    r = row(d, code)
+                    r.update(change)
+                    if change.get('quota_gb', 0) is None:
+                        del r['quota_gb']
+                self._refused_restore(damage)
+        backup = db.export_all()                              # history keeps the looser rules
+        row(backup, member['code']).update(code='old-code', status='used', uses=1, quota_gb=0)
+        db.import_all(backup)
+        self.assertIsNotNone(db.invite_by_code('old-code'))
+        self.assertIsNotNone(db.invite_by_code(admin['code']))
+
+    def test_sign_up_refuses_a_zero_gb_member_code_already_in_the_database(self):
+        # #319: a damaged row that got in before the restore checked it must not make an unlimited account.
+        from vps2vpn import members
+        inviter = db.add_user('sharer2', quota_gb=50)
+        code = members.new_code()
+        db.add_invite(code=code, kind='member', inviter=inviter, quota_gb=0, valid_until=int(time.time()) + 86400,
+                      created_at=int(time.time()))
+        with self.assertRaises(members.Refused):
+            members.register(code, 'zero-gb', 'memberpassword')
+        self.assertIsNone(db.user_by_name('zero-gb'))
+
     def test_legacy_backup_without_member_path_still_imports(self):
         db.set_settings(setup_done=True)
         original = db.export_all()
