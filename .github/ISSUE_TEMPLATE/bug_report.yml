@@ -1,0 +1,44 @@
+name: Bug 报告 / Bug report
+description: 某个功能和预期不一样 / Something does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **不要贴出真实的订阅链接、服务器 IP、域名、密码或密钥。** 用 192.0.2.1 和 example.com 代替。
+        **Do not paste real subscription links, server IPs, domains, passwords or keys.** Use 192.0.2.1 and example.com instead.
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / Version
+      description: "面板左下角的版本号，比如 v0.2.54 / The version at the bottom of the panel sidebar, e.g. v0.2.54"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: 系统 / System
+      description: "服务器系统和架构，比如 Ubuntu 24.04 x86_64 / Server OS and architecture"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么 / What happened
+      description: 你做了什么、看到了什么、本来应该怎样 / What you did, what you saw, what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+  - type: textarea
+    id: diag
+    attributes:
+      label: 诊断信息 / Diagnostics
+      description: "`vps2vpn doctor` 的输出，或面板「体检与维护」里不正常的项（先删掉 IP、域名和链接） / Output of `vps2vpn doctor`, or the failing items on the 体检与维护 page (remove IPs, domains and links first)"
+      render: text

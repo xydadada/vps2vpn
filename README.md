@@ -3,6 +3,26 @@
 **买一台 VPS，点一下，就有了自己的 VPN。**
 Buy a VPS, click once, get your own private VPN. ([English below](#english))
 
+[![Release](https://img.shields.io/github/v/release/xydadada/vps2vpn?style=flat-square)](https://github.com/xydadada/vps2vpn/releases/latest)
+[![Tests](https://img.shields.io/github/actions/workflow/status/xydadada/vps2vpn/test.yml?branch=main&style=flat-square&label=tests)](https://github.com/xydadada/vps2vpn/actions/workflows/test.yml)
+[![License](https://img.shields.io/github/license/xydadada/vps2vpn?style=flat-square)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/xydadada/vps2vpn?style=flat-square)](https://github.com/xydadada/vps2vpn/stargazers)
+[![Windows client](https://img.shields.io/github/v/release/xydadada/vps2vpn-client?style=flat-square&label=Windows%20client)](https://github.com/xydadada/vps2vpn-client)
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-overview-dark.png">
+    <img alt="vps2vpn 管理面板总览 / admin panel overview" src="docs/images/panel-overview-light.png" width="88%">
+  </picture>
+</p>
+
+```bash
+# 在服务器上以 root 运行 / run as root on the server
+bash <(curl -fsSL https://raw.githubusercontent.com/xydadada/vps2vpn/main/install.sh)
+```
+
+不想碰命令行？用[电脑上一键部署](#方法-1电脑上一键部署最傻瓜)。Windows 上配套的 [vps2vpn 客户端](https://github.com/xydadada/vps2vpn-client)能显示剩余流量、到期时间和 AI 可用性。
+
 - 不用懂网络：在自己电脑上双击「一键部署」，填 IP、拖进密钥，剩下的全自动（建账号、查防火墙、导入 VPN 软件、测 AI 能不能用）。
 - 一个订阅链接通吃：Clash Verge Rev / FlClash / Mihomo Party / Stash、Shadowrocket（小火箭）、Hiddify、Karing、sing-box、v2rayN / v2rayNG，以及 Happ、Streisand 等都能导入。
 - 三种协议随时切换、互为备份：**Hysteria 2**（UDP + QUIC，可用于丢包线路）、**VLESS + REALITY**（TCP + TLS，UDP 不通时可尝试）、**TUIC v5**（UDP + QUIC，另一种可选传输）。速度和稳定性取决于实际线路，没有一种协议在所有网络上都最好。每种都能在面板里单独开关，App 里可手动挑，也会自动切到能用的那个。
@@ -161,7 +181,7 @@ sudo bash install.sh
 
 | 设备 | 推荐 App | 说明 |
 |---|---|---|
-| Windows | **vps2vpn 客户端** | 到 [vps2vpn-client Releases](https://github.com/xydadada/vps2vpn-client/releases/latest) 下载 `vps2vpn-<版本>-windows-amd64-setup.exe`（安装版）或 `-portable.zip`（免安装）。基于开源的 FlClash，界面更简单，能显示剩余流量、到期时间和 AI 可用性。 |
+| Windows | **vps2vpn 客户端** | 到 [vps2vpn-client Releases](https://github.com/xydadada/vps2vpn-client/releases/latest) 下载 `vps2vpn-<版本>-windows-amd64-setup.exe`（安装版）或 `-portable.zip`（免安装）。界面简单，能显示剩余流量、到期时间和 AI 可用性。 |
 | Windows / macOS | Clash Verge Rev、FlClash、Mihomo Party | 拿到 Clash（mihomo / Clash Meta）配置，带分流规则。 |
 | Android | FlClash、Clash Meta for Android、Hiddify | FlClash / Clash Meta 拿 Clash 配置，Hiddify 拿 sing-box 配置，都带分流规则。 |
 | iPhone / iPad | Shadowrocket 小火箭（付费）、Stash、Karing | 小火箭用会员页上的「小火箭（完整配置：节点+分流+DNS）」按钮导入；Stash 拿 Clash 配置，Karing 拿 sing-box 配置。 |
@@ -318,6 +338,13 @@ bash "$(ls -d /var/lib/vps2vpn/upgrade-snapshots/*-v*/ | tail -1)restore.sh"   #
 
 ## 功能一览
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-users-dark.png">
+    <img alt="用户列表：用量、到期、状态和订阅链接" src="docs/images/panel-users-light.png" width="88%">
+  </picture>
+</p>
+
 **搭建**
 - 一键安装脚本：Debian / Ubuntu / RHEL 系 / Fedora / openSUSE / Arch，x86_64 和 arm64。重复运行就是升级，用户和设置都保留。
 - 核心程序从官方 GitHub Release 下载，并**逐个校验 SHA-256**。
@@ -458,6 +485,13 @@ V2V_REF=main bash install.sh              # 装开发分支（不校验，只用
 - [ ] 邮件告警
 - [ ] 面板内一键升级核心
 
+## 参与和反馈
+
+- 用法问题、想法和使用经验：到 [Discussions](https://github.com/xydadada/vps2vpn/discussions) 聊。
+- 发现 bug：开一个 [issue](https://github.com/xydadada/vps2vpn/issues/new/choose)，按模板填写。安全问题请看 [SECURITY.md](SECURITY.md)，不要公开发。
+- 想改代码：先看 [贡献指南](.github/CONTRIBUTING.md)。
+- 觉得有用，欢迎点个 Star，让更多人看到。
+
 ## License
 
 MIT
@@ -470,6 +504,8 @@ MIT
 **vps2vpn** turns a fresh Linux VPS into a private VPN server with a web panel, for people who know nothing about networking and want to share it with family and friends.
 
 Hysteria 2 and TUIC v5 use UDP + QUIC; VLESS + REALITY uses TCP + TLS and is an option when UDP is unavailable. Speed and reliability depend on the route: no protocol is best on every network. You can enable each separately and compare them in the app.
+
+Questions and ideas go to [Discussions](https://github.com/xydadada/vps2vpn/discussions), bugs to [issues](https://github.com/xydadada/vps2vpn/issues/new/choose), and security reports to [SECURITY.md](SECURITY.md). The Windows app lives in [vps2vpn-client](https://github.com/xydadada/vps2vpn-client).
 
 ### Quick start
 
