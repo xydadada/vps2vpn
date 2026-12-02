@@ -52,6 +52,26 @@ class UnlimitedInviterCodes(tu.Base):
         self.assertFalse(members.void_code(admin))
 
 
+class Lists(tu.Base):
+    def test_a_live_admin_code_is_listed_behind_500_newer_ones(self):
+        # #301
+        live = members.create_invite('admin', 5, 30)
+        expired = members.create_invite('admin', 5, 1)
+        db.update_invite(expired['id'], valid_until=int(time.time()) - 10)
+        with db.transaction():
+            for i in range(500):
+                db.add_invite(code='USED%d' % i, kind='admin', quota_gb=1, max_uses=1, uses=1, status='used',
+                              valid_until=int(time.time()) + 86400)
+        listed = db.invites()
+        ids = [i['id'] for i in listed]
+        self.assertIn(live['id'], ids)
+        self.assertNotIn(expired['id'], ids)             # history beyond 500 is still cut
+        self.assertEqual(len(listed), 501)
+        self.assertEqual(ids, sorted(ids, reverse=True))
+        members.revoke_invite(live['id'])
+        self.assertNotIn(live['id'], [i['id'] for i in db.invites()])
+
+
 class _Web(tu.Web):
     pass
 
