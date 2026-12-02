@@ -2296,6 +2296,44 @@ class AirportFeatures(tu.Base):
             self.assertNotIn('hy2', {n['type'] for n in subscription.nodes(db.settings(), db.user(slow['id']))})
             self.assertIn('hy2', {n['type'] for n in subscription.nodes(db.settings(), db.user(fast['id']))})
 
+    def test_ids_too_large_for_a_mark_never_share_one(self):
+        """#291: a restored id of 2^24 + 1 used to get account 1's mark, so one class held both."""
+        from vps2vpn import shaper
+        self.assertEqual(shaper.mark(1), 0x56000001)
+        self.assertEqual(shaper.mark(0xffffff), 0x56ffffff)
+        for bad in (0, -1, 0x1000000, 0x1000001, (1 << 63) - 1, True, '1'):
+            self.assertFalse(shaper.markable(bad), bad)
+            with self.assertRaises(ValueError):
+                shaper.mark(bad)
+        one = mk('one', 0, speed_mbps=20)
+        small = mk('small', 0, speed_mbps=5)
+        # a restore no longer takes such an id (below); a database that already has one must still not collide
+        with db.transaction() as c:
+            c.execute('UPDATE users SET id=? WHERE id=?', (one['id'] + (1 << 24), small['id']))
+        big = db.user(one['id'] + (1 << 24))
+        self.assertEqual(big['id'] & 0xffffff, one['id'])
+        users = cores.active_users()
+        s = dict(db.settings(), tuic_enabled=True)
+        with mock.patch.object(cores.shaper, 'active', return_value=True), \
+                mock.patch.object(cores.shaper, 'available', return_value=False):
+            self.assertEqual(cores.limits(users), {one['id']: 20.0})
+            x = cores.xray_config(s, users)
+            tuic = cores.tuic_config(s, users)
+            marks = [o['streamSettings']['sockopt']['mark'] for o in x['outbounds'] if o['tag'].startswith('lim')]
+            marks += [o['routing_mark'] for o in tuic['outbounds'] if o.get('routing_mark')]
+            self.assertEqual(marks, [shaper.mark(one['id'])] * 2)
+            # slowed down for its quota, it cannot be held to its speed here: left out, as on a server without limits
+            db.update_user(big['id'], throttled=1, throttle_mbps=5)
+            self.assertNotIn(big['id'], {u['id'] for u in cores.active_users()})
+        with self.assertRaises(ValueError):                                 # never a second filter on one mark
+            shaper.script('eth0', {one['id']: 20.0, big['id']: 5.0})
+        backup = db.export_all()
+        for row in backup['users']:
+            if row['id'] == one['id']:
+                row['id'] = 1 + (1 << 24)
+        with self.assertRaisesRegex(ValueError, 'invalid id'):
+            db.import_all(backup)
+
     def test_shaper_script_limits_both_directions_of_marked_accounts_only(self):
         from vps2vpn import shaper
         text = shaper.script('eth0', {5: 20, 9: 0.5})

@@ -889,6 +889,9 @@ _IMPORT_REAL = ('quota_gb', 'invite_deduct', 'speed_mbps', 'throttle_mbps', 'ext
 _IMPORT_TEXT = ('name', 'uuid', 'hy2_pass', 'sub_token', 'disabled_reason', 'note', 'last_reset', 'login_hash',
                 'sub_ua', 'servers')
 _SQLITE_MAX = (1 << 63) - 1
+# Account ids go into the low 24 bits of the speed-limit mark (shaper.mark). One larger restored id would also
+# push every account created after it past that, since new ids follow the largest one.
+USER_ID_MAX = 0xffffff
 
 
 def _usable_password_hash(h):
@@ -1030,7 +1033,7 @@ def _check_import_user(u, i):
             v = int(v)
         if type(v) is not int or not 0 <= v <= _SQLITE_MAX:
             raise ValueError('user %d: %s must be a whole number' % (i, k))
-    if 'id' in u and u['id'] is not None and (type(u['id']) is not int or not 0 < u['id'] <= _SQLITE_MAX):
+    if 'id' in u and u['id'] is not None and (type(u['id']) is not int or not 0 < u['id'] <= USER_ID_MAX):
         raise ValueError('user %d: invalid id' % i)
     for k in _IMPORT_REAL:
         v = u.get(k, 0)

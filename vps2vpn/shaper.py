@@ -30,8 +30,16 @@ _lock = threading.Lock()
 _state = {'applied': None, 'dev': '', 'error': '', 'available': None}
 
 
+def markable(uid):
+    """An account id that fits in the low 24 bits of a mark. A restored backup may carry larger ids (up to
+    2^63 - 1); cutting them down would give two accounts one mark, so one class, and break both limits."""
+    return type(uid) is int and 0 < uid <= 0xffffff
+
+
 def mark(uid):
-    return MARK | (int(uid) & 0xffffff)
+    if not markable(uid):
+        raise ValueError('account id %r does not fit in a mark' % (uid,))
+    return MARK | uid
 
 
 def _run(cmd, stdin=None, timeout=15):
@@ -233,7 +241,7 @@ def intact(dev, limits=None):
 def apply(limits, log=print, force=False):
     """Make the kernel hold each {uid: mbps} account to its speed. Idempotent; returns True when it holds."""
     limits = {int(k): float(v) for k, v in limits.items()
-              if type(v) in (int, float) and math.isfinite(v) and 0 < v <= 100000}
+              if type(v) in (int, float) and math.isfinite(v) and 0 < v <= 100000 and markable(int(k))}
     if not available():
         return not limits
     with _lock:
