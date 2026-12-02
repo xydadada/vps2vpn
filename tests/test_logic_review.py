@@ -114,12 +114,21 @@ class LeavingServer(tu.Base):
         self.assertNotIn('key', view[0])
 
     def test_a_server_with_a_new_join_code_is_dropped(self):
-        self._round(side_effect=cluster.SyncError('node answered 403: bad node key', 403))
+        self._round(side_effect=cluster.SyncError('node answered 403: bad node key', 403, {'error': 'bad node key'}))
         self.assertEqual(db.settings()['servers_leaving'], [])
 
     def test_a_server_taken_over_by_another_main_is_dropped(self):
-        self._round(side_effect=cluster.SyncError('node answered 409', 409))
+        self._round(side_effect=cluster.SyncError('node answered 409', 409, {'conflict': True, 'error': 'taken'}))
         self.assertEqual(db.settings()['servers_leaving'], [])
+
+    def test_a_403_or_409_from_something_in_front_of_it_keeps_it_waiting(self):
+        """#278: only vps2vpn's own answer says our accounts are gone there; a proxy's says nothing."""
+        for err in (cluster.SyncError('node answered 403: Forbidden', 403),
+                    cluster.SyncError('node answered 403: denied', 403, {'error': 'denied'}),
+                    cluster.SyncError('node answered 409: Conflict', 409, {'error': 'Conflict'})):
+            with self.subTest(err=err):
+                self._round(side_effect=err)
+                self.assertEqual(len(db.settings()['servers_leaving']), 1)
 
     def test_after_30_days_it_gives_up_and_says_what_to_do(self):
         left = db.settings()['servers_leaving']

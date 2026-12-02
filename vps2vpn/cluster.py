@@ -282,9 +282,10 @@ def handle_sync(s, body, base_url=''):
 
 # --- main-server side ---------------------------------------------------------------------
 class SyncError(RuntimeError):
-    def __init__(self, msg, status=0):
+    def __init__(self, msg, status=0, body=None):
         super().__init__(msg)
         self.status = status       # the node's HTTP answer, 0 when it was not reached
+        self.body = body           # that answer's JSON object, if it was one
 
 
 def _resolve_public_node_targets(host, port):
@@ -467,7 +468,8 @@ def _request(server, body, timeout=15):
                 why = response_body.get('error') if isinstance(response_body, dict) else None
                 if not isinstance(why, str) or not why:
                     why = data[:120].decode('utf-8', 'replace')
-                raise SyncError('node answered %d: %s' % (r.status, why[:200]), r.status)
+                raise SyncError('node answered %d: %s' % (r.status, why[:200]), r.status,
+                                response_body if isinstance(response_body, dict) else None)
             try:
                 answer = secure.loads_json(data)
             except ValueError as e:
@@ -715,8 +717,14 @@ def _release_body(s):
 
 def _freed_there(e):
     """403: its join code was renewed there, which deletes our accounts. 409: another main server took it
-    over, and its first sync replaced our accounts. Either way nothing of ours is left to delete."""
-    return isinstance(e, SyncError) and e.status in (403, 409)
+    over, and its first sync replaced our accounts. Either way nothing of ours is left to delete. Only the
+    answers vps2vpn itself gives count (#278): a proxy or firewall in front of it saying 403 or 409 has
+    deleted nothing, and the server must stay on the waiting list."""
+    if not isinstance(e, SyncError) or not isinstance(e.body, dict):
+        return False
+    if e.status == 403:
+        return e.body.get('error') == 'bad node key'
+    return e.status == 409 and e.body.get('conflict') is True
 
 
 def _release_leaving(log=print):
