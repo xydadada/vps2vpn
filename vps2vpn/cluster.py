@@ -415,8 +415,38 @@ def _validate_sync_answer(ans):
     return ans
 
 
+class _Deadline:
+    """A whole request's time limit (#282). The socket timeout only bounds each single read: a node that keeps
+    sending a byte now and then would hold the round (and every server after it) for as long as it likes. When
+    the time is up this shuts the connection's socket down, which ends any read in progress."""
+
+    def __init__(self, conn, seconds):
+        self.conn, self.expired = conn, False
+        self._timer = threading.Timer(max(0.0, seconds), self._fire)
+        self._timer.daemon = True
+
+    def _fire(self):
+        self.expired = True
+        sock = self.conn.sock
+        if sock is not None:
+            try:
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)  # the plain socket's: leaves the TLS state alone
+            except (OSError, TypeError):    # already closed
+                pass
+
+    def __enter__(self):
+        self._timer.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._timer.cancel()
+
+
 def _request(server, body, timeout=15):
-    """POST to the node's sync endpoint over HTTPS with the pinned certificate. Returns (answer, pin)."""
+    """POST to the node's sync endpoint over HTTPS with the pinned certificate. Returns (answer, pin).
+    `timeout` limits the whole request, both certificate attempts included."""
+    deadline = time.monotonic() + timeout
+    late = 'node took longer than %d s to answer' % timeout
     url = urllib.parse.urlsplit(server['url'])
     try:
         port = url.port or 443
@@ -436,51 +466,60 @@ def _request(server, body, timeout=15):
             ctx.verify_mode = ssl.CERT_NONE
         else:
             ctx = ssl.create_default_context()      # a certificate any browser would trust
-        conn = http.client.HTTPSConnection(url.hostname, port, context=ctx, timeout=timeout)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise SyncError(late)
+        conn = http.client.HTTPSConnection(url.hostname, port, context=ctx, timeout=left)
+        limit = _Deadline(conn, left)
         if targets is not None:
             # Retain the original hostname for SNI and CA hostname verification.
             conn._create_connection = lambda _address, dial_timeout, source_address=None: (
                 _connect_node_targets(targets, dial_timeout, source_address))
         try:
-            conn.connect()
-            der = conn.sock.getpeercert(True)
-            got = hashlib.sha256(der).hexdigest()
-            if attempt == 'pin' and got != pin:
-                conn.close()
-                continue                             # maybe it renewed to a trusted certificate: try that
-            conn.request('POST', url.path + '/api/node/sync', body=payload,
-                         headers={'Content-Type': 'application/json', 'X-V2V': '1',
-                                  'Authorization': 'Bearer ' + server['key']})
-            r = conn.getresponse()
-            # one byte past the limit tells a complete answer from a cut one: a cut answer can still be valid
-            # JSON (an object that simply ends early), so it must be refused, not parsed
-            data = r.read(SYNC_ANSWER_MAX + 1)
-            if len(data) > SYNC_ANSWER_MAX:
-                raise SyncError('node sync response is too large (over %d MiB)' % (SYNC_ANSWER_MAX >> 20))
-            if r.status != 200:
-                # A proxy or a broken node can return valid JSON that is not an
-                # object ([], null, "error"). It must still become SyncError:
-                # callers catch only that type to keep other nodes syncing.
+            with limit:
+                conn.connect()
+                der = conn.sock.getpeercert(True)
+                got = hashlib.sha256(der).hexdigest()
+                if attempt == 'pin' and got != pin:
+                    conn.close()
+                    continue                             # maybe it renewed to a trusted certificate: try that
+                conn.request('POST', url.path + '/api/node/sync', body=payload,
+                             headers={'Content-Type': 'application/json', 'X-V2V': '1',
+                                      'Authorization': 'Bearer ' + server['key']})
+                r = conn.getresponse()
+                # one byte past the limit tells a complete answer from a cut one: a cut answer can still be valid
+                # JSON (an object that simply ends early), so it must be refused, not parsed
+                data = r.read(SYNC_ANSWER_MAX + 1)
+                if limit.expired:
+                    raise SyncError(late)       # what came before the cut can still look like a whole answer
+                if len(data) > SYNC_ANSWER_MAX:
+                    raise SyncError('node sync response is too large (over %d MiB)' % (SYNC_ANSWER_MAX >> 20))
+                if r.status != 200:
+                    # A proxy or a broken node can return valid JSON that is not an
+                    # object ([], null, "error"). It must still become SyncError:
+                    # callers catch only that type to keep other nodes syncing.
+                    try:
+                        response_body = secure.loads_json(data)
+                    except ValueError:
+                        response_body = None
+                    why = response_body.get('error') if isinstance(response_body, dict) else None
+                    if not isinstance(why, str) or not why:
+                        why = data[:120].decode('utf-8', 'replace')
+                    raise SyncError('node answered %d: %s' % (r.status, why[:200]), r.status,
+                                    response_body if isinstance(response_body, dict) else None)
                 try:
-                    response_body = secure.loads_json(data)
-                except ValueError:
-                    response_body = None
-                why = response_body.get('error') if isinstance(response_body, dict) else None
-                if not isinstance(why, str) or not why:
-                    why = data[:120].decode('utf-8', 'replace')
-                raise SyncError('node answered %d: %s' % (r.status, why[:200]), r.status,
-                                response_body if isinstance(response_body, dict) else None)
-            try:
-                answer = secure.loads_json(data)
-            except ValueError as e:
-                raise SyncError('node sync response is not valid JSON: %s' % e)
-            return _validate_sync_answer(answer), got
+                    answer = secure.loads_json(data)
+                except ValueError as e:
+                    raise SyncError('node sync response is not valid JSON: %s' % e)
+                return _validate_sync_answer(answer), got
         except ssl.SSLError as e:
+            if limit.expired:
+                raise SyncError(late)
             if attempt == 'public':
                 raise SyncError('certificate changed and is not publicly trusted (%s); remove and re-add the server'
                                 % e.reason)
         except (OSError, ValueError, http.client.HTTPException) as e:
-            raise SyncError('%s: %s' % (type(e).__name__, e))
+            raise SyncError(late if limit.expired else '%s: %s' % (type(e).__name__, e))
         finally:
             conn.close()
     raise SyncError('certificate does not match; remove and re-add the server')
