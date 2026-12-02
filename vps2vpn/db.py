@@ -887,6 +887,7 @@ IMPORT_DEFAULTS = {'enabled': 1, 'note': '', 'disabled_reason': '', 'last_reset'
                    'servers': '', 'extra_gb': 0}
 _IMPORT_INT = ('expire_at', 'reset_day', 'used_up', 'used_down', 'enabled', 'last_seen', 'created_at', 'invited_by',
                'remote_id', 'max_ips', 'paused_until', 'expire_after_days', 'sub_fetched_at', 'throttled', 'login_by_link')
+_IMPORT_FLAGS = ('enabled', 'throttled', 'login_by_link')       # 0/1 columns: a JSON true/false is taken as 1/0
 _IMPORT_REAL = ('quota_gb', 'invite_deduct', 'speed_mbps', 'throttle_mbps', 'extra_gb')
 _IMPORT_TEXT = ('name', 'uuid', 'hy2_pass', 'sub_token', 'disabled_reason', 'note', 'last_reset', 'login_hash',
                 'sub_ua', 'servers')
@@ -1031,8 +1032,8 @@ def _check_import_user(u, i):
             raise ValueError('user %d: %s is missing' % (i, k))
     for k in _IMPORT_INT:
         v = u.get(k, 0)
-        if type(v) is bool:
-            v = int(v)
+        if type(v) is bool and k in _IMPORT_FLAGS:
+            v = int(v)                 # an on/off switch; any other number given as true/false is a damaged row (#324)
         if type(v) is not int or not 0 <= v <= _SQLITE_MAX:
             raise ValueError('user %d: %s must be a whole number' % (i, k))
     if 'id' in u and u['id'] is not None and (type(u['id']) is not int or not 0 < u['id'] <= USER_ID_MAX):
@@ -1047,7 +1048,75 @@ def _check_import_user(u, i):
         raise ValueError('user %d: invalid throttled' % i)
     if u.get('login_by_link', 0) not in (0, 1):
         raise ValueError('user %d: invalid login_by_link' % i)
+    if u.get('login_hash') and not _usable_password_hash(u['login_hash']):
+        raise ValueError('user %d: invalid login_hash' % i)    # its password would never match again (#332)
     _check_import_limits(u, 'user %d' % i)
+
+
+_ASCII_LOWER = str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+
+
+def _check_import_relations(users, invites, requests):
+    """What the rows say about each other, after each row passed on its own and before anything is deleted: the
+    states sign-up, sign-in, the invite tree and the request queue can produce, and nothing they cannot."""
+    from . import members              # members imports db
+    ids, names = set(), {}
+    for i, u in enumerate(users, 1):
+        if u.get('id') is not None:
+            if u['id'] in ids:
+                raise ValueError('user %d: id %d is used twice' % (i, u['id']))
+            ids.add(u['id'])
+        # Sign-in and the name check find an account by name COLLATE NOCASE (ASCII letters only): "demo" and "DEMO"
+        # would be one name, and only the first account would answer to it (#322, #327).
+        key = u['name'].translate(_ASCII_LOWER)
+        if key in names:
+            raise ValueError('user %d: name %r is already used by user %d' % (i, u['name'], names[key]))
+        names[key] = i
+    # The invite tree (#335): what an account hands out is charged to the account that invited it, so every
+    # deduction needs a real inviter, and the tree must end at the top.
+    parent = {}
+    for i, u in enumerate(users, 1):
+        by, ded = u.get('invited_by', 0), u.get('invite_deduct', 0)
+        if not by:
+            if ded > 0:
+                raise ValueError('user %d: shares quota but has no inviter' % i)
+            continue
+        if by not in ids or by == u.get('id'):
+            raise ValueError('user %d: invited_by names no other account in the backup' % i)
+        if u.get('id') is not None:
+            parent[u['id']] = by
+    done = set()
+    for start in parent:
+        path, at = set(), start
+        while at in parent and at not in done:
+            if at in path:
+                raise ValueError('account %d: the invite chain loops back on itself' % at)
+            path.add(at)
+            at = parent[at]
+        done |= path
+    for i, r in enumerate(requests, 1):
+        if r['user_id'] not in ids:
+            raise ValueError('request %d: user_id names no account in the backup' % i)     # #325
+        if r.get('status', 'pending') not in ('pending', 'approved', 'rejected'):
+            raise ValueError('request %d: invalid status' % i)
+    # A code that can still be used must be one sign-up can find and redeem, on the terms creating it allows
+    # (#319, #328). Used and revoked codes are history only and keep the looser rules.
+    for i, inv in enumerate(invites, 1):
+        if inv.get('status', 'unused') != 'unused':
+            continue
+        if members.normalize(inv['code']) != inv['code']:
+            raise ValueError('invite %d: an unused code must be written as sign-up reads it' % i)
+        uses, most = inv.get('uses', 0), inv.get('max_uses', 1)
+        if inv['kind'] == 'member':
+            gb_low, top = 0.1, members.MEMBER_MAX_USES
+            if inv.get('inviter', 0) not in ids:
+                raise ValueError('invite %d: inviter names no account in the backup' % i)
+        else:
+            gb_low, top = 0, members.ADMIN_MAX_USES
+        if not gb_low <= inv.get('quota_gb', 0) <= 100000:
+            raise ValueError('invite %d: invalid quota_gb for an unused %s code' % (i, inv['kind']))
+        if most > top or uses >= most:
+            raise ValueError('invite %d: invalid uses or max_uses for an unused code' % i)
 
 
 def _is_ip(host):
@@ -1106,6 +1175,7 @@ def import_all(data):
     codes = set()
     for i, invite in enumerate(data.get('invites', []), 1):
         _check_import_invite(invite, i, codes)
+    _check_import_relations(data['users'], data.get('invites', []), data.get('requests', []))
     # A backup can be old, copied from another install, or edited: it is never
     # evidence that this bot/chat was verified on the restored installation.
     keep['tg_verified'] = False
@@ -1144,6 +1214,7 @@ def import_all(data):
         c.execute('DELETE FROM users')
         for u in data['users']:
             vals = [u.get(k, IMPORT_DEFAULTS.get(k, 0)) for k in cols]
+            vals = [int(v) if type(v) is bool else v for v in vals]     # the on/off columns store 0/1
             if 'id' not in u:
                 vals[0] = None                     # backups from before ids were kept
             c.execute('INSERT INTO users(%s) VALUES(%s)' % (','.join(cols), ','.join('?' * len(cols))), vals)

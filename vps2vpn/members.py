@@ -341,6 +341,9 @@ def _register(code, name, password, now=None, make_session=False):
                 inviter = db.user(inv['inviter'])
                 if not inviter or not _active(inviter, t):
                     raise Refused('the person who invited you can no longer invite; the code is void')
+                if not inv['quota_gb'] > 0:
+                    # 0 GB would be an unlimited account charged to nobody (#319): only a damaged row has it
+                    raise Refused('this invite code is damaged; ask for a new one')
                 # This use is already counted in `reserved`; turning it into a deduction is neutral, so the books
                 # still balance unless the inviter's quota was lowered or burned past their kept allowance.
                 room = _room(inviter, t, keep=0.0)
