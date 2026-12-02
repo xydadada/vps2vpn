@@ -188,6 +188,7 @@ DEFAULTS = {
     'admin_user': 'admin',
     'admin_hash': '',
     'admin_totp': '',           # base32 TOTP secret; empty = no second factor
+    'admin_totp_step': 0,       # the last 30 s time-step a 2FA login used: that code (or an older one) never again
     'ip_limit_pause': True,     # over a user's device limit: pause 10 minutes (False = only warn)
     'panel_port': 0,            # chosen at install time
     'panel_path': '',           # secret URL prefix for the admin panel
@@ -238,6 +239,7 @@ DEFAULTS = {
     'traffic_api_port': 10085,
     'hy2_stats_port': 10086,
     'tuic_api_port': 10087,
+    'hy2_auth_port': 10088,     # loopback: Hysteria asks the panel who may log in (hy2auth)
     # Member centre: people log in with their own name and password, see usage, ask for more, invite friends
     'member_path': '',          # secret URL prefix of the member centre (separate from the admin panel)
     'member_enabled': True,
@@ -592,8 +594,15 @@ def record_sub_fetch(u, ua, now=None):
     quiet = SUB_FETCH_QUIET if u.get('sub_ua', '') == ua else SUB_FETCH_SWITCH
     if 0 <= now - int(u.get('sub_fetched_at') or 0) < quiet:
         return False
-    x('UPDATE users SET sub_fetched_at=?, sub_ua=? WHERE id=?', (now, ua, u['id']))
-    return True
+    # `u` was read when the request began; another fetch may have written since. Check again against the row
+    # in the same statement, so concurrent fetches with one old snapshot write once.
+    with _lock:
+        cur = connect().execute(
+            "UPDATE users SET sub_fetched_at=:now, sub_ua=:ua WHERE id=:id AND NOT ("
+            ":now - COALESCE(sub_fetched_at, 0) >= 0 AND :now - COALESCE(sub_fetched_at, 0) < "
+            "CASE WHEN COALESCE(sub_ua, '') = :ua THEN :quiet ELSE :switch END)",
+            {'now': now, 'ua': ua, 'id': u['id'], 'quiet': SUB_FETCH_QUIET, 'switch': SUB_FETCH_SWITCH})
+        return cur.rowcount == 1
 
 
 def rotate_user(uid, by_link=False):
@@ -639,13 +648,21 @@ def delete_user(uid):
                 # or an expired one would take it and leave a live one charged to nobody.
                 live = not (ch['expire_at'] and ch['expire_at'] <= now)
                 return live and (bool(ch['enabled']) or ch['disabled_reason'] in ('quota', 'devices'))
+            moved = []
             for ch in sorted(children, key=lambda ch: not charged(ch)):
                 ded = min(max(0.0, float(ch['invite_deduct'] or 0)), rem)
                 rem = max(0.0, rem - ded)
                 if ded > 0:
                     c.execute('UPDATE users SET invited_by=?, invite_deduct=? WHERE id=?', (parent, ded, ch['id']))
+                    moved.append(ch['id'])
                 else:
                     c.execute('UPDATE users SET invited_by=0, invite_deduct=0 WHERE id=?', (ch['id'],))
+            if moved:
+                # now carved from `parent`: they share its lifetime and reset schedule (#308)
+                from . import members        # members imports db
+                inviter = user(parent)
+                for cid in moved:
+                    members.inherit_lifetime(cid, inviter)
         else:
             c.execute('UPDATE users SET invited_by=0, invite_deduct=0 WHERE invited_by=?', (uid,))
         rep_row = c.execute("SELECT value FROM settings WHERE key='line_reports'").fetchone()
@@ -783,9 +800,14 @@ INVITE_COLS = ('id', 'code', 'kind', 'inviter', 'quota_gb', 'expire_days', 'rese
 REQUEST_COLS = ('id', 'user_id', 'add_gb', 'reason', 'status', 'answer', 'created_at', 'decided_at', 'asked_gb')
 
 
-def invites(inviter=None):
+def invites(inviter=None, now=None):
     if inviter is None:
-        return [dict(r) for r in q('SELECT * FROM invites ORDER BY id DESC LIMIT 500')]
+        # Every code that still works, then the latest 500 of the rest: a live code older than 500 used or
+        # expired ones must stay listed, or the admin can neither see nor revoke it.
+        now = time.time() if now is None else now
+        return [dict(r) for r in q(
+            "SELECT * FROM invites WHERE status='unused' AND valid_until>? AND uses<max_uses "
+            'UNION SELECT * FROM (SELECT * FROM invites ORDER BY id DESC LIMIT 500) ORDER BY id DESC', (now,))]
     return [dict(r) for r in q('SELECT * FROM invites WHERE inviter=? ORDER BY id DESC LIMIT 100', (inviter,))]
 
 
@@ -833,6 +855,18 @@ def requests(user_id=None, status=None):
         sql += ' AND status=?'
         args.append(status)
     return [dict(r) for r in q(sql + ' ORDER BY id DESC LIMIT 200', args)]
+
+
+def request_queue():
+    """The admin's list: every pending request, then the latest 200 of the rest. A pending one older than 200
+    answered ones must stay listed, or it can never be approved from the panel."""
+    return [dict(r) for r in q(
+        "SELECT * FROM requests WHERE status='pending' "
+        'UNION SELECT * FROM (SELECT * FROM requests ORDER BY id DESC LIMIT 200) ORDER BY id DESC')]
+
+
+def pending_requests():
+    return q("SELECT COUNT(*) FROM requests WHERE status='pending'")[0][0]
 
 
 def request_by_id(rid):
@@ -885,10 +919,14 @@ IMPORT_DEFAULTS = {'enabled': 1, 'note': '', 'disabled_reason': '', 'last_reset'
                    'servers': '', 'extra_gb': 0}
 _IMPORT_INT = ('expire_at', 'reset_day', 'used_up', 'used_down', 'enabled', 'last_seen', 'created_at', 'invited_by',
                'remote_id', 'max_ips', 'paused_until', 'expire_after_days', 'sub_fetched_at', 'throttled', 'login_by_link')
+_IMPORT_FLAGS = ('enabled', 'throttled', 'login_by_link')       # 0/1 columns: a JSON true/false is taken as 1/0
 _IMPORT_REAL = ('quota_gb', 'invite_deduct', 'speed_mbps', 'throttle_mbps', 'extra_gb')
 _IMPORT_TEXT = ('name', 'uuid', 'hy2_pass', 'sub_token', 'disabled_reason', 'note', 'last_reset', 'login_hash',
                 'sub_ua', 'servers')
 _SQLITE_MAX = (1 << 63) - 1
+# Account ids go into the low 24 bits of the speed-limit mark (shaper.mark). One larger restored id would also
+# push every account created after it past that, since new ids follow the largest one.
+USER_ID_MAX = 0xffffff
 
 
 def _usable_password_hash(h):
@@ -1026,11 +1064,11 @@ def _check_import_user(u, i):
             raise ValueError('user %d: %s is missing' % (i, k))
     for k in _IMPORT_INT:
         v = u.get(k, 0)
-        if type(v) is bool:
-            v = int(v)
+        if type(v) is bool and k in _IMPORT_FLAGS:
+            v = int(v)                 # an on/off switch; any other number given as true/false is a damaged row (#324)
         if type(v) is not int or not 0 <= v <= _SQLITE_MAX:
             raise ValueError('user %d: %s must be a whole number' % (i, k))
-    if 'id' in u and u['id'] is not None and (type(u['id']) is not int or not 0 < u['id'] <= _SQLITE_MAX):
+    if 'id' in u and u['id'] is not None and (type(u['id']) is not int or not 0 < u['id'] <= USER_ID_MAX):
         raise ValueError('user %d: invalid id' % i)
     for k in _IMPORT_REAL:
         v = u.get(k, 0)
@@ -1042,7 +1080,83 @@ def _check_import_user(u, i):
         raise ValueError('user %d: invalid throttled' % i)
     if u.get('login_by_link', 0) not in (0, 1):
         raise ValueError('user %d: invalid login_by_link' % i)
+    if u.get('login_hash') and not _usable_password_hash(u['login_hash']):
+        raise ValueError('user %d: invalid login_hash' % i)    # its password would never match again (#332)
     _check_import_limits(u, 'user %d' % i)
+
+
+_ASCII_LOWER = str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+
+
+def _check_import_relations(users, invites, requests):
+    """What the rows say about each other, after each row passed on its own and before anything is deleted: the
+    states sign-up, sign-in, the invite tree and the request queue can produce, and nothing they cannot."""
+    from . import members              # members imports db
+    ids, names = set(), {}
+    for i, u in enumerate(users, 1):
+        if u.get('id') is not None:
+            if u['id'] in ids:
+                raise ValueError('user %d: id %d is used twice' % (i, u['id']))
+            ids.add(u['id'])
+        # Sign-in and the name check find an account by name COLLATE NOCASE (ASCII letters only): "demo" and "DEMO"
+        # would be one name, and only the first account would answer to it (#322, #327).
+        key = u['name'].translate(_ASCII_LOWER)
+        if key in names:
+            raise ValueError('user %d: name %r is already used by user %d' % (i, u['name'], names[key]))
+        names[key] = i
+    # The invite tree (#335): what an account hands out is charged to the account that invited it, so every
+    # deduction needs a real inviter, and the tree must end at the top.
+    parent = {}
+    for i, u in enumerate(users, 1):
+        by, ded = u.get('invited_by', 0), u.get('invite_deduct', 0)
+        if by and by not in ids and u.get('id') is not None:
+            # an inviter deleted by an older version that left the link behind: detach, as delete_user does now
+            u['invited_by'], u['invite_deduct'] = 0, 0
+            by, ded = 0, 0
+        if not by:
+            if ded > 0:
+                raise ValueError('user %d: shares quota but has no inviter' % i)
+            continue
+        if by not in ids or by == u.get('id'):
+            raise ValueError('user %d: invited_by names no other account in the backup' % i)
+        if u.get('id') is not None:
+            parent[u['id']] = by
+    done = set()
+    for start in parent:
+        path, at = set(), start
+        while at in parent and at not in done:
+            if at in path:
+                raise ValueError('account %d: the invite chain loops back on itself' % at)
+            path.add(at)
+            at = parent[at]
+        done |= path
+    # #325: a request of an account that is gone is dropped (older versions could leave them behind)
+    if ids:                            # a backup from before ids were kept cannot say whose a request is
+        requests[:] = [r for r in requests if r['user_id'] in ids]
+    for i, r in enumerate(requests, 1):
+        if r.get('status', 'pending') not in ('pending', 'approved', 'rejected'):
+            raise ValueError('request %d: invalid status' % i)
+    # A code that can still be used must be one sign-up can find and redeem, on the terms creating it allows
+    # (#319, #328). Used and revoked codes are history only and keep the looser rules.
+    now = time.time()
+    for i, inv in enumerate(invites, 1):
+        if inv.get('status', 'unused') != 'unused':
+            continue
+        if inv.get('valid_until', 0) <= now or inv.get('uses', 0) >= inv.get('max_uses', 1):
+            continue                   # expired or used up: sign-up refuses it anyway, history only
+        if members.normalize(inv['code']) != inv['code']:
+            raise ValueError('invite %d: an unused code must be written as sign-up reads it' % i)
+        uses, most = inv.get('uses', 0), inv.get('max_uses', 1)
+        if inv['kind'] == 'member':
+            gb_low, top = 0.1, members.MEMBER_MAX_USES
+            if inv.get('inviter', 0) not in ids:
+                raise ValueError('invite %d: inviter names no account in the backup' % i)
+        else:
+            gb_low, top = 0, members.ADMIN_MAX_USES
+        if not gb_low <= inv.get('quota_gb', 0) <= 100000:
+            raise ValueError('invite %d: invalid quota_gb for an unused %s code' % (i, inv['kind']))
+        if most > top or uses >= most:
+            raise ValueError('invite %d: invalid uses or max_uses for an unused code' % i)
 
 
 def _is_ip(host):
@@ -1101,6 +1215,7 @@ def import_all(data):
     codes = set()
     for i, invite in enumerate(data.get('invites', []), 1):
         _check_import_invite(invite, i, codes)
+    _check_import_relations(data['users'], data.get('invites', []), data.get('requests', []))
     # A backup can be old, copied from another install, or edited: it is never
     # evidence that this bot/chat was verified on the restored installation.
     keep['tg_verified'] = False
@@ -1116,6 +1231,9 @@ def import_all(data):
         keep['panel_port'] = here['panel_port']
     if here.get('public_host') and not keep.get('domain') and _is_ip(keep.get('public_host', '')):
         keep['public_host'] = here['public_host']
+    # The 2FA codes this install already took stay used (a backup's value is old, or from another install).
+    step = here.get('admin_totp_step')
+    keep['admin_totp_step'] = step if type(step) is int and step > 0 else 0
     cols = ('id', 'name', 'uuid', 'hy2_pass', 'sub_token', 'quota_gb', 'expire_at', 'reset_day', 'used_up',
             'used_down', 'enabled', 'disabled_reason', 'note', 'last_seen', 'last_reset', 'created_at',
             'login_hash', 'invited_by', 'invite_deduct', 'remote_id', 'max_ips', 'paused_until', 'expire_after_days',
@@ -1136,6 +1254,7 @@ def import_all(data):
         c.execute('DELETE FROM users')
         for u in data['users']:
             vals = [u.get(k, IMPORT_DEFAULTS.get(k, 0)) for k in cols]
+            vals = [int(v) if type(v) is bool else v for v in vals]     # the on/off columns store 0/1
             if 'id' not in u:
                 vals[0] = None                     # backups from before ids were kept
             c.execute('INSERT INTO users(%s) VALUES(%s)' % (','.join(cols), ','.join('?' * len(cols))), vals)

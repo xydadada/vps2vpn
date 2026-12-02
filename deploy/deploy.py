@@ -40,7 +40,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 WORK = None
 TOKEN = secrets.token_urlsafe(16)          # only the browser tab we open can use this local page
-RECORDS = os.environ.get('V2V_RECORDS') or os.path.join(os.path.expanduser('~'), 'vps2vpn')
+DEFAULT_RECORDS = os.path.join(os.path.expanduser('~'), 'vps2vpn')
+RECORDS = os.environ.get('V2V_RECORDS') or DEFAULT_RECORDS
 JOBS = {}
 # the whole remote install (upload, packages, cores); it normally takes 1-3 minutes, a slow VPS ten
 
@@ -152,9 +153,21 @@ def safe_url(url, schemes=None, host=None):
     return url
 
 
+def records_dir():
+    """Make sure the records folder exists. Only a folder this program creates, or its own default ~/vps2vpn,
+    gets this-user-only permissions: a V2V_RECORDS folder that already exists may be shared, and its permissions
+    are not ours to change (#341). The record files inside are still made private one by one."""
+    try:
+        os.makedirs(RECORDS)
+        created = True
+    except FileExistsError:
+        created = False
+    if created or os.path.normcase(os.path.abspath(RECORDS)) == os.path.normcase(os.path.abspath(DEFAULT_RECORDS)):
+        restrict(RECORDS)
+
+
 def save_record(host, rec, port=None):
-    os.makedirs(RECORDS, exist_ok=True)
-    restrict(RECORDS)
+    records_dir()
     if port is None and isinstance(rec, dict) and rec.get('ssh_port'):
         port = rec['ssh_port']
     p = record_path(host, port)
@@ -480,8 +493,7 @@ def known_host_name(host, port):
 
 
 def ssh_base(job):
-    os.makedirs(RECORDS, exist_ok=True)
-    restrict(RECORDS)
+    records_dir()
     kh = os.path.join(RECORDS, 'known_hosts')     # persisted per user, separate from ~/.ssh
     # -F none: ignore the user's own ssh config (it may route through proxies or have bad permissions)
     cmd = [ssh_program() or 'ssh', '-F', 'none', '-p', str(job['port']), '-o', 'StrictHostKeyChecking=accept-new', '-o', known_hosts_option(kh),

@@ -17,6 +17,7 @@ CLIENT = VAR + '/client'               # vps2vpn app installers offered to membe
 XRAY_CONFIG = ETC + '/xray.json'
 HY2_CONFIG = ETC + '/hysteria.json'
 TUIC_CONFIG = ETC + '/tuic.json'
+HY2_ACCOUNTS = ETC + '/hysteria-accounts.json'   # who may log in to Hysteria, read by the panel (hy2auth)
 NFT_FILE = ETC + '/nft-hop.nft'        # port-hopping rules, re-loaded at boot by NFT_UNIT
 NFT_UNIT = _root + '/etc/systemd/system/vps2vpn-nft.service'
 CERT_DIR = ETC + '/cert'
@@ -61,11 +62,17 @@ def write_atomic(path, data, mode=0o600, group=None):
     os.makedirs(parent, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix='.' + os.path.basename(path) + '.', suffix='.tmp', dir=parent)
     try:
+        # #343: hand the descriptor to a file object first, so a failing chmod still closes it.
         try:
-            os.fchmod(fd, mode)
-        except AttributeError:
-            os.chmod(tmp, mode)
-        with os.fdopen(fd, 'wb') as f:
+            f = os.fdopen(fd, 'wb')
+        except BaseException:
+            os.close(fd)
+            raise
+        with f:
+            try:
+                os.fchmod(f.fileno(), mode)
+            except AttributeError:
+                os.chmod(tmp, mode)
             f.write(data)
             f.flush()
             os.fsync(f.fileno())

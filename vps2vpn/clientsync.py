@@ -220,6 +220,33 @@ def held_version(folder):
     return best
 
 
+def _prune(folder, verified, log):
+    """Remove what an earlier sync brought in and a newer verified panel-managed build of the same platform/arch
+    slot supersedes: updating windows-amd64 must not delete an older windows-arm64 (or android-arm64) build, and
+    files put there by hand (not in the manifest) are never touched. A name leaves the manifest only once its
+    installer and .sig are both gone, so a removal that fails is tried again by the next sync (#337)."""
+    mine = _manifest(folder)
+    keep = []
+    for n in mine:
+        m = SELF_UPDATING.fullmatch(n)
+        if not m or _version(m.group(1)) >= verified.get(_slot(n, m), ()):
+            keep.append(n)
+            continue
+        gone = True
+        for p in (n, n + '.sig'):
+            try:
+                os.unlink(os.path.join(folder, p))
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                gone = False
+                log('client update: could not remove the old %s (%s); tried again later' % (p, e))
+        if not gone:
+            keep.append(n)
+    if len(keep) != len(mine):
+        _save_manifest(folder, keep)
+
+
 def sync(s, log=print, folder=None, api=RELEASE_API):
     """Fetch the latest client release when it is newer than the folder's. Returns the new version or None."""
     if not s.get('client_auto_update', True):
@@ -249,6 +276,7 @@ def sync(s, log=print, folder=None, api=RELEASE_API):
         # version) counts as here when this folder holds it signed at that version, however it is written
         # (1.0 = 1.0.0).
         have = {}
+        verified = {}           # per slot, the newest panel-managed build whose signature checks out
         mine = set(_manifest(folder))
         try:
             names = os.listdir(folder)
@@ -261,9 +289,12 @@ def sync(s, log=print, folder=None, api=RELEASE_API):
                     continue
                 slot = _slot(n, m)
                 have[slot] = max(have.get(slot, ()), _version(m.group(1)))
+                if n in mine:
+                    verified[slot] = max(verified.get(slot, ()), _version(m.group(1)))
         missing = {name for name, v in wanted.items()
                    if v == newest and have.get(_slot(name, SELF_UPDATING.fullmatch(name)), ()) < newest}
         if not missing:
+            _prune(folder, verified, log)       # retry a clean-up an earlier round could not finish (#337)
             return None
         os.makedirs(folder, exist_ok=True)
         published = []
@@ -307,22 +338,10 @@ def sync(s, log=print, folder=None, api=RELEASE_API):
             if failed:
                 raise OSError('no client installer could be downloaded')
             return None
-        # Remove only what an earlier sync brought in and this one superseded, per platform/arch slot:
-        # updating windows-amd64 must not delete an older windows-arm64 (or android-arm64) build.
-        mine = _manifest(folder)
-        renewed = {_slot(n, SELF_UPDATING.fullmatch(n)) for n in published}
-        keep = []
-        for n in mine:
+        for n in published:
             m = SELF_UPDATING.fullmatch(n)
-            if n in published or not m or _slot(n, m) not in renewed or _version(m.group(1)) >= newest:
-                keep.append(n)
-                continue
-            for p in (n, n + '.sig'):
-                try:
-                    os.unlink(os.path.join(folder, p))
-                except OSError:
-                    pass
-        _save_manifest(folder, keep + published)
+            verified[_slot(n, m)] = max(verified.get(_slot(n, m), ()), _version(m.group(1)))
+        _prune(folder, verified, log)
         version = SELF_UPDATING.fullmatch(published[0]).group(1)
         log('client %s from GitHub is now offered to members (%s)' % (version, ', '.join(published)))
         return version

@@ -95,14 +95,21 @@ def _record_error(errors, phase, error):
         errors.append(message)
 
 
-def latency(proxy=None, n=10, url=LATENCY_URL, timeout=10, errors=None, allow_redirects=True):
-    """Milliseconds for n fresh HTTPS requests. Returns {median, p90, min, fails}."""
+def latency(proxy=None, n=10, url=LATENCY_URL, timeout=10, errors=None, allow_redirects=True, expect_status=None):
+    """Milliseconds for n fresh HTTPS requests. Returns {median, p90, min, fails}.
+    With expect_status, any other final status (a 200 maintenance page, say) is a failed sample."""
     op, ms, fails = _opener(proxy, allow_redirects), [], 0
     for _ in range(n):
         t0 = time.perf_counter()
         try:
             with op.open(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
                 r.read()
+                status = r.status
+            if expect_status is not None and status != expect_status:
+                fails += 1
+                if errors is not None and 'latency: unexpected HTTP %d' % status not in errors:
+                    errors.append('latency: unexpected HTTP %d' % status)
+                continue
             ms.append((time.perf_counter() - t0) * 1000)
         except (OSError, http.client.HTTPException) as error:
             fails += 1
@@ -239,8 +246,9 @@ def run(proxy=None, quick=False, log=print, origin=None):
         'latency_source_id': 'controlled' if origin is not None else 'gstatic',
         'upload_source_id': 'controlled' if origin is not None else 'cloudflare'}}
     log('  latency…')
+    # #336: a controlled fixture's /generate_204 must answer exactly 204 (docs/protocol-research.md).
     out['latency'] = latency(proxy, n=5 if quick else 10, url=latency_url, errors=errors,
-                             allow_redirects=origin is None)
+                             allow_redirects=origin is None, expect_status=None if origin is None else 204)
     out['download_diagnostics'] = {}
     for streams in (1, 4):
         label = 'down_%d' % streams

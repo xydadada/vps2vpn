@@ -25,7 +25,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ['VPS2VPN_ROOT'] = ROOT
 os.environ['VPS2VPN_DEV'] = '1'
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from vps2vpn import abuse, certs, cores, db, monitor, paths, rules, subscription  # noqa: E402
+from vps2vpn import abuse, certs, cores, db, hy2auth, monitor, paths, rules, subscription  # noqa: E402
 
 BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 EXE = '.exe' if os.name == 'nt' else ''
@@ -256,7 +256,7 @@ def main():
     db.set_settings(public_host='127.0.0.1', reality_port=port, hy2_port=port, hy2_hop=False, reality_target=os.environ.get('V2V_E2E_TARGET', 'www.taobao.com'),  # must be reachable from this machine
                    
                     traffic_api_port=free_port(), hy2_stats_port=free_port(), panel_port=free_port(), setup_done=True,
-                    tuic_port=free_port(udp=True), tuic_api_port=free_port())
+                    tuic_port=free_port(udp=True), tuic_api_port=free_port(), hy2_auth_port=free_port())
     certs.ensure_self_signed('127.0.0.1')
     uid = db.add_user('tester')
     s, u = db.settings(), db.user(uid)
@@ -298,6 +298,12 @@ def main():
     r = subprocess.run([XRAY, 'x25519', '-i', s['reality_private_key']], capture_output=True, text=True)
     check('REALITY public key matches xray x25519', s['reality_public_key'] in r.stdout, 'derived from the stored private key')
     xray_server = start([XRAY, 'run', '-c', paths.XRAY_CONFIG], 'xray', env)
+    # Hysteria asks the panel's hy2auth listener who may log in (#222)
+    def write_hy2_accounts(users):
+        with open(paths.HY2_ACCOUNTS, 'w', encoding='utf-8') as f:
+            json.dump({'accounts': cores.hysteria_accounts(s, users)}, f)
+    write_hy2_accounts([u])
+    check('hy2auth listener started', hy2auth.start(s) is not None)
     hysteria_server = start([HY, 'server', '-c', paths.HY2_CONFIG, '--disable-update-check'], 'hysteria')
     check('xray server listening', wait_port(port), tail('xray', 3))
     time.sleep(1.5)
@@ -332,40 +338,27 @@ def main():
     r = subprocess.run([SINGBOX, 'check', '-c', sbh], capture_output=True, text=True, timeout=60)
     check('sing-box check accepts hopping + salamander', r.returncode == 0, (r.stdout + r.stderr).strip()[-200:])
 
-    # --- no active users must not put Hysteria into a restart loop or admit a former user
-    empty_hy = cores.hysteria_config(s, [])
-    empty_port = free_port(udp=True)
-    while empty_port == port:
-        empty_port = free_port(udp=True)
-    empty_stats = free_port()
-    empty_hy['listen'] = '127.0.0.1:%d' % empty_port
-    empty_hy['trafficStats']['listen'] = '127.0.0.1:%d' % empty_stats
-    empty_hy['acl']['geoip'] = os.path.join(ASSETS, 'geoip.dat')
-    empty_file = os.path.join(ROOT, 'hy-empty.json')
-    with open(empty_file, 'w', encoding='utf-8') as config:
-        json.dump(empty_hy, config)
-    empty_server = start([HY, 'server', '-c', empty_file, '--disable-update-check'], 'hysteria-empty')
-    check('Hysteria accepts zero active users', wait_port(empty_stats) and empty_server.poll() is None,
-          tail('hysteria-empty', 3))
-    empty_client_port = free_port()
-    outbound = dict(next(o for o in sb['outbounds'] if o['type'] == 'hysteria2'),
-                    server_port=empty_port)
-    empty_client_file = os.path.join(ROOT, 'hy-empty-client.json')
-    with open(empty_client_file, 'w', encoding='utf-8') as config:
+    # --- an account taken off the list is refused at its next login, by the same Hysteria process (#222)
+    hy_out = next(o for o in sb['outbounds'] if o['type'] == 'hysteria2')
+    hy_client_port = free_port()
+    hy_client_file = os.path.join(ROOT, 'hy-accounts-client.json')
+    with open(hy_client_file, 'w', encoding='utf-8') as config:
         json.dump({'log': {'level': 'warn'},
-                   'inbounds': [{'type': 'mixed', 'listen': '127.0.0.1', 'listen_port': empty_client_port}],
-                   'outbounds': [outbound], 'route': {'final': outbound['tag']}}, config)
-    empty_client = start([SINGBOX, 'run', '-c', empty_client_file], 'hysteria-empty-client')
-    client_ready = wait_port(empty_client_port)
+                   'inbounds': [{'type': 'mixed', 'listen': '127.0.0.1', 'listen_port': hy_client_port}],
+                   'outbounds': [hy_out], 'route': {'final': hy_out['tag']}}, config)
+    write_hy2_accounts([])
+    hy_client = start([SINGBOX, 'run', '-c', hy_client_file], 'hysteria-accounts-client')
+    client_ready = wait_port(hy_client_port)
     try:
-        fetch_via(empty_client_port)
+        fetch_via(hy_client_port)
         denied = False
     except (OSError, http.client.HTTPException):
         denied = True
-    check('empty Hysteria server refuses regular account credentials',
-          denied and client_ready and empty_client.poll() is None and empty_server.poll() is None)
-    empty_client.terminate()
-    empty_server.terminate()
+    check('Hysteria refuses an account no longer in the accounts list, without a restart',
+          denied and client_ready and hysteria_server.poll() is None, tail('hysteria', 3))
+    hy_client.terminate()
+    hy_client.wait(5)
+    write_hy2_accounts([u])
 
     # The no-node fail-closed subscriptions must also parse in real clients.
     # Structural JSON/YAML tests alone cannot catch invalid core schemas.

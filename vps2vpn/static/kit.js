@@ -102,7 +102,7 @@ const ERR_ZH=[
  [/^days must be/,'天数必须是 0–3650'],[/^prefix and a count/,'请填写名字前缀，数量 1–200'],[/^not a domain: (.*)$/,(m,a)=>'不是域名：'+a],
  [/^at most (\d+) domains/,(m,a)=>'每个列表最多 '+a+' 个域名'],[/^unknown action/,'不支持的操作'],
  [/^state must be ok, maintenance or congested/,'状态只能是正常、维护中或拥堵'],
- [/^until: expected/,'恢复时间的格式不对'],[/^until must be in the future/,'恢复时间要在现在之后、一年以内'],[/^note must be text/,'说明要填文字'],
+ [/^until: expected/,'恢复时间的格式不对'],[/^until: that local time does not exist/,'这个时间因为夏令时调整并不存在，请换一个时间'],[/^until must be in the future/,'恢复时间要在现在之后、一年以内'],[/^note must be text/,'说明要填文字'],
  [/^too many reports, wait a moment/,'发送过于频繁，请 2 分钟后再试'],[/^too many reports today/,'今天已发送 5 条，请明天再试'],
  [/^feedback is turned off/,'管理员未开启反馈功能'],[/^devices are turned off/,'管理员未开启设备管理'],[/^no such device/,'没有这台设备'],
  [/^too many new links, wait an hour/,'1 小时内更换链接次数过多，请稍后再试'],[/^no such feedback/,'这条反馈已不存在'],[/^answer: at most/,'回复最多 500 字'],[/^text: at most/,'最多 1000 个字'],

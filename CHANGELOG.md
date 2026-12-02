@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- Hysteria no longer restarts when an account changes: it asks the panel who may log in (loopback only), and a stopped account's connections are closed through Hysteria's kick. A restart used to stall every HY2 user for about 30 s (#222).
+  改账号不再重启 Hysteria：它向面板（只听本机）查询谁能登录，停用账号的连接用 Hysteria 的 kick 断开。以前每次重启会让所有 HY2 用户卡住约 30 秒（#222）。
+- Quota enforcement decides on fresh rows in one transaction (#172); an empty network sample no longer double-counts server traffic (#202).
+  配额调度在一个事务里按最新数据决定（#172）；空的网卡样本不再让服务器月流量重复累计（#202）。
+- Restore checks backups more strictly: true/false in number fields, unusable member password hashes, names differing only in case, broken invite trees, orphan requests, unusable invite codes (#319 #322 #324 #325 #327 #328 #332 #335).
+  恢复备份校验更严：数字字段里的 true/false、无效会员密码哈希、只差大小写的重名、坏的邀请树、孤儿申请、无法兑换的邀请码。
+- Members: invite-tree fixes for lifetime propagation, reparenting on delete, voided codes, bulk rotate, the admin invite list and request queue (#280 #301 #308–#311 #321 #323 #330).
+  会员：有效期向下传播、删号后改挂、作废邀请码、批量换链接、管理员邀请码列表和申请队列。
+- Security: 2FA replay is blocked across restarts (#307); speed-limit marks never collide (#291); kick memory is bounded without dropping live retries (#294 #317).
+  安全：2FA 验证码重启后也不能重放（#307）；限速标记不会撞车（#291）；硬踢记录有上限且不丢有效重试（#294 #317）。
+- Misc: write_atomic fd leak (#343), benchmark inputs and ports (#334 #336 #342), deployer records folder permissions (#341), maintenance end time and DST (#339 #340), client mirror cleanup (#337).
+  其他：write_atomic 句柄泄漏、测速工具输入和端口、部署器记录目录权限、维护结束时间和夏令时、客户端镜像清理。
+
 ## 0.2.54
 
 Fixes from the rest of the outside review issues and a second security review: logins, installs and upgrades, firewalls, cores, scheduled jobs, subscriptions and the client folder. The panel looks the same, apart from protocol headings and buttons that now wrap on narrow screens.

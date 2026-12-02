@@ -1,0 +1,196 @@
+"""Invite-tree bookkeeping, admin bulk actions and the request queue (issues #279-#330)."""
+import json
+import time
+import unittest
+from unittest import mock
+
+from tests import test_unit as tu
+from vps2vpn import db, devices, members, secure
+
+
+def mk(name, quota=0, **kv):
+    uid = db.add_user(name, quota)
+    if kv:
+        db.update_user(uid, **kv)
+    return db.user(uid)
+
+
+class WideTree(tu.Base):
+    def test_wide_tree_updates_every_shared_descendant_once(self):
+        # #330 / #321: the walk used list.pop(0); the result must stay the same with the O(1) queue.
+        root = mk('root', 1000)
+        kids = [mk('kid-%03d' % i, 1, invited_by=root['id'], invite_deduct=1)['id'] for i in range(300)]
+        free = mk('free', 1, invited_by=root['id'], invite_deduct=0)['id']      # not carved: not followed
+        grand = mk('grand', 1, invited_by=kids[-1], invite_deduct=1)['id']
+        db.update_user(root['id'], invited_by=grand, invite_deduct=1)          # a damaged chain that loops back
+        calls = []
+        real = db.update_user
+        with mock.patch.object(db, 'update_user', side_effect=lambda uid, **kv: (calls.append(uid), real(uid, **kv))):
+            updated = members.propagate_lifetime(root['id'], 2000000000)
+        self.assertEqual(sorted(updated), sorted(kids + [grand]))
+        self.assertEqual(sorted(calls), sorted(kids + [grand]))
+        self.assertEqual(db.user(kids[0])['expire_at'], 2000000000)
+        self.assertEqual(db.user(free)['expire_at'], 0)
+
+
+class UnlimitedInviterCodes(tu.Base):
+    def test_code_of_an_inviter_made_unlimited_shows_void_and_is_refused(self):
+        # #311: void_code read room=None (unlimited) as "fine" while _register refuses it.
+        uid = db.add_user('lim', 10)
+        code = members.create_invite('member', 3, 7, inviter=uid)
+        inv = db.invite_by_code(code['code'])
+        self.assertFalse(members.void_code(inv))
+        db.update_user(uid, quota_gb=0)
+        self.assertTrue(members.void_code(inv))
+        self.assertTrue(members.invite_view(inv, {})['void'])
+        with self.assertRaises(members.Refused):
+            members.register(code['code'], 'friend', 'goodpassword')
+        db.update_user(uid, quota_gb=10)                 # limited again with room: usable again
+        self.assertFalse(members.void_code(inv))
+        self.assertTrue(members.register(code['code'], 'friend', 'goodpassword'))
+        admin = db.invite_by_code(members.create_invite('admin', 5, 7)['code'])
+        self.assertFalse(members.void_code(admin))
+
+
+class Lists(tu.Base):
+    def test_a_live_admin_code_is_listed_behind_500_newer_ones(self):
+        # #301
+        live = members.create_invite('admin', 5, 30)
+        expired = members.create_invite('admin', 5, 1)
+        db.update_invite(expired['id'], valid_until=int(time.time()) - 10)
+        with db.transaction():
+            for i in range(500):
+                db.add_invite(code='USED%d' % i, kind='admin', quota_gb=1, max_uses=1, uses=1, status='used',
+                              valid_until=int(time.time()) + 86400)
+        listed = db.invites()
+        ids = [i['id'] for i in listed]
+        self.assertIn(live['id'], ids)
+        self.assertNotIn(expired['id'], ids)             # history beyond 500 is still cut
+        self.assertEqual(len(listed), 501)
+        self.assertEqual(ids, sorted(ids, reverse=True))
+        members.revoke_invite(live['id'])
+        self.assertNotIn(live['id'], [i['id'] for i in db.invites()])
+
+
+class SubFetch(tu.Base):
+    def test_fetches_from_one_old_snapshot_write_once(self):
+        # #323: every caller holding the same stale row passed the quiet-window check.
+        u = mk('fetcher', 10)
+        stale = db.user(u['id'])
+        self.assertTrue(db.record_sub_fetch(stale, 'clash', now=1000))
+        self.assertFalse(db.record_sub_fetch(stale, 'clash', now=1001))          # same app, same old snapshot
+        self.assertFalse(db.record_sub_fetch(stale, 'sing-box', now=1002))       # another app within 5 s
+        self.assertEqual((db.user(u['id'])['sub_fetched_at'], db.user(u['id'])['sub_ua']), (1000, 'clash'))
+        self.assertTrue(db.record_sub_fetch(stale, 'sing-box', now=1000 + db.SUB_FETCH_SWITCH))
+        self.assertTrue(db.record_sub_fetch(stale, 'sing-box', now=1005 + db.SUB_FETCH_QUIET))
+        self.assertEqual(db.user(u['id'])['sub_fetched_at'], 1005 + db.SUB_FETCH_QUIET)
+
+
+class DeleteReparent(tu.Base):
+    def life(self, uid):
+        u = db.user(uid)
+        return (u['invited_by'], u['expire_at'], u['expire_after_days'], u['reset_day'])
+
+    def test_reparented_invitees_take_the_new_inviters_lifetime(self):
+        # #308: delete_user moved the share to the grandparent but kept the deleted account's lifetime.
+        ea, eb = int(time.time()) + 90 * 86400, int(time.time()) + 10 * 86400
+        a = mk('del-a', 100, expire_at=ea, reset_day=1)['id']
+        b = mk('del-b', 30, invited_by=a, invite_deduct=10, expire_at=eb, reset_day=15)['id']
+        c = mk('del-c', 10, invited_by=b, invite_deduct=10, expire_at=eb, reset_day=15)['id']
+        d = mk('del-d', 5, invited_by=c, invite_deduct=5, expire_at=eb, reset_day=15)['id']
+        e = mk('del-e', 10, invited_by=b, invite_deduct=10, expire_at=eb, reset_day=15)['id']   # no share left
+        db.delete_user(b)
+        self.assertEqual(self.life(c), (a, ea, 0, 1))
+        self.assertEqual(self.life(d), (c, ea, 0, 1))
+        self.assertEqual(self.life(e), (0, eb, 0, 15))       # detached: keeps its own lifetime
+        self.assertNotEqual(db.user(c)['last_reset'], '')
+
+    def test_reparented_under_a_first_use_inviter(self):
+        a = mk('fu-a', 100, expire_after_days=30)['id']
+        b = mk('fu-b', 30, invited_by=a, invite_deduct=10, expire_after_days=7)['id']
+        c = mk('fu-c', 10, invited_by=b, invite_deduct=10, expire_after_days=7)['id']
+        db.delete_user(b)
+        self.assertEqual(self.life(c), (a, 0, 30, 0))
+
+
+class _Web(tu.Web):
+    pass
+
+
+for _name in [n for n in dir(tu.Web) if n.startswith('test')]:
+    setattr(_Web, _name, None)
+
+
+class Admin(_Web):
+    def setUp(self):
+        super().setUp()
+        db.set_settings(setup_done=True, admin_hash=secure.hash_password('REDACTED-password'))
+        status, body, _ = self.req('POST', self.pp + '/api/login', {'username': 'admin', 'password': 'REDACTED-password'})
+        self.assertEqual(status, 200, body)
+
+    def post(self, path, body):
+        status, data, _ = self.req('POST', self.pp + '/api/' + path, body)
+        self.assertEqual(status, 200, data)
+        return json.loads(data)
+
+    def test_bulk_rotate_forgets_devices_like_the_single_rotate(self):
+        # #310
+        one, two, other = (mk(n, 10) for n in ('rot-one', 'rot-two', 'keep'))
+        for u in (one, two, other):
+            for i in (1, 2):
+                devices.report(u, {'device_id': '00000000-0000-4000-8000-00000000000%d' % i, 'platform': 'windows'},
+                               '192.0.2.1')
+            self.assertEqual(len(devices.listing(u['id'])), 2)
+        self.post('users/%d/rotate' % one['id'], {})
+        self.post('users-bulk', {'action': 'rotate', 'ids': [two['id'], 999999]})
+        self.assertEqual(devices.listing(one['id']), [])
+        self.assertEqual(devices.listing(two['id']), [])
+        self.assertEqual(len(devices.listing(other['id'])), 2)
+        self.assertNotEqual(db.user(two['id'])['sub_token'], two['sub_token'])
+
+    def test_old_pending_request_stays_in_the_queue_and_the_badge_counts_all(self):
+        # #280
+        users = [mk('asker-%03d' % i, 10)['id'] for i in range(202)]
+        old = members.request_more(users[0], 5, 'old')
+        with db.transaction():
+            for uid in users[1:201]:
+                db.decide_request(db.add_request(uid, 1, ''), 'approved')
+        newest = members.request_more(users[201], 5, 'new')
+        status, body, _ = self.req('GET', self.pp + '/api/requests')
+        self.assertEqual(status, 200)
+        rows = json.loads(body)['requests']
+        pending = [r['id'] for r in rows if r['status'] == 'pending']
+        self.assertEqual(pending, [newest, old])
+        self.assertEqual(len(rows), 201)                 # both pending + the latest 200 (one of them pending)
+        status, body, _ = self.req('GET', self.pp + '/api/state')
+        self.assertEqual(json.loads(body)['pending_requests'], 2)
+        with self.assertRaises(members.Refused):          # one waiting request per member still holds
+            members.request_more(users[0], 5, 'again')
+
+    def lifetimes(self, *ids):
+        return [(db.user(i)['expire_at'], db.user(i)['expire_after_days']) for i in ids]
+
+    def test_first_use_days_reach_shared_invitees(self):
+        # #309: only expire_at changes were propagated; "N days from first use" keeps expire_at at 0.
+        a = mk('fu-a', 100)['id']
+        b = mk('fu-b', 20, invited_by=a, invite_deduct=20)['id']
+        c = mk('fu-c', 5, invited_by=b, invite_deduct=5)['id']
+        free = mk('fu-free', 5, invited_by=a, invite_deduct=0)['id']
+        self.post('users/%d/save' % a, {'expire_at': 0, 'expire_after_days': 30})
+        self.assertEqual(self.lifetimes(a, b, c, free), [(0, 30)] * 3 + [(0, 0)])
+        db.update_user(b, expire_at=2000000000, expire_after_days=0)     # b's own clock started first
+        db.update_user(c, expire_at=0, expire_after_days=30)
+        self.post('users/%d/save' % a, {'note': 'x', 'expire_at': 0, 'expire_after_days': 30})   # no change
+        self.assertEqual(self.lifetimes(b, c), [(2000000000, 0), (0, 30)])
+        self.post('users/%d/save' % a, {'expire_at': 0, 'expire_after_days': 60})
+        self.assertEqual(self.lifetimes(a, b, c), [(0, 60), (2000000000, 0), (0, 60)])
+        self.post('users/%d/save' % a, {'expire_at': 0, 'expire_after_days': 0})     # never
+        self.assertEqual(self.lifetimes(a, b, c), [(0, 0)] * 3)
+        self.post('users/%d/save' % a, {'expire_at': 2100000000, 'expire_after_days': 0})
+        self.assertEqual(self.lifetimes(b, c), [(2100000000, 0)] * 2)
+        self.post('users/%d/save' % a, {'expire_at': 0, 'expire_after_days': 7})     # a date back to first use
+        self.assertEqual(self.lifetimes(a, b, c), [(0, 7)] * 3)
+
+
+if __name__ == '__main__':
+    unittest.main()

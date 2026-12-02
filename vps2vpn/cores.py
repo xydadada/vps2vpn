@@ -64,17 +64,19 @@ def active_users():
         if u['throttled']:
             if here is None:
                 here = can_slow_here()
-            if not here:
+            # an id too large for a mark of its own cannot be held to its speed either (see shaper.markable)
+            if not here or not shaper.markable(u['id']):
                 continue
         out.append(u)
     return out
 
 
 def limits(users):
-    """{uid: Mbps} of the accounts held to a speed here, or {} where limits cannot be enforced."""
+    """{uid: Mbps} of the accounts held to a speed here, or {} where limits cannot be enforced. An account
+    whose id does not fit in a mark is left out, like every account on a server without limits."""
     if not users or not shaper.active():
         return {}
-    return {u['id']: db.limit_mbps(u) for u in users if db.limit_mbps(u) > 0}
+    return {u['id']: db.limit_mbps(u) for u in users if db.limit_mbps(u) > 0 and shaper.markable(u['id'])}
 
 
 def email(u):
@@ -159,13 +161,14 @@ def hysteria_config(s, users):
     # Hysteria cannot hold one account to a speed: limited accounts use Reality and TUIC instead (see shaper).
     # Only where Reality or TUIC can carry them: on a Hysteria-only server they keep Hysteria (unlimited), as the
     # subscription assumes (subscription.server_nodes).
-    held = limits(users) if (s['reality_enabled'] or s.get('tuic_enabled')) else {}
-    # With no enabled user the core must still start, but nobody may log in: one random placeholder account.
-    userpass = {email(u): u['hy2_pass'] for u in users if u['id'] not in held} or {'u0': _placeholder(s)}
     conf = {
         'listen': ':%d' % s['hy2_port'],
         'tls': {'cert': cert, 'key': key},
-        'auth': {'type': 'userpass', 'userpass': userpass},
+        # The accounts are not in this file: Hysteria asks the panel (hy2auth) at each login, so adding, stopping
+        # or rotating an account does not restart Hysteria. A restart costs every HY2 user ~30 s: the new process
+        # has a new stateless-reset key, so the apps cannot tell their old connection is gone and wait for its
+        # idle timeout (#222). Hysteria 2.14 has no setting to keep that key across restarts.
+        'auth': {'type': 'http', 'http': {'url': hy2_auth_url(s)}},
         'trafficStats': {'listen': '127.0.0.1:%d' % s['hy2_stats_port'], 'secret': s['stats_secret']},
         # Bigger receive windows than the defaults help on long, fast routes (e.g. China <-> US, ~200-300 ms).
         # Windows start at half their ceiling and grow (init < max), so idle connections stay cheap.
@@ -186,6 +189,47 @@ def hysteria_config(s, users):
     if doh:                      # otherwise Hysteria uses the system resolver
         conf['resolver'] = {'type': 'https', 'https': {'addr': doh[0][0] + ':443', 'timeout': '4s', 'sni': doh[0][1]}}
     return conf
+
+
+def hy2_auth_url(s):
+    """Where Hysteria asks who may log in: the panel's loopback-only listener (hy2auth). The path holds a secret
+    derived from stats_secret, so another local program cannot use it to test passwords."""
+    token = hashlib.sha256(('vps2vpn-hy2-auth:' + s['stats_secret']).encode()).hexdigest()[:32]
+    return 'http://127.0.0.1:%d/auth/%s' % (s.get('hy2_auth_port') or 10088, token)
+
+
+def hysteria_accounts(s, users):
+    """{auth string the app sends: stats id} of the accounts Hysteria lets in (written to paths.HY2_ACCOUNTS).
+    Hysteria cannot hold one account to a speed: limited accounts use Reality and TUIC instead (see shaper).
+    Only where Reality or TUIC can carry them: on a Hysteria-only server they keep Hysteria (unlimited), as the
+    subscription assumes (subscription.server_nodes). The app sends "u<id>:<password>" (subscription.nodes)."""
+    held = limits(users) if (s['reality_enabled'] or s.get('tuic_enabled')) else {}
+    return {'%s:%s' % (email(u), u['hy2_pass']): email(u) for u in users if u['id'] not in held and u['hy2_pass']}
+
+
+def hy2_kick_strays(s, timeout=2):
+    """Close the Hysteria connections of accounts no longer in paths.HY2_ACCOUNTS (stopped, deleted, slowed
+    down, new password). Hysteria's /kick closes one connection of an id at its next packet and is then
+    forgotten (extras/trafficlogger/http.go LogTraffic), so this runs after each account change and every
+    minute (jobs.Scheduler) until /online no longer lists the id. Returns the ids kicked; [] on any error."""
+    from . import hy2auth
+    allowed = set(hy2auth.accounts().values())
+    base = 'http://127.0.0.1:%d' % s['hy2_stats_port']
+    hdr = {'Authorization': s['stats_secret']}
+    try:
+        with urllib.request.urlopen(urllib.request.Request(base + '/online', headers=hdr), timeout=timeout) as r:
+            online = json.loads(r.read(1 << 20))
+        if not isinstance(online, dict):
+            return []
+        strays = sorted(k for k in online if isinstance(k, str) and k not in allowed)
+        if strays:
+            req = urllib.request.Request(base + '/kick', data=json.dumps(strays).encode(), method='POST',
+                                         headers=dict(hdr, **{'Content-Type': 'application/json'}))
+            with urllib.request.urlopen(req, timeout=timeout):
+                pass
+        return strays
+    except (OSError, ValueError):
+        return []
 
 
 def tuic_config(s, users):
@@ -243,7 +287,8 @@ def write_configs(s=None, errors=None, changed=None):
     group = 'vps2vpn'
     for path, data, on in ((paths.XRAY_CONFIG, xray_config(s, users), s['reality_enabled']),
                            (paths.HY2_CONFIG, hysteria_config(s, users), s['hy2_enabled']),
-                           (paths.TUIC_CONFIG, tuic_config(s, users), s['tuic_enabled'])):
+                           (paths.TUIC_CONFIG, tuic_config(s, users), s['tuic_enabled']),
+                           (paths.HY2_ACCOUNTS, {'accounts': hysteria_accounts(s, users)}, s['hy2_enabled'])):
         if not on:
             continue
         text = json.dumps(data, indent=2, ensure_ascii=False) + '\n'
@@ -275,7 +320,8 @@ def write_configs(s=None, errors=None, changed=None):
         if hook is not None:
             hook(path, True)
         try:
-            paths.write_atomic(path, text, 0o640, group)
+            # the accounts list is read by the panel only (hy2auth), not by the core's group
+            paths.write_atomic(path, text, 0o600 if path == paths.HY2_ACCOUNTS else 0o640, group)
         except BaseException:
             if hook is not None:
                 hook(path, False)
@@ -623,6 +669,10 @@ def _apply(s, force):
                         _pre_restore.discard(unit)
                     if unit == TUIC_UNIT:
                         _tuic.forget_accounts()
+    # Hysteria reads its accounts at each login (hy2auth): an account that left the list is cut off here
+    # instead of by a restart. Not needed when Hysteria was just (re)started.
+    if s['hy2_enabled'] and HY2_UNIT not in start and (force or paths.HY2_ACCOUNTS in changed):
+        hy2_kick_strays(s)
     # after the cores: they now mark exactly the accounts these classes are for
     # A host that cannot shape at all (no tc / IFB, a container) is reported by the health check
     # ("limits_unsupported"); retrying would never help there, so only a failure that can pass counts.
