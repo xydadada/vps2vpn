@@ -198,7 +198,12 @@ def handle_sync(s, body, base_url=''):
         w['reason'] = 'remote' if not w['enabled'] else ''
         if w['enabled'] and w['expire_at'] and now >= w['expire_at']:
             w['enabled'], w['reason'] = 0, 'expired'
-    with _node_lock, db.transaction():
+    # #316: an account that leaves takes its stored usage as its last count, so whatever the cores counted since
+    # the last collection is stored first, and no collection runs until it is deleted. Lock order: the cores'
+    # traffic lock, then _node_lock, then the database (a restore takes them in that order too).
+    from . import cores
+    leaving = any(u['remote_id'] and u['remote_id'] not in wanted for u in db.users())
+    with (cores.counted_up() if leaving else contextlib.nullcontext()), _node_lock, db.transaction():
         s = db.settings()
         if not secure.hmac_eq(authenticated_key, s['node_key']):
             raise PermissionError('bad node key')
@@ -237,20 +242,29 @@ def handle_sync(s, body, base_url=''):
         gone = {}
         acked = set(_settlement_acks(body))
         owner = master_id or s['node_master_id']
-        settlements = [x for x in s['node_settlements'] if x.get('master_id') == owner and x.get('id') not in acked]
+        settlements = [x for x in s['node_settlements'] if x.get('master_id') == owner and x.get('id') not in acked
+                       and now - x.get('at', 0) < SETTLE_DAYS * 86400]
         for rid, u in list(mine.items()):
             if rid not in wanted:
                 if u['used_up'] or u['used_down']:
+                    if len(settlements) >= SETTLE_MAX:
+                        # #302: the list is full of counts not confirmed yet, and dropping one would lose it. This
+                        # account is switched off and kept instead (reported as usual) and leaves in a later sync,
+                        # once the main server has confirmed some.
+                        if u['enabled'] or u['disabled_reason'] != 'remote':
+                            db.update_user(u['id'], enabled=0, disabled_reason='remote')
+                            u.update(enabled=0, disabled_reason='remote')
+                            changed = True
+                        continue
                     gone[str(rid)] = [u['used_up'], u['used_down']]
                     settlements.append({'id': secrets.token_hex(16), 'master_id': owner, 'rid': rid,
                                         'up': u['used_up'], 'down': u['used_down'], 'at': int(now)})
                 db.delete_user(u['id'])
                 del mine[rid]
                 changed = True
-        settlements = [x for x in settlements if now - x.get('at', 0) < SETTLE_DAYS * 86400][-SETTLE_MAX:]
         if settlements != s['node_settlements']:
             db.set_settings(node_settlements=settlements)
-        if body.get('release') is True and not wanted:
+        if body.get('release') is True and not wanted and not mine:
             # the main server removed this one: nothing of it is left here, so this server is free again
             if s['node_master'] or s['node_master_id']:
                 db.set_settings(node_master='', node_master_id='')
@@ -273,9 +287,10 @@ def handle_sync(s, body, base_url=''):
 
 # --- main-server side ---------------------------------------------------------------------
 class SyncError(RuntimeError):
-    def __init__(self, msg, status=0):
+    def __init__(self, msg, status=0, body=None):
         super().__init__(msg)
         self.status = status       # the node's HTTP answer, 0 when it was not reached
+        self.body = body           # that answer's JSON object, if it was one
 
 
 def _resolve_public_node_targets(host, port):
@@ -405,8 +420,38 @@ def _validate_sync_answer(ans):
     return ans
 
 
+class _Deadline:
+    """A whole request's time limit (#282). The socket timeout only bounds each single read: a node that keeps
+    sending a byte now and then would hold the round (and every server after it) for as long as it likes. When
+    the time is up this shuts the connection's socket down, which ends any read in progress."""
+
+    def __init__(self, conn, seconds):
+        self.conn, self.expired = conn, False
+        self._timer = threading.Timer(max(0.0, seconds), self._fire)
+        self._timer.daemon = True
+
+    def _fire(self):
+        self.expired = True
+        sock = self.conn.sock
+        if sock is not None:
+            try:
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)  # the plain socket's: leaves the TLS state alone
+            except (OSError, TypeError):    # already closed
+                pass
+
+    def __enter__(self):
+        self._timer.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._timer.cancel()
+
+
 def _request(server, body, timeout=15):
-    """POST to the node's sync endpoint over HTTPS with the pinned certificate. Returns (answer, pin)."""
+    """POST to the node's sync endpoint over HTTPS with the pinned certificate. Returns (answer, pin).
+    `timeout` limits the whole request, both certificate attempts included."""
+    deadline = time.monotonic() + timeout
+    late = 'node took longer than %d s to answer' % timeout
     url = urllib.parse.urlsplit(server['url'])
     try:
         port = url.port or 443
@@ -426,50 +471,60 @@ def _request(server, body, timeout=15):
             ctx.verify_mode = ssl.CERT_NONE
         else:
             ctx = ssl.create_default_context()      # a certificate any browser would trust
-        conn = http.client.HTTPSConnection(url.hostname, port, context=ctx, timeout=timeout)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise SyncError(late)
+        conn = http.client.HTTPSConnection(url.hostname, port, context=ctx, timeout=left)
+        limit = _Deadline(conn, left)
         if targets is not None:
             # Retain the original hostname for SNI and CA hostname verification.
             conn._create_connection = lambda _address, dial_timeout, source_address=None: (
                 _connect_node_targets(targets, dial_timeout, source_address))
         try:
-            conn.connect()
-            der = conn.sock.getpeercert(True)
-            got = hashlib.sha256(der).hexdigest()
-            if attempt == 'pin' and got != pin:
-                conn.close()
-                continue                             # maybe it renewed to a trusted certificate: try that
-            conn.request('POST', url.path + '/api/node/sync', body=payload,
-                         headers={'Content-Type': 'application/json', 'X-V2V': '1',
-                                  'Authorization': 'Bearer ' + server['key']})
-            r = conn.getresponse()
-            # one byte past the limit tells a complete answer from a cut one: a cut answer can still be valid
-            # JSON (an object that simply ends early), so it must be refused, not parsed
-            data = r.read(SYNC_ANSWER_MAX + 1)
-            if len(data) > SYNC_ANSWER_MAX:
-                raise SyncError('node sync response is too large (over %d MiB)' % (SYNC_ANSWER_MAX >> 20))
-            if r.status != 200:
-                # A proxy or a broken node can return valid JSON that is not an
-                # object ([], null, "error"). It must still become SyncError:
-                # callers catch only that type to keep other nodes syncing.
+            with limit:
+                conn.connect()
+                der = conn.sock.getpeercert(True)
+                got = hashlib.sha256(der).hexdigest()
+                if attempt == 'pin' and got != pin:
+                    conn.close()
+                    continue                             # maybe it renewed to a trusted certificate: try that
+                conn.request('POST', url.path + '/api/node/sync', body=payload,
+                             headers={'Content-Type': 'application/json', 'X-V2V': '1',
+                                      'Authorization': 'Bearer ' + server['key']})
+                r = conn.getresponse()
+                # one byte past the limit tells a complete answer from a cut one: a cut answer can still be valid
+                # JSON (an object that simply ends early), so it must be refused, not parsed
+                data = r.read(SYNC_ANSWER_MAX + 1)
+                if limit.expired:
+                    raise SyncError(late)       # what came before the cut can still look like a whole answer
+                if len(data) > SYNC_ANSWER_MAX:
+                    raise SyncError('node sync response is too large (over %d MiB)' % (SYNC_ANSWER_MAX >> 20))
+                if r.status != 200:
+                    # A proxy or a broken node can return valid JSON that is not an
+                    # object ([], null, "error"). It must still become SyncError:
+                    # callers catch only that type to keep other nodes syncing.
+                    try:
+                        response_body = secure.loads_json(data)
+                    except ValueError:
+                        response_body = None
+                    why = response_body.get('error') if isinstance(response_body, dict) else None
+                    if not isinstance(why, str) or not why:
+                        why = data[:120].decode('utf-8', 'replace')
+                    raise SyncError('node answered %d: %s' % (r.status, why[:200]), r.status,
+                                    response_body if isinstance(response_body, dict) else None)
                 try:
-                    response_body = secure.loads_json(data)
-                except ValueError:
-                    response_body = None
-                why = response_body.get('error') if isinstance(response_body, dict) else None
-                if not isinstance(why, str) or not why:
-                    why = data[:120].decode('utf-8', 'replace')
-                raise SyncError('node answered %d: %s' % (r.status, why[:200]), r.status)
-            try:
-                answer = secure.loads_json(data)
-            except ValueError as e:
-                raise SyncError('node sync response is not valid JSON: %s' % e)
-            return _validate_sync_answer(answer), got
+                    answer = secure.loads_json(data)
+                except ValueError as e:
+                    raise SyncError('node sync response is not valid JSON: %s' % e)
+                return _validate_sync_answer(answer), got
         except ssl.SSLError as e:
+            if limit.expired:
+                raise SyncError(late)
             if attempt == 'public':
                 raise SyncError('certificate changed and is not publicly trusted (%s); remove and re-add the server'
                                 % e.reason)
         except (OSError, ValueError, http.client.HTTPException) as e:
-            raise SyncError('%s: %s' % (type(e).__name__, e))
+            raise SyncError(late if limit.expired else '%s: %s' % (type(e).__name__, e))
         finally:
             conn.close()
     raise SyncError('certificate does not match; remove and re-add the server')
@@ -511,8 +566,27 @@ def server_rate(server):
     return float(rate) if db.valid_rate(rate) else 1.0
 
 
-def _apply_sync_answer(server, ans, got_pin, log=print):
-    """Apply a node's sync response to `server` and record traffic deltas in DB."""
+BILLED_DAYS = SETTLE_DAYS + 2   # outlives any settlement a node still keeps (its clock may differ a little)
+BILLED_MAX = 50000
+
+
+def _billed_record(server):
+    """Settlement ids already billed from this server, with when (#304). `settled` only holds the ids the node
+    still sends, to ack them; this one outlives the node's own list, so a node restored from a backup made
+    before our ack reached it (its old settlements are back) is acked again, not billed twice."""
+    rec = server.get('billed')
+    now = time.time()
+    out = {k: v for k, v in rec.items()
+           if isinstance(k, str) and _SETTLE_ID.fullmatch(k) and type(v) is int and now - v < BILLED_DAYS * 86400} \
+        if isinstance(rec, dict) else {}
+    if len(out) > BILLED_MAX:
+        out = dict(sorted(out.items(), key=lambda kv: kv[1])[-BILLED_MAX:])
+    return out
+
+
+def _apply_sync_answer(server, ans, got_pin, log=print, sent=None):
+    """Apply a node's sync response to `server` and record traffic deltas in DB. `sent`: the ids of the accounts
+    the request gave it (default: what it would be given now)."""
     _validate_sync_answer(ans)
     known = db.user_ids()
     old_seen = server.get('seen') or {}
@@ -525,7 +599,12 @@ def _apply_sync_answer(server, ans, got_pin, log=print):
         except (TypeError, ValueError, OverflowError):
             continue
     old_idmap = server.get('idmap') or {}
-    new_idmap = ans.get('idmap') or {}
+    # #277: a node counts only the accounts we gave it. One it was never given gets no baseline here, so nothing
+    # it reports for it is ever billed; one it was given and still holds (switched off, #302) keeps its own.
+    if sent is None:
+        sent = {x['id'] for x in _pushed(server)} if 'id' in server else known
+    sent = set(sent)
+    new_idmap = {k: v for k, v in (ans.get('idmap') or {}).items() if int(k) in sent or k in seen}
     rate = server_rate(server)
     deltas = []
 
@@ -538,12 +617,15 @@ def _apply_sync_answer(server, ans, got_pin, log=print):
     # that left; its plain traffic entry is then not billed a second time.
     settles = ans.get('settlements')
     settled = set(server.get('settled') or [])
+    billed = _billed_record(server)
     seen_now, settled_rids = set(), set()
     for x in settles or []:
         seen_now.add(x['id'])
-        if x['id'] in settled:
+        if x['id'] in settled or x['id'] in billed:
+            settled.add(x['id'])            # acked again: a node restored from a backup may send an old one
             continue
         settled.add(x['id'])
+        billed[x['id']] = int(time.time())
         uid, rid_key = int(x['rid']), x['rid']
         settled_rids.add(rid_key)
         if uid in known and rid_key in seen:
@@ -554,8 +636,6 @@ def _apply_sync_answer(server, ans, got_pin, log=print):
             seen[rid_key] = (0, 0)
         else:
             seen.pop(rid_key, None)
-    if settles is not None:
-        server['settled'] = sorted(settled & seen_now)
     for rid, pair in (ans.get('traffic') or {}).items():
         try:
             uid = int(rid)
@@ -604,8 +684,17 @@ def _apply_sync_answer(server, ans, got_pin, log=print):
     if deltas:
         # The shared DB writer also guards local core traffic and duplicates.
         db.add_traffic_many(deltas)
+    # Only now, with the bill written: an ack (or any other change to `server`) made before a write that fails
+    # would be saved by the caller's error path and tell the node to drop a count that was never billed (#281).
+    if settles is not None:
+        server['settled'] = sorted(settled & seen_now)
+        server['billed'] = billed
     server.update(info=ans.get('info') or {}, idmap=new_idmap, seen=seen, health=ans.get('health') or {},
                   version=ans.get('version', ''), last_ok=int(time.time()), error='', fail_count=0, pin=got_pin)
+    if 'rate_next' in server:           # #285: a new rate starts from this answer's counts
+        rate_next = server.pop('rate_next')
+        if db.valid_rate(rate_next):
+            server['rate'] = float(rate_next)
 
 
 def _record_sync_error(server, e):
@@ -639,6 +728,7 @@ def sync_one(server, s=None, log=print):
         gen = _generation[0]
         payload = {'master': s['node_name'] or 'main', 'master_id': s['install_id'], 'users': _pushed(server),
                    'settled_ack': list(server.get('settled') or [])}
+        sent = [x['id'] for x in payload['users']]
     try:
         ans, got_pin = _request(server, payload)
         with _lock:
@@ -647,7 +737,7 @@ def sync_one(server, s=None, log=print):
                 server['error'] = 'data was restored meanwhile'
                 return False
             with db.transaction():
-                _apply_sync_answer(server, ans, got_pin, log)
+                _apply_sync_answer(server, ans, got_pin, log, sent)
     except (SyncError, OverflowError) as e:
         alert = None
         with _lock:
@@ -673,8 +763,14 @@ def _release_body(s):
 
 def _freed_there(e):
     """403: its join code was renewed there, which deletes our accounts. 409: another main server took it
-    over, and its first sync replaced our accounts. Either way nothing of ours is left to delete."""
-    return isinstance(e, SyncError) and e.status in (403, 409)
+    over, and its first sync replaced our accounts. Either way nothing of ours is left to delete. Only the
+    answers vps2vpn itself gives count (#278): a proxy or firewall in front of it saying 403 or 409 has
+    deleted nothing, and the server must stay on the waiting list."""
+    if not isinstance(e, SyncError) or not isinstance(e.body, dict):
+        return False
+    if e.status == 403:
+        return e.body.get('error') == 'bad node key'
+    return e.status == 409 and e.body.get('conflict') is True
 
 
 def _release_leaving(log=print):
@@ -706,8 +802,16 @@ def _release_leaving(log=print):
             if err is None:
                 try:
                     with db.transaction():
-                        _apply_sync_answer(target, ans, got_pin, log)
-                        db.set_settings(servers_leaving=rest)
+                        _apply_sync_answer(target, ans, got_pin, log, sent=())
+                        if ans['idmap']:
+                            # #302: it still keeps some (switched off) until it has room for their last counts
+                            target['error'] = 'still releasing %d accounts' % len(ans['idmap'])
+                            db.set_settings(servers_leaving=cur)
+                        else:
+                            db.set_settings(servers_leaving=rest)
+                    if ans['idmap']:
+                        _leave_next[rec['id']] = 0
+                        continue
                     _leave_next.pop(rec['id'], None)
                     log('removed server %s was told: the accounts it got from here are deleted there' % rec['name'])
                     continue
@@ -749,13 +853,13 @@ def _sync_all(log):
         try:
             ans, got_pin = _request(srv, dict(payload, users=pushed, settled_ack=list(srv.get('settled') or [])))
             _validate_sync_answer(ans)
-            results.append((srv['id'], srv.get('url'), ans, got_pin, None))
+            results.append((srv['id'], srv.get('url'), ans, got_pin, None, [x['id'] for x in pushed]))
         except SyncError as e:
-            results.append((srv['id'], srv.get('url'), None, '', e))
+            results.append((srv['id'], srv.get('url'), None, '', e, ()))
     # Persist traffic + updated server state atomically per-server so a crash never double-counts
     # and concurrent removals/restores are never clobbered.
     alerts = []
-    for sid, surl, ans, got_pin, err in results:
+    for sid, surl, ans, got_pin, err, sent in results:
         with _lock:
             if _generation[0] != gen:
                 log('server sync answers dropped: the data was restored meanwhile')
@@ -774,7 +878,7 @@ def _sync_all(log):
                         if alert:
                             alerts.append(alert)
                     else:
-                        _apply_sync_answer(target, ans, got_pin, log)
+                        _apply_sync_answer(target, ans, got_pin, log, sent)
                     db.set_settings(servers=cur_servers)
             except (SyncError, OverflowError) as e:
                 # The failed transaction rolled back all traffic writes.
@@ -851,25 +955,33 @@ def _check_server_host(hostname):
 def add_server(code, name=''):
     j = parse_join_code(code)
     _check_server_host(urllib.parse.urlsplit(j['url']).hostname)
-    with _lock:
-        s = db.settings()
-        gen = _generation[0]
-    if any(x['url'] == j['url'] for x in s['servers']):
-        raise ValueError('that server is already added')
-    server = {'id': secrets.token_hex(4), 'name': unique_name(name or j['name'], s), 'url': j['url'], 'key': j['key'],
-              'pin': j['pin'], 'enabled': True, 'info': {}, 'idmap': {}, 'seen': {}, 'added_at': int(time.time())}
-    if not sync_one(server, s):
-        raise ValueError('cannot reach that server: %s' % server['error'])
-    with _lock:
-        if _generation[0] != gen:
-            raise ValueError('data was restored while adding the server; please try again')
-        s2 = db.settings()
-        if any(x['url'] == j['url'] for x in s2['servers']):
+    # one sync round at a time (#290): a waiting release of the same server must not bill from the old
+    # baselines it hands over here as well
+    with _round_lock:
+        with _lock:
+            s = db.settings()
+            gen = _generation[0]
+        if any(x['url'] == j['url'] for x in s['servers']):
             raise ValueError('that server is already added')
-        server['name'] = unique_name(name or j['name'], s2)
-        db.set_settings(servers=s2['servers'] + [server],
-                        servers_leaving=[x for x in s2['servers_leaving'] if x['url'] != j['url']])
-    return server
+        server = {'id': secrets.token_hex(4), 'name': unique_name(name or j['name'], s), 'url': j['url'], 'key': j['key'],
+                  'pin': j['pin'], 'enabled': True, 'info': {}, 'idmap': {}, 'seen': {}, 'added_at': int(time.time())}
+        # #290: added again while it still waits to be told it was removed: it still has the accounts it got from
+        # here, so their counts go on from the old baselines (and rate) instead of starting again unbilled.
+        old = next((x for x in s['servers_leaving'] if x['url'] == j['url']), None)
+        if old:
+            server.update({k: old[k] for k in ('idmap', 'seen', 'settled', 'billed', 'rate') if k in old})
+        if not sync_one(server, s):
+            raise ValueError('cannot reach that server: %s' % server['error'])
+        with _lock:
+            if _generation[0] != gen:
+                raise ValueError('data was restored while adding the server; please try again')
+            s2 = db.settings()
+            if any(x['url'] == j['url'] for x in s2['servers']):
+                raise ValueError('that server is already added')
+            server['name'] = unique_name(name or j['name'], s2)
+            db.set_settings(servers=s2['servers'] + [server],
+                            servers_leaving=[x for x in s2['servers_leaving'] if x['url'] != j['url']])
+        return server
 
 
 def remove_server(sid, log=print):
@@ -902,24 +1014,35 @@ def remove_server(sid, log=print):
                     # billing its last traffic and taking it out are one commit: a crash between them must
                     # neither bill it twice (a retried release) nor drop the bill (#194)
                     with db.transaction():
-                        _apply_sync_answer(srv, ans, got_pin, log)
-                        db.set_settings(servers=[x for x in db.settings()['servers'] if x['id'] != sid])
-                        db.forget_server(sid)
-                    return True
+                        _apply_sync_answer(srv, ans, got_pin, log, sent=())
+                        if not ans['idmap']:
+                            db.set_settings(servers=[x for x in db.settings()['servers'] if x['id'] != sid])
+                            db.forget_server(sid)
+                            return True
+                        # #302: it keeps some accounts (switched off) until its list of last counts has room;
+                        # the release is repeated next round, with our ack, until none is left
+                        _take_out(srv, sid, 'still releasing %d accounts' % len(ans['idmap']), retry=0)
+                    return False
                 except (SyncError, OverflowError) as e:
                     why = str(e)[:200]
                     log('server %s was not told it is removed (%s); trying again until it answers' % (srv['name'], e))
-            cur = db.settings()
-            changes = {'servers': [x for x in cur['servers'] if x['id'] != sid]}
-            if srv and not released:
-                keep = {k: srv[k] for k in ('id', 'name', 'url', 'key', 'pin', 'idmap', 'seen', 'settled', 'rate') if k in srv}
-                keep.update(removed_at=int(time.time()), error=why)
-                changes['servers_leaving'] = [x for x in cur['servers_leaving'] if x['id'] != sid] + [keep]
-                _leave_next[sid] = time.monotonic() + LEAVE_RETRY
-            with db.transaction():
-                db.set_settings(**changes)
-                db.forget_server(sid)
+            _take_out(srv if not released else None, sid, why)
     return released
+
+
+def _take_out(srv, sid, why, retry=LEAVE_RETRY):
+    """Take server `sid` out of the list. With `srv` it waits in servers_leaving to be told again."""
+    cur = db.settings()
+    changes = {'servers': [x for x in cur['servers'] if x['id'] != sid]}
+    if srv:
+        keep = {k: srv[k] for k in ('id', 'name', 'url', 'key', 'pin', 'idmap', 'seen', 'settled', 'billed',
+                                    'rate') if k in srv}
+        keep.update(removed_at=int(time.time()), error=why)
+        changes['servers_leaving'] = [x for x in cur['servers_leaving'] if x['id'] != sid] + [keep]
+        _leave_next[sid] = time.monotonic() + retry
+    with db.transaction():
+        db.set_settings(**changes)
+        db.forget_server(sid)
 
 
 def forget_leaving(sid):
@@ -943,6 +1066,7 @@ def leaving_view(s):
 
 
 def update_server(sid, **kv):
+    wake = False
     with _lock:
         servers = db.settings()['servers']
         for x in servers:
@@ -950,12 +1074,22 @@ def update_server(sid, **kv):
                 if 'name' in kv:
                     x['name'] = unique_name(str(kv['name']), db.settings(), sid) if str(kv['name']).strip() else x['name']
                 if 'enabled' in kv:
+                    wake = x.get('enabled', True) != bool(kv['enabled'])
                     x['enabled'] = bool(kv['enabled'])
                 if 'rate' in kv:
                     if not db.valid_rate(kv['rate']):
                         raise ValueError('traffic rate must be 0-100')
-                    x['rate'] = float(kv['rate'])
+                    # #285: what it carried since its last answer was used at the old rate. The new one counts
+                    # from the next answer on (asked for right away), not for those bytes too.
+                    x.pop('rate_next', None)
+                    if x.get('seen') and float(kv['rate']) != server_rate(x):
+                        x['rate_next'] = float(kv['rate'])
+                        wake = True
+                    else:
+                        x['rate'] = float(kv['rate'])
         db.set_settings(servers=servers)
+    if wake:
+        sync_soon()             # #287: a pause switches its accounts off there: tell it now, not in a minute
 
 
 def view(s):
@@ -965,7 +1099,8 @@ def view(s):
         info = x.get('info') or {}
         out.append({'id': x['id'], 'name': x['name'], 'host': info.get('public_host') or urllib.parse.urlsplit(x['url']).hostname,
                     'enabled': x.get('enabled', True), 'last_ok': x.get('last_ok', 0), 'error': x.get('error', ''),
-                    'version': x.get('version', ''), 'health': x.get('health') or {}, 'rate': server_rate(x),
+                    'version': x.get('version', ''), 'health': x.get('health') or {},
+                    'rate': float(x['rate_next']) if db.valid_rate(x.get('rate_next')) else server_rate(x),
                     'protocols': [p for p, k in (('reality', 'reality_enabled'), ('hy2', 'hy2_enabled'), ('tuic', 'tuic_enabled'))
                                   if info.get(k)], 'users': len(x.get('idmap') or {})})
     return out
