@@ -97,7 +97,35 @@ def forget_quota_alerts(uid):
 
 def enforce(now=None):
     """Turn users off/on according to quota, expiry and reset day. Returns True if cores need new configs."""
+    events = []
+    pending_alerts = set()
+
+    def defer(fn, *args, **kwargs):
+        key = kwargs.get('key')
+        if key is not None:
+            if key in pending_alerts:
+                return
+            pending_alerts.add(key)
+        events.append((fn, args, kwargs))
+
     with _enforce_lock:
+        try:
+            main_slow = cores.can_slow_here(db.settings())
+        except Exception:
+            main_slow = False
+        # Probing may take seconds. Read account state only afterwards, and keep its decisions atomic.
+        changed = _enforce_current(now, main_slow, defer)
+    for fn, args, kwargs in events:
+        try:
+            fn(*args, **kwargs)
+        except Exception:
+            # Reporting failure must not hide committed changes from the core reconciliation caller.
+            pass
+    return changed
+
+
+def _enforce_current(now, main_slow, defer):
+    with db.transaction():
         changed = False
         users = db.users()
         by_id = {u['id']: u for u in users}
@@ -109,7 +137,7 @@ def enforce(now=None):
         # subscription.nodes). With none it stops as before.
         try:
             st = db.settings()
-            main_slow = cores.can_slow_here(st)
+            main_slow = main_slow and bool(st['reality_enabled'] or st.get('tuic_enabled'))
             slow_servers = [x['id'] for x in st.get('servers') or []
                             if x.get('enabled', True) and cluster.server_can_slow(x.get('info'))]
         except Exception:
@@ -129,7 +157,7 @@ def enforce(now=None):
             fresh = db.user(u['id'])
             if fresh:
                 u.update(fresh)
-            log('%s was changed meanwhile; left as it is now' % u['name'])
+            defer(log, '%s was changed meanwhile; left as it is now' % u['name'])
             return False
         # Usually one pass; quota shared down an invite tree may need one more per level (stops when nothing moves).
         for _pass in range(max(2, min(len(users), 32))):
@@ -140,7 +168,7 @@ def enforce(now=None):
                     # so an expired account stops even while the main server is unreachable.
                     if u['enabled'] and u['expire_at'] and t_now >= u['expire_at'] and \
                             switch(u, enabled=0, disabled_reason='expired'):
-                        log('disabled %s (expired; main server account)' % u['name'])
+                        defer(log, 'disabled %s (expired; main server account)' % u['name'])
                         pass_changed = True
                     continue
                 if u['expire_after_days'] and not u['expire_at'] and (u['used_up'] + u['used_down'] > 0
@@ -155,13 +183,13 @@ def enforce(now=None):
                         if cid in by_id:
                             by_id[cid]['expire_at'] = u['expire_at']
                             by_id[cid]['expire_after_days'] = 0
-                    log('%s used the account for the first time; expires in %d days' % (u['name'], days))
+                    defer(log, '%s used the account for the first time; expires in %d days' % (u['name'], days))
                 device_due = not u['enabled'] and u['disabled_reason'] == 'devices' and t_now >= u['paused_until']
                 action, month = reset_action(u, now)
                 if action == 'reset':
                     db.update_user(u['id'], used_up=0, used_down=0, last_reset=month, extra_gb=0)
                     u.update(used_up=0, used_down=0, last_reset=month, extra_gb=0)
-                    log('monthly reset: %s' % u['name'])
+                    defer(log, 'monthly reset: %s' % u['name'])
                 elif action == 'mark':
                     db.update_user(u['id'], last_reset=month)
                     u.update(last_reset=month)
@@ -180,35 +208,35 @@ def enforce(now=None):
                     u.update(throttled=slow)
                     pass_changed = True
                     if slow:
-                        log('slowed %s down to %g Mbps (quota used up)' % (u['name'], u['throttle_mbps']))
-                        notify.send('%s used up %g GB: slowed down to %g Mbps / %s 流量已用完，已降速到 %g Mbps' % (
+                        defer(log, 'slowed %s down to %g Mbps (quota used up)' % (u['name'], u['throttle_mbps']))
+                        defer(notify.send, '%s used up %g GB: slowed down to %g Mbps / %s 流量已用完，已降速到 %g Mbps' % (
                             u['name'], quota, u['throttle_mbps'], u['name'], u['throttle_mbps']),
                             # with the quota: a top-up that runs out again in the same period is told again
                             key='slow-%d-%s-%g' % (u['id'], u['last_reset'] or 'total', quota), every=40 * 86400)
                     elif not reason:
-                        log('full speed again: %s' % u['name'])
+                        defer(log, 'full speed again: %s' % u['name'])
                 if device_due:
                     if reason:
                         if switch(u, enabled=0, disabled_reason=reason, paused_until=0):
-                            log('device pause over: %s (now disabled: %s)' % (u['name'], reason))
+                            defer(log, 'device pause over: %s (now disabled: %s)' % (u['name'], reason))
                     elif switch(u, enabled=1, disabled_reason='', paused_until=0):
-                        log('device pause over: %s' % u['name'])
+                        defer(log, 'device pause over: %s' % u['name'])
                         pass_changed = True
                     continue
                 # not on a slowed-down account: it was just told its quota is used up, not that 80% is
                 if u['quota_gb'] and u['enabled'] and not reason and not slow and \
                         u['used_up'] + u['used_down'] >= 0.8 * quota * (1 << 30):
-                    notify.send('%s has used 80%% of %g GB / %s 已用掉 80%% 流量' % (u['name'], quota, u['name']),
+                    defer(notify.send, '%s has used 80%% of %g GB / %s 已用掉 80%% 流量' % (u['name'], quota, u['name']),
                                 key=quota_alert_key(u, quota, t_now), every=40 * 86400)
                 if u['enabled'] and reason and switch(u, enabled=0, disabled_reason=reason):
-                    log('disabled %s (%s)' % (u['name'], reason))
-                    notify.send('%s paused: %s / %s 已停用（%s）' % (u['name'], reason, u['name'],
+                    defer(log, 'disabled %s (%s)' % (u['name'], reason))
+                    defer(notify.send, '%s paused: %s / %s 已停用（%s）' % (u['name'], reason, u['name'],
                                                                  '流量用完' if reason == 'quota' else '已到期'),
                                 key='off-%d-%s' % (u['id'], reason), every=86400)
                     pass_changed = True
                 elif not u['enabled'] and u['disabled_reason'] in ('quota', 'expired') and not reason and \
                         switch(u, enabled=1, disabled_reason=''):
-                    log('re-enabled %s' % u['name'])
+                    defer(log, 're-enabled %s' % u['name'])
                     pass_changed = True
             if pass_changed:
                 changed = True
