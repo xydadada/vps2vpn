@@ -184,13 +184,28 @@ def for_member(uid, mark_seen=True, auth_guard=None):
 
 
 def mark_seen(uid, ids, auth_guard=None):
-    """The app showed these replies: only now are they read (#221). Ids of other accounts are ignored."""
-    ids = [i for i in ids if type(i) is int and 0 < i <= db.MAX_SQLITE_INT][:50]
+    """The app showed these replies: only now are they read (#221). Ids of other accounts are ignored.
+    An item may be {"id": n, "answered_at": t}, the reply the app actually showed: then a newer reply the admin
+    wrote meanwhile stays unread (#329). A plain id (older apps) marks whatever reply is there."""
+    ok = lambda v: type(v) is int and 0 < v <= db.MAX_SQLITE_INT
+    items = []
+    for i in ids:
+        if ok(i):
+            items.append((i, None))
+        elif isinstance(i, dict) and ok(i.get('id')) and ok(i.get('answered_at')):
+            items.append((i['id'], i['answered_at']))
+    items = items[:50]
     with db.transaction() as c:
         if auth_guard is not None:
             auth_guard()
-        return sum(c.execute('UPDATE feedback SET seen=1 WHERE user_id=? AND id=? AND seen=0', (uid, i)).rowcount
-                   for i in ids)
+        n = 0
+        for fid, at in items:
+            if at is None:
+                n += c.execute('UPDATE feedback SET seen=1 WHERE user_id=? AND id=? AND seen=0', (uid, fid)).rowcount
+            else:
+                n += c.execute('UPDATE feedback SET seen=1 WHERE user_id=? AND id=? AND seen=0 AND answered_at=?',
+                               (uid, fid, at)).rowcount
+        return n
 
 
 def unread(uid):
@@ -245,8 +260,9 @@ def admin_act(fid, action, answer=''):
                 raise Refused('text required')
             if len(text) > ANSWER_MAX:
                 raise Refused('answer: at most %d characters' % ANSWER_MAX)
-            c.execute("UPDATE feedback SET status='done', answer=?, answered_at=?, seen=0 WHERE id=?",
-                      (text, int(time.time()), fid))
+            # answered_at is the reply's version (#329): a new reply always gets a later one, even in the same second
+            c.execute("UPDATE feedback SET status='done', answer=?, answered_at=MAX(?, COALESCE(answered_at, 0) + 1), "
+                      'seen=0 WHERE id=?', (text, int(time.time()), fid))
         elif action == 'done':
             c.execute("UPDATE feedback SET status='done' WHERE id=?", (fid,))
         elif action == 'reopen':
