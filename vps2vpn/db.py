@@ -238,6 +238,7 @@ DEFAULTS = {
     'traffic_api_port': 10085,
     'hy2_stats_port': 10086,
     'tuic_api_port': 10087,
+    'hy2_auth_port': 10088,     # loopback: Hysteria asks the panel who may log in (hy2auth)
     # Member centre: people log in with their own name and password, see usage, ask for more, invite friends
     'member_path': '',          # secret URL prefix of the member centre (separate from the admin panel)
     'member_enabled': True,

@@ -485,7 +485,10 @@ class Subscriptions(Base):
         x = cores.xray_config(s, [u])
         self.assertEqual(x['inbounds'][0]['settings']['clients'][0]['email'], 'u%d' % uid)
         h = cores.hysteria_config(s, [u])
-        self.assertEqual(h['auth']['userpass'], {'u%d' % uid: u['hy2_pass']})
+        self.assertEqual(h['auth'], {'type': 'http', 'http': {'url': cores.hy2_auth_url(s)}})
+        # the app sends u<id>:<password> (as in the subscription) and is counted under u<id>
+        self.assertEqual(cores.hysteria_accounts(s, [u]), {'u%d:%s' % (uid, u['hy2_pass']): 'u%d' % uid})
+        self.assertEqual(c['proxies'][0]['password'], 'u%d:%s' % (uid, u['hy2_pass']))
         # TUIC: same credentials as the user's other protocols, pinned like Hysteria while self-signed
         tu = c['proxies'][2]
         self.assertEqual((tu['type'], tu['uuid'], tu['password'], tu['port']), ('tuic', u['uuid'], u['hy2_pass'], s['tuic_port']))

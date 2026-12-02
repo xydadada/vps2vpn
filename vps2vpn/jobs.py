@@ -536,6 +536,7 @@ def change_port(line, firewall_failed=None):
         taken = {s['panel_port'], s['reality_port'] if proto == 'tcp' else 0,
                  s['hy2_port'] if proto == 'udp' else 0, s['tuic_port'] if proto == 'udp' else 0,
                  s.get('traffic_api_port', 10085), s.get('hy2_stats_port', 10086), s.get('tuic_api_port', 10087),
+                 s.get('hy2_auth_port', 10088),
                  80, 443}
         lo, hi = system.parse_range(s['hy2_hop_range']) if proto == 'udp' and s['hy2_hop'] else (0, -1)
         for _ in range(200):
@@ -1005,6 +1006,8 @@ class Scheduler:
         if changed:
             self.apply_owed, self.apply_at = True, 0.0
         traffic_due = self.due('traffic', 60)
+        if traffic_due and paths.LIVE and s['hy2_enabled']:
+            cores.hy2_kick_strays(s)     # a stopped account's other HY2 connections (one closes per kick)
         if traffic_due and paths.LIVE and device_limits(s):
             self.apply_owed, self.apply_at = True, 0.0
         if self.apply_owed and time.monotonic() >= self.apply_at:

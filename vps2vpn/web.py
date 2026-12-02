@@ -2903,6 +2903,8 @@ def serve(port=None, host='::'):
         httpd = Server((host, port), Handler, tls)
     except OSError:
         httpd = Server(('0.0.0.0', port), Handler, tls)    # no IPv6 on this machine
+    from . import hy2auth
+    hy2auth.start(s, jobs.log)         # Hysteria asks it who may log in (#222)
     sched = jobs.Scheduler()
     sched.start()
     stopping = threading.Event()
