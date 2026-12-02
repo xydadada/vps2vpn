@@ -594,8 +594,15 @@ def record_sub_fetch(u, ua, now=None):
     quiet = SUB_FETCH_QUIET if u.get('sub_ua', '') == ua else SUB_FETCH_SWITCH
     if 0 <= now - int(u.get('sub_fetched_at') or 0) < quiet:
         return False
-    x('UPDATE users SET sub_fetched_at=?, sub_ua=? WHERE id=?', (now, ua, u['id']))
-    return True
+    # `u` was read when the request began; another fetch may have written since. Check again against the row
+    # in the same statement, so concurrent fetches with one old snapshot write once.
+    with _lock:
+        cur = connect().execute(
+            "UPDATE users SET sub_fetched_at=:now, sub_ua=:ua WHERE id=:id AND NOT ("
+            ":now - COALESCE(sub_fetched_at, 0) >= 0 AND :now - COALESCE(sub_fetched_at, 0) < "
+            "CASE WHEN COALESCE(sub_ua, '') = :ua THEN :quiet ELSE :switch END)",
+            {'now': now, 'ua': ua, 'id': u['id'], 'quiet': SUB_FETCH_QUIET, 'switch': SUB_FETCH_SWITCH})
+        return cur.rowcount == 1
 
 
 def rotate_user(uid, by_link=False):
@@ -641,13 +648,21 @@ def delete_user(uid):
                 # or an expired one would take it and leave a live one charged to nobody.
                 live = not (ch['expire_at'] and ch['expire_at'] <= now)
                 return live and (bool(ch['enabled']) or ch['disabled_reason'] in ('quota', 'devices'))
+            moved = []
             for ch in sorted(children, key=lambda ch: not charged(ch)):
                 ded = min(max(0.0, float(ch['invite_deduct'] or 0)), rem)
                 rem = max(0.0, rem - ded)
                 if ded > 0:
                     c.execute('UPDATE users SET invited_by=?, invite_deduct=? WHERE id=?', (parent, ded, ch['id']))
+                    moved.append(ch['id'])
                 else:
                     c.execute('UPDATE users SET invited_by=0, invite_deduct=0 WHERE id=?', (ch['id'],))
+            if moved:
+                # now carved from `parent`: they share its lifetime and reset schedule (#308)
+                from . import members        # members imports db
+                inviter = user(parent)
+                for cid in moved:
+                    members.inherit_lifetime(cid, inviter)
         else:
             c.execute('UPDATE users SET invited_by=0, invite_deduct=0 WHERE invited_by=?', (uid,))
         rep_row = c.execute("SELECT value FROM settings WHERE key='line_reports'").fetchone()
@@ -785,9 +800,14 @@ INVITE_COLS = ('id', 'code', 'kind', 'inviter', 'quota_gb', 'expire_days', 'rese
 REQUEST_COLS = ('id', 'user_id', 'add_gb', 'reason', 'status', 'answer', 'created_at', 'decided_at', 'asked_gb')
 
 
-def invites(inviter=None):
+def invites(inviter=None, now=None):
     if inviter is None:
-        return [dict(r) for r in q('SELECT * FROM invites ORDER BY id DESC LIMIT 500')]
+        # Every code that still works, then the latest 500 of the rest: a live code older than 500 used or
+        # expired ones must stay listed, or the admin can neither see nor revoke it.
+        now = time.time() if now is None else now
+        return [dict(r) for r in q(
+            "SELECT * FROM invites WHERE status='unused' AND valid_until>? AND uses<max_uses "
+            'UNION SELECT * FROM (SELECT * FROM invites ORDER BY id DESC LIMIT 500) ORDER BY id DESC', (now,))]
     return [dict(r) for r in q('SELECT * FROM invites WHERE inviter=? ORDER BY id DESC LIMIT 100', (inviter,))]
 
 
@@ -835,6 +855,18 @@ def requests(user_id=None, status=None):
         sql += ' AND status=?'
         args.append(status)
     return [dict(r) for r in q(sql + ' ORDER BY id DESC LIMIT 200', args)]
+
+
+def request_queue():
+    """The admin's list: every pending request, then the latest 200 of the rest. A pending one older than 200
+    answered ones must stay listed, or it can never be approved from the panel."""
+    return [dict(r) for r in q(
+        "SELECT * FROM requests WHERE status='pending' "
+        'UNION SELECT * FROM (SELECT * FROM requests ORDER BY id DESC LIMIT 200) ORDER BY id DESC')]
+
+
+def pending_requests():
+    return q("SELECT COUNT(*) FROM requests WHERE status='pending'")[0][0]
 
 
 def request_by_id(rid):

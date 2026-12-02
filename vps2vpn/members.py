@@ -7,6 +7,7 @@ Two kinds of invite codes, each usable `max_uses` times before it runs out:
            invitee is active, the inviter's effective quota shrinks by that amount. An inviter always
            keeps at least 1 GB, unlimited accounts cannot carve, and a member may have at most 5 live codes.
 """
+import collections
 import functools
 import re
 import secrets
@@ -196,38 +197,76 @@ def capacity(u, now=None):
     return None if room is None else max(0.0, round(room, 3))
 
 
-def propagate_lifetime(uid, new_expire_at, new_reset_day=None):
-    """Propagate expiry (and optionally reset_day) to all descendants carved from uid."""
+def _inherited(child, fields, after_days, new_reset_day, label):
+    """The lifetime fields one shared invitee takes from the account above it."""
+    out = dict(fields)
+    if after_days is not None:
+        if not after_days:
+            # "never" from now on: an invitee's own first-use clock only stood in for the inviter's, which now
+            # never starts, so it goes too
+            out.update(expire_at=0, expire_after_days=0)
+        elif not out.get('expire_at', child['expire_at']):
+            # N days from first use, not started here yet: the new N. One whose own clock already runs keeps
+            # its date until the inviter's starts and replaces it (enforce -> propagate_lifetime).
+            out['expire_after_days'] = after_days
+    if new_reset_day and int(new_reset_day) != child['reset_day']:
+        out['last_reset'] = label
+    return out
+
+
+def propagate_lifetime(uid, new_expire_at, new_reset_day=None, new_expire_after_days=None):
+    """Propagate expiry (and optionally reset_day) to all descendants carved from uid.
+
+    `new_expire_after_days` is the "N days from first use" of an account without an end date yet
+    (0 = never ends); pass it only when that account's expire_at is 0. Returns the ids changed."""
     fields = {}
     if new_expire_at is not None:
         fields['expire_at'] = int(new_expire_at)
         if int(new_expire_at):
             fields['expire_after_days'] = 0
+            new_expire_after_days = None
     if new_reset_day is not None:
         fields['reset_day'] = int(new_reset_day)
-    if not fields:
+    after_days = None if new_expire_after_days is None else int(new_expire_after_days)
+    if not fields and after_days is None:
         return []
     updated = []
     label = clock.label_after_change(new_reset_day) if new_reset_day else ''
     with db.transaction():
         by_inviter = invitee_index(db.invite_tree(uid))
-        queue = [uid]
+        queue = collections.deque([uid])     # popleft is O(1); list.pop(0) made a wide tree O(n^2) under the lock
         visited = {uid}
         while queue:
-            cur = queue.pop(0)
+            cur = queue.popleft()
             for child in by_inviter.get(cur, ()):
                 cid = child['id']
                 if cid in visited:
                     continue
                 visited.add(cid)
                 if child.get('invite_deduct', 0) > 0:
-                    child_fields = dict(fields)
-                    if new_reset_day and int(new_reset_day) != child['reset_day']:
-                        child_fields['last_reset'] = label
-                    db.update_user(cid, **child_fields)
-                    updated.append(cid)
+                    child_fields = _inherited(child, fields, after_days, new_reset_day, label)
+                    if child_fields:
+                        db.update_user(cid, **child_fields)
+                        updated.append(cid)
                     queue.append(cid)
     return updated
+
+
+def inherit_lifetime(uid, inviter):
+    """`uid` was just put under `inviter` (its own inviter was deleted): it and the accounts carved from it take
+    the inviter's lifetime and reset schedule, as an account registered with the inviter's code would."""
+    exp = int(inviter['expire_at'] or 0)
+    after = None if exp else int(inviter.get('expire_after_days') or 0)
+    reset = int(inviter['reset_day'] or 0)
+    label = clock.label_after_change(reset) if reset else ''
+    with db.transaction():
+        child = db.user(uid)
+        if not child:
+            return []
+        fields = {'expire_at': exp, 'expire_after_days': 0} if exp else {}
+        fields['reset_day'] = reset
+        db.update_user(uid, **_inherited(child, fields, after, reset, label))
+        return [uid] + propagate_lifetime(uid, exp or None, reset, after)
 
 
 def _num(v, low, high, label, integer=False):
@@ -384,7 +423,8 @@ def register_and_session(code, name, password, now=None):
 
 
 def void_code(inv, now=None):
-    """A usable member code that would be refused now: the inviter has no room left to honour it."""
+    """A usable member code that would be refused now: the inviter has no room left to honour it, or is
+    unlimited now (an unlimited account cannot share quota)."""
     now = time.time() if now is None else now
     if inv['kind'] != 'member' or not _live(inv, now):
         return False
@@ -392,7 +432,8 @@ def void_code(inv, now=None):
     if not inviter or not _active(inviter, now):
         return True
     room = _room(inviter, now, keep=0.0)
-    return room is not None and room < -1e-9
+    # The same test as _register: an inviter made unlimited since cannot carve a share, so the code is refused.
+    return room is None or room < -1e-9
 
 
 def invite_view(inv, names, register_url=''):
@@ -418,7 +459,7 @@ def request_more(uid, add_gb, reason):
         raise Refused('this account has no traffic limit')
     add_gb = _num(add_gb, 1, 10000, 'extra quota (GB)')
     reason = str(reason or '').strip()[:300]
-    if any(r['status'] == 'pending' for r in db.requests(uid)):
+    if db.requests(uid, 'pending'):
         raise Refused('you already have a request waiting; the admin will answer it first')
     rid = db.add_request(uid, add_gb, reason)
     db.add_event('request', uid, '%s asks for +%g GB' % (u['name'], add_gb))
