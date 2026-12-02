@@ -7,6 +7,7 @@ Two kinds of invite codes, each usable `max_uses` times before it runs out:
            invitee is active, the inviter's effective quota shrinks by that amount. An inviter always
            keeps at least 1 GB, unlimited accounts cannot carve, and a member may have at most 5 live codes.
 """
+import collections
 import functools
 import re
 import secrets
@@ -211,10 +212,10 @@ def propagate_lifetime(uid, new_expire_at, new_reset_day=None):
     label = clock.label_after_change(new_reset_day) if new_reset_day else ''
     with db.transaction():
         by_inviter = invitee_index(db.invite_tree(uid))
-        queue = [uid]
+        queue = collections.deque([uid])     # popleft is O(1); list.pop(0) made a wide tree O(n^2) under the lock
         visited = {uid}
         while queue:
-            cur = queue.pop(0)
+            cur = queue.popleft()
             for child in by_inviter.get(cur, ()):
                 cid = child['id']
                 if cid in visited:
