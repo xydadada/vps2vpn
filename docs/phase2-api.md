@@ -149,7 +149,7 @@ CREATE TABLE IF NOT EXISTS feedback (
 - 会员中心网页的反馈框只发文字，`client` 是 `{"platform": "web", "version": "web"}`。
 - **回执（0.2.55 起，`api/me` 的 `features.feedback_receipts` 为 true 时可用）**：
   - POST 可带 `request_id`（小写 UUID，客户端为每条反馈生成一次并保存）。同一账号再用同一个 `request_id` 发，返回第一次那条的 `{"ok": true, "id": ...}`，不再入库，也不算频率限制。用于响应丢失后的重试（#207）。
-  - `GET api/feedback?peek=1` 只读不标记已读；客户端真正显示了回复后，再 `POST api/feedback/seen`，正文 `{"ids": [123, 124]}`（最多 50 个，不是本账号的 id 会被忽略）。新客户端应改发 `{"ids": [{"id": 123, "answered_at": 1764600000}]}`，`answered_at` 取 peek 里那条回复的值：管理员在这期间又回复了的话，新回复保持未读（#329）。，返回 `{"ok": true, "marked": n}`。这样回复在响应丢失时不会被提前算成已读（#221）。不带 `peek` 的 GET 行为不变，旧客户端照常使用。
+  - `GET api/feedback?peek=1` 只读不标记已读；客户端真正显示了回复后，再 `POST api/feedback/seen`，正文 `{"ids": [123, 124]}`（最多 50 个，不是本账号的 id 会被忽略）。`api/me` 的 `features.feedback_seen_versions` 为 true 时（#329 起），客户端应改发 `{"ids": [{"id": 123, "answered_at": 1764600000}]}`（没有这个标志的面板会忽略这种写法，只能发纯 id），`answered_at` 取 peek 里那条回复的值：管理员在这期间又回复了的话，新回复保持未读（#329）。，返回 `{"ok": true, "marked": n}`。这样回复在响应丢失时不会被提前算成已读（#221）。不带 `peek` 的 GET 行为不变，旧客户端照常使用。
 
 例子：
 

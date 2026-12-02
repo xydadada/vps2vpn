@@ -534,6 +534,7 @@ class FeedbackOverHttps(OverHttps):
         self.assertEqual((st, d['code']), (400, 'bad_request'))
         st, d = self.j('GET', self.me)
         self.assertIs(d['features']['feedback_receipts'], True)
+        self.assertIs(d['features']['feedback_seen_versions'], True)
         st, _ = self.j('POST', '/adm/api/login', {'username': 'admin', 'password': 'adminpassword'})
         self.assertEqual([x['id'] for x in self.j('GET', '/adm/api/feedback')[1]['items']], [fid])
         self.j('POST', '/adm/api/feedback/%d/answer' % fid, {'answer': 'ok'})
