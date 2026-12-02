@@ -382,7 +382,8 @@ def register_and_session(code, name, password, now=None):
 
 
 def void_code(inv, now=None):
-    """A usable member code that would be refused now: the inviter has no room left to honour it."""
+    """A usable member code that would be refused now: the inviter has no room left to honour it, or is
+    unlimited now (an unlimited account cannot share quota)."""
     now = time.time() if now is None else now
     if inv['kind'] != 'member' or not _live(inv, now):
         return False
@@ -390,7 +391,8 @@ def void_code(inv, now=None):
     if not inviter or not _active(inviter, now):
         return True
     room = _room(inviter, now, keep=0.0)
-    return room is not None and room < -1e-9
+    # The same test as _register: an inviter made unlimited since cannot carve a share, so the code is refused.
+    return room is None or room < -1e-9
 
 
 def invite_view(inv, names, register_url=''):

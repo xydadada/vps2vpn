@@ -33,5 +33,24 @@ class WideTree(tu.Base):
         self.assertEqual(db.user(free)['expire_at'], 0)
 
 
+class UnlimitedInviterCodes(tu.Base):
+    def test_code_of_an_inviter_made_unlimited_shows_void_and_is_refused(self):
+        # #311: void_code read room=None (unlimited) as "fine" while _register refuses it.
+        uid = db.add_user('lim', 10)
+        code = members.create_invite('member', 3, 7, inviter=uid)
+        inv = db.invite_by_code(code['code'])
+        self.assertFalse(members.void_code(inv))
+        db.update_user(uid, quota_gb=0)
+        self.assertTrue(members.void_code(inv))
+        self.assertTrue(members.invite_view(inv, {})['void'])
+        with self.assertRaises(members.Refused):
+            members.register(code['code'], 'friend', 'goodpassword')
+        db.update_user(uid, quota_gb=10)                 # limited again with room: usable again
+        self.assertFalse(members.void_code(inv))
+        self.assertTrue(members.register(code['code'], 'friend', 'goodpassword'))
+        admin = db.invite_by_code(members.create_invite('admin', 5, 7)['code'])
+        self.assertFalse(members.void_code(admin))
+
+
 if __name__ == '__main__':
     unittest.main()
