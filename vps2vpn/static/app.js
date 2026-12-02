@@ -1254,7 +1254,10 @@ async function drawServers() {
     const sync = () => { note.disabled = until.disabled = st.value === 'ok'; }; st.onchange = sync; sync();
     const b = h('button', {class: 'btn sm'}, icon('check'), t('save'));
     b.onclick = async () => { if (!current()) return; b.disabled = true;
-      try { await api('node-status', {id: x.id, state: st.value, note: note.value, until_local: st.value === 'ok' ? '' : until.value}); if (!current()) return; toast(t('saved')); redraw(); }
+      // an end time left as shown goes back as the stored timestamp: re-reading the minute-only text would drop its
+      // seconds and, in an hour that happens twice (daylight saving), could pick the other one (#340)
+      const kept = st.value !== 'ok' && x.until && until.value === (x.until_local || '');
+      try { await api('node-status', {id: x.id, state: st.value, note: note.value, until_local: kept || st.value === 'ok' ? '' : until.value, until: kept ? x.until : 0}); if (!current()) return; toast(t('saved')); redraw(); }
       catch (e) { if (current()) err(e); b.disabled = false; } };
     return h('div', {class: 'stack', style: 'gap:6px'}, h('b', null, x.name + (x.id === 'main' ? t('st_this') : '')),
       h('div', {class: 'form-grid g3'}, field(t('st_state'), st), field(t('st_note'), note), field(t('st_until'), until)), h('div', null, b));
