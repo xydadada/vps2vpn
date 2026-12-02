@@ -1000,6 +1000,7 @@ def leaving_view(s):
 
 
 def update_server(sid, **kv):
+    paused = False
     with _lock:
         servers = db.settings()['servers']
         for x in servers:
@@ -1007,12 +1008,15 @@ def update_server(sid, **kv):
                 if 'name' in kv:
                     x['name'] = unique_name(str(kv['name']), db.settings(), sid) if str(kv['name']).strip() else x['name']
                 if 'enabled' in kv:
+                    paused = x.get('enabled', True) != bool(kv['enabled'])
                     x['enabled'] = bool(kv['enabled'])
                 if 'rate' in kv:
                     if not db.valid_rate(kv['rate']):
                         raise ValueError('traffic rate must be 0-100')
                     x['rate'] = float(kv['rate'])
         db.set_settings(servers=servers)
+    if paused:
+        sync_soon()             # #287: pausing switches its accounts off there, so tell it now, not in a minute
 
 
 def view(s):

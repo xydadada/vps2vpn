@@ -214,6 +214,19 @@ class MainBillsItOnce(tu.Base):
             cluster.sync_all(log=_quiet)                                 # the next round bills it
         self.assertEqual(self._used(), 2 * GB)
 
+    def test_pausing_a_server_syncs_it_now(self):
+        """#287: a pause switches its accounts off there, which only a sync does: wake the loop."""
+        db.set_settings(servers=[self.server])
+        cluster._wake.clear()
+        cluster.update_server(SID, name='Osaka')
+        self.assertFalse(cluster._wake.is_set())
+        cluster.update_server(SID, enabled=False)
+        self.assertTrue(cluster._wake.is_set())
+        cluster._wake.clear()
+        cluster.update_server(SID, enabled=True)
+        self.assertTrue(cluster._wake.is_set())
+        cluster._wake.clear()
+
     def test_malformed_settlements_are_refused(self):
         for bad in ('x', [{'id': 'z' * 32, 'rid': '1', 'up': 0, 'down': 0}],
                     [{'id': 'a' * 32, 'rid': '01', 'up': 0, 'down': 0}],
