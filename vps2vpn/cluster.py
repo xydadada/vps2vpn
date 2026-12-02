@@ -901,25 +901,33 @@ def _check_server_host(hostname):
 def add_server(code, name=''):
     j = parse_join_code(code)
     _check_server_host(urllib.parse.urlsplit(j['url']).hostname)
-    with _lock:
-        s = db.settings()
-        gen = _generation[0]
-    if any(x['url'] == j['url'] for x in s['servers']):
-        raise ValueError('that server is already added')
-    server = {'id': secrets.token_hex(4), 'name': unique_name(name or j['name'], s), 'url': j['url'], 'key': j['key'],
-              'pin': j['pin'], 'enabled': True, 'info': {}, 'idmap': {}, 'seen': {}, 'added_at': int(time.time())}
-    if not sync_one(server, s):
-        raise ValueError('cannot reach that server: %s' % server['error'])
-    with _lock:
-        if _generation[0] != gen:
-            raise ValueError('data was restored while adding the server; please try again')
-        s2 = db.settings()
-        if any(x['url'] == j['url'] for x in s2['servers']):
+    # one sync round at a time (#290): a waiting release of the same server must not bill from the old
+    # baselines it hands over here as well
+    with _round_lock:
+        with _lock:
+            s = db.settings()
+            gen = _generation[0]
+        if any(x['url'] == j['url'] for x in s['servers']):
             raise ValueError('that server is already added')
-        server['name'] = unique_name(name or j['name'], s2)
-        db.set_settings(servers=s2['servers'] + [server],
-                        servers_leaving=[x for x in s2['servers_leaving'] if x['url'] != j['url']])
-    return server
+        server = {'id': secrets.token_hex(4), 'name': unique_name(name or j['name'], s), 'url': j['url'], 'key': j['key'],
+                  'pin': j['pin'], 'enabled': True, 'info': {}, 'idmap': {}, 'seen': {}, 'added_at': int(time.time())}
+        # #290: added again while it still waits to be told it was removed: it still has the accounts it got from
+        # here, so their counts go on from the old baselines (and rate) instead of starting again unbilled.
+        old = next((x for x in s['servers_leaving'] if x['url'] == j['url']), None)
+        if old:
+            server.update({k: old[k] for k in ('idmap', 'seen', 'settled', 'billed', 'rate') if k in old})
+        if not sync_one(server, s):
+            raise ValueError('cannot reach that server: %s' % server['error'])
+        with _lock:
+            if _generation[0] != gen:
+                raise ValueError('data was restored while adding the server; please try again')
+            s2 = db.settings()
+            if any(x['url'] == j['url'] for x in s2['servers']):
+                raise ValueError('that server is already added')
+            server['name'] = unique_name(name or j['name'], s2)
+            db.set_settings(servers=s2['servers'] + [server],
+                            servers_leaving=[x for x in s2['servers_leaving'] if x['url'] != j['url']])
+        return server
 
 
 def remove_server(sid, log=print):

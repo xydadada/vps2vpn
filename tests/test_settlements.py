@@ -240,6 +240,20 @@ class MainBillsItOnce(tu.Base):
         saved = db.settings()['servers'][0]
         self.assertEqual((saved['rate'], 'rate_next' in saved), (100.0, False))
 
+    def test_a_server_added_again_while_waiting_to_leave_keeps_its_baselines(self):
+        """#290: removed while unreachable, then added again with the same address: what its accounts used
+        meanwhile is billed from the old baselines, and the waiting entry goes."""
+        waiting = dict(self.server, removed_at=1, error='down')
+        db.set_settings(servers_leaving=[waiting])
+        join = {'url': self.server['url'], 'key': 'k', 'pin': '', 'name': 'Osaka'}
+        ans = {'ok': True, 'info': INFO, 'idmap': {str(self.uid): 7}, 'traffic': {str(self.uid): [0, 3 * GB]}}
+        with mock.patch.object(cluster, 'parse_join_code', return_value=join), \
+                mock.patch.object(cluster, '_request', return_value=(ans, 'ab' * 32)):
+            cluster.add_server('code')
+        self.assertEqual(self._used(), 2 * GB)
+        self.assertEqual(db.settings()['servers_leaving'], [])
+        self.assertEqual(db.settings()['servers'][0]['seen'], {str(self.uid): [0, 3 * GB]})
+
     def test_malformed_settlements_are_refused(self):
         for bad in ('x', [{'id': 'z' * 32, 'rid': '1', 'up': 0, 'down': 0}],
                     [{'id': 'a' * 32, 'rid': '01', 'up': 0, 'down': 0}],
