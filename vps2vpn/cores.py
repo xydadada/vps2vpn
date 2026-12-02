@@ -466,25 +466,42 @@ def is_pre_restore(unit):
 def save_traffic(s=None):
     """Read and reset the cores' counters and add them to the users' usage. Returns the deltas.
     A failed database write raises, and what was read is billed with the next successful one."""
-    s = s or db.settings()
     with _unsaved_lock:
-        known = db.user_ids()
-        fresh = collect_traffic(s)
-        for uid, (up, down) in fresh.items():
-            if up or down:
-                up0, down0 = _unsaved.get(uid, (0, 0))
-                _unsaved[uid] = (up0 + up, down0 + down)
-        # Accounts deleted meanwhile have nobody left to bill.
-        for uid in [uid for uid in _unsaved if uid not in known]:
-            del _unsaved[uid]
-        # This server's multiplier bills its own accounts; a main server's accounts are billed there.
-        rate = float(s.get('traffic_rate', 1)) if db.valid_rate(s.get('traffic_rate', 1)) else 1.0
-        remote = {u['id'] for u in db.users() if u['remote_id']} if rate != 1 else set()
-        deltas = [(uid, up, down) if uid in remote else (uid, db.billed(up, rate), db.billed(down, rate))
-                  for uid, (up, down) in _unsaved.items()]
-        if deltas:
-            db.add_traffic_many(deltas)
-        _unsaved.clear()
+        return _save_traffic_held(s or db.settings())
+
+
+@contextlib.contextmanager
+def counted_up(s=None):
+    """Hold while accounts are deleted (#316): what the cores counted so far is stored first, and no
+    collection runs until the block ends, so an account's stored usage is final when it goes. A failed
+    collection is reported and the block still runs: the cores keep counting what was not read."""
+    with _unsaved_lock:
+        try:
+            _save_traffic_held(s or db.settings())
+        except Exception as e:
+            print('traffic collection before deleting accounts failed: %s' % e, flush=True)
+        yield
+
+
+def _save_traffic_held(s):
+    """save_traffic's work; the caller holds _unsaved_lock."""
+    known = db.user_ids()
+    fresh = collect_traffic(s)
+    for uid, (up, down) in fresh.items():
+        if up or down:
+            up0, down0 = _unsaved.get(uid, (0, 0))
+            _unsaved[uid] = (up0 + up, down0 + down)
+    # Accounts deleted meanwhile have nobody left to bill.
+    for uid in [uid for uid in _unsaved if uid not in known]:
+        del _unsaved[uid]
+    # This server's multiplier bills its own accounts; a main server's accounts are billed there.
+    rate = float(s.get('traffic_rate', 1)) if db.valid_rate(s.get('traffic_rate', 1)) else 1.0
+    remote = {u['id'] for u in db.users() if u['remote_id']} if rate != 1 else set()
+    deltas = [(uid, up, down) if uid in remote else (uid, db.billed(up, rate), db.billed(down, rate))
+              for uid, (up, down) in _unsaved.items()]
+    if deltas:
+        db.add_traffic_many(deltas)
+    _unsaved.clear()
     return deltas
 
 

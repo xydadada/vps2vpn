@@ -2,7 +2,7 @@
 from unittest import mock
 
 from tests import test_unit as tu          # sets VPS2VPN_ROOT / dev mode first
-from vps2vpn import cluster, db, web
+from vps2vpn import cluster, cores, db, web
 
 GB = 1 << 30
 SID = '44444444'
@@ -16,8 +16,9 @@ def _quiet(_):
 
 
 class NodeKeepsTheLastCount(tu.Base):
-    def _sync(self, users, **extra):
-        with mock.patch.object(web, 'apply_async', lambda *a, **k: None):
+    def _sync(self, users, counted=None, **extra):
+        with mock.patch.object(web, 'apply_async', lambda *a, **k: None), \
+                mock.patch.object(cores, 'collect_traffic', return_value=counted or {}):
             return cluster.handle_sync(db.settings(), dict({'master': 'main', 'master_id': 'm1', 'users': users},
                                                            **extra))
 
@@ -39,6 +40,32 @@ class NodeKeepsTheLastCount(tu.Base):
         done = self._sync([], settled_ack=[item['id']])
         self.assertEqual(done['settlements'], [])
         self.assertEqual(db.settings()['node_settlements'], [])
+
+    def test_what_the_cores_counted_since_the_last_collection_is_in_the_last_count(self):
+        """#316: 1 GB more was used since the last collection; the account leaves before the next one."""
+        guest = next(u for u in db.users() if u['remote_id'] == 9)
+        first = self._sync([], counted={guest['id']: (0, GB)})
+        self.assertEqual(first['settlements'][0]['down'], 4 * GB)
+        self.assertEqual(first['traffic']['9'], [GB, 4 * GB])
+
+    def test_no_collection_while_nobody_leaves(self):
+        with mock.patch.object(cores, 'counted_up') as counted:
+            self._sync([GUEST])
+        counted.assert_not_called()
+
+    def test_a_collection_waits_until_the_account_is_gone(self):
+        """#316: the collection lock is held across the deletion, so a sample in between cannot read counts
+        of an account whose last count is already taken (and then drop them as belonging to nobody)."""
+        held = []
+        real = cluster.db.delete_user
+
+        def delete(uid):
+            held.append(cores._unsaved_lock.locked())
+            return real(uid)
+        with mock.patch.object(cluster.db, 'delete_user', delete):
+            self._sync([])
+        self.assertEqual(held, [True])
+        self.assertFalse(cores._unsaved_lock.locked())
 
     def test_a_release_keeps_it_for_the_same_main_server_only(self):
         first = self._sync([], release=True)

@@ -198,7 +198,12 @@ def handle_sync(s, body, base_url=''):
         w['reason'] = 'remote' if not w['enabled'] else ''
         if w['enabled'] and w['expire_at'] and now >= w['expire_at']:
             w['enabled'], w['reason'] = 0, 'expired'
-    with _node_lock, db.transaction():
+    # #316: an account that leaves takes its stored usage as its last count, so whatever the cores counted since
+    # the last collection is stored first, and no collection runs until it is deleted. Lock order: the cores'
+    # traffic lock, then _node_lock, then the database (a restore takes them in that order too).
+    from . import cores
+    leaving = any(u['remote_id'] and u['remote_id'] not in wanted for u in db.users())
+    with (cores.counted_up() if leaving else contextlib.nullcontext()), _node_lock, db.transaction():
         s = db.settings()
         if not secure.hmac_eq(authenticated_key, s['node_key']):
             raise PermissionError('bad node key')
