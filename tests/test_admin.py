@@ -1207,6 +1207,21 @@ class AuthHardening(tu.Base):
         self.assertFalse(db.session_ok(stolen.split('=', 1)[1]))
         self.assertEqual(self.req('GET', '/adm/api/state')[0], 200)
 
+    def test_session_ended_while_the_body_arrives_cannot_write(self):
+        # #289: the session is checked when the headers arrive; a slow body can outlast a sign-out elsewhere.
+        self.login()
+        before = db.settings()['node_name']
+        read = web.Handler._read_body
+
+        def slow_body(handler, limit):
+            db.end_all_sessions()          # signed out elsewhere while this body was still arriving
+            return read(handler, limit)
+
+        with mock.patch.object(web.Handler, '_read_body', slow_body):
+            st, body, _ = self.req('POST', '/adm/api/settings', {'node_name': 'after-logout'})
+        self.assertEqual(st, 401, body)
+        self.assertEqual(db.settings()['node_name'], before)
+
     def test_request_errors_do_not_log_link_tokens_or_secret_paths(self):
         db.set_settings(panel_path='Pq7secretpanel', member_path='Mx9secretmember')
         uid = db.add_user('logged', 0)

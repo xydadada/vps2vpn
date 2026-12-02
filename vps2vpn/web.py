@@ -78,6 +78,10 @@ class _BadRequest(ValueError):
     """Malformed HTTP request framing, JSON body, or query parameter (answered with 400)."""
 
 
+class _SessionEnded(Exception):
+    """The admin session this request was let in with ended while its body was arriving (answered with 401)."""
+
+
 # Each read from a client waits at most REQUEST_IDLE seconds, but a client sending one byte every few seconds
 # would pass every single read and keep a worker for ever (128 of them serve everybody). So the request line and
 # headers, counted from their first byte, must arrive within HEADER_SECONDS and HEADER_MAX bytes, and a body within
@@ -742,6 +746,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def body_json(self, limit=4 << 20):
         self._read_body(limit)
+        # The admin session was checked when the headers came in; a body may take minutes (a 32 MB restore at
+        # the slowest allowed rate). If the session was ended meanwhile (sign out elsewhere, sign-in change,
+        # restore), the request must not go on to write with it (#289). Checked here, before the handler
+        # acts, not inside its transaction: sign-out, sign-in change and restore end the session themselves.
+        cookie = getattr(self, '_admin_cookie', None)
+        if cookie is not None and not db.session_ok(cookie):
+            raise _SessionEnded()
         try:
             # strict: duplicate keys, NaN, overflowing numbers, very deep nesting and lone surrogates are refused
             # here instead of becoming a 500 (RecursionError) or a value two readers disagree on
@@ -805,6 +816,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._raw = None                 # request body not read yet (one handler serves a keep-alive connection)
         self._s = None
         self._rl_slot = None             # sign-in attempt reserved by rate_limited()
+        self._admin_cookie = None        # set once panel() let the request in with an admin session
         try:
             return self._route(method)
         finally:
@@ -864,6 +876,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.not_found()
         except members.StaleAuthorization:
             return self.json({'error': 'account credentials changed; retry'}, 409)
+        except _SessionEnded:
+            return self.json({'error': 'login required'}, 401)
         except _BadRequest as e:
             try:
                 self.json({'error': str(e)[:120]}, 400)
@@ -1047,6 +1061,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json(res, 409 if res.get('conflict') else 200)
         if not s['setup_done'] or not db.session_ok(self.cookie('v2v')):
             return self.json({'error': 'login required'}, 401)
+        self._admin_cookie = self.cookie('v2v')
         m = re.fullmatch(r'users/(\d+)/(save|delete|rotate|reset|login)', api)
         if m:
             return self.api_user_action(int(m.group(1)), m.group(2)) if method == 'POST' else self.json({'error': 'POST only'}, 405)
