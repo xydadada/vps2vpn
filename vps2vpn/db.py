@@ -188,6 +188,7 @@ DEFAULTS = {
     'admin_user': 'admin',
     'admin_hash': '',
     'admin_totp': '',           # base32 TOTP secret; empty = no second factor
+    'admin_totp_step': 0,       # the last 30 s time-step a 2FA login used: that code (or an older one) never again
     'ip_limit_pause': True,     # over a user's device limit: pause 10 minutes (False = only warn)
     'panel_port': 0,            # chosen at install time
     'panel_path': '',           # secret URL prefix for the admin panel
@@ -1119,6 +1120,9 @@ def import_all(data):
         keep['panel_port'] = here['panel_port']
     if here.get('public_host') and not keep.get('domain') and _is_ip(keep.get('public_host', '')):
         keep['public_host'] = here['public_host']
+    # The 2FA codes this install already took stay used (a backup's value is old, or from another install).
+    step = here.get('admin_totp_step')
+    keep['admin_totp_step'] = step if type(step) is int and step > 0 else 0
     cols = ('id', 'name', 'uuid', 'hy2_pass', 'sub_token', 'quota_gb', 'expire_at', 'reset_day', 'used_up',
             'used_down', 'enabled', 'disabled_reason', 'note', 'last_seen', 'last_reset', 'created_at',
             'login_hash', 'invited_by', 'invite_deduct', 'remote_id', 'max_ips', 'paused_until', 'expire_after_days',
