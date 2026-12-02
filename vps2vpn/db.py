@@ -885,6 +885,7 @@ IMPORT_DEFAULTS = {'enabled': 1, 'note': '', 'disabled_reason': '', 'last_reset'
                    'servers': '', 'extra_gb': 0}
 _IMPORT_INT = ('expire_at', 'reset_day', 'used_up', 'used_down', 'enabled', 'last_seen', 'created_at', 'invited_by',
                'remote_id', 'max_ips', 'paused_until', 'expire_after_days', 'sub_fetched_at', 'throttled', 'login_by_link')
+_IMPORT_FLAGS = ('enabled', 'throttled', 'login_by_link')       # 0/1 columns: a JSON true/false is taken as 1/0
 _IMPORT_REAL = ('quota_gb', 'invite_deduct', 'speed_mbps', 'throttle_mbps', 'extra_gb')
 _IMPORT_TEXT = ('name', 'uuid', 'hy2_pass', 'sub_token', 'disabled_reason', 'note', 'last_reset', 'login_hash',
                 'sub_ua', 'servers')
@@ -1026,8 +1027,8 @@ def _check_import_user(u, i):
             raise ValueError('user %d: %s is missing' % (i, k))
     for k in _IMPORT_INT:
         v = u.get(k, 0)
-        if type(v) is bool:
-            v = int(v)
+        if type(v) is bool and k in _IMPORT_FLAGS:
+            v = int(v)                 # an on/off switch; any other number given as true/false is a damaged row (#324)
         if type(v) is not int or not 0 <= v <= _SQLITE_MAX:
             raise ValueError('user %d: %s must be a whole number' % (i, k))
     if 'id' in u and u['id'] is not None and (type(u['id']) is not int or not 0 < u['id'] <= _SQLITE_MAX):
@@ -1042,6 +1043,8 @@ def _check_import_user(u, i):
         raise ValueError('user %d: invalid throttled' % i)
     if u.get('login_by_link', 0) not in (0, 1):
         raise ValueError('user %d: invalid login_by_link' % i)
+    if u.get('login_hash') and not _usable_password_hash(u['login_hash']):
+        raise ValueError('user %d: invalid login_hash' % i)    # its password would never match again (#332)
     _check_import_limits(u, 'user %d' % i)
 
 
@@ -1136,6 +1139,7 @@ def import_all(data):
         c.execute('DELETE FROM users')
         for u in data['users']:
             vals = [u.get(k, IMPORT_DEFAULTS.get(k, 0)) for k in cols]
+            vals = [int(v) if type(v) is bool else v for v in vals]     # the on/off columns store 0/1
             if 'id' not in u:
                 vals[0] = None                     # backups from before ids were kept
             c.execute('INSERT INTO users(%s) VALUES(%s)' % (','.join(cols), ','.join('?' * len(cols))), vals)

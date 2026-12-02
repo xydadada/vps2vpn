@@ -448,6 +448,37 @@ class RestoreRouteSafety(Base):
         db.import_all(db.export_all())
         self.assertEqual(db.settings()['servers'][0]['id'], 'deadbeef')
 
+    def test_restore_refuses_true_false_in_number_columns(self):
+        # #324: true/false is a damaged number, except in the on/off columns, which store it as 1/0.
+        db.add_user('flags', quota_gb=1)
+        for key in ('expire_at', 'reset_day', 'invited_by', 'used_up', 'max_ips', 'remote_id'):
+            for value in (True, False):
+                with self.subTest(key=key, value=value):
+                    self._refused_restore(lambda d: d['users'][0].__setitem__(key, value))
+        backup = db.export_all()
+        backup['users'][0].update(enabled=False, throttled=True, login_by_link=True)
+        db.import_all(backup)
+        u = db.export_all()['users'][0]
+        self.assertEqual((u['enabled'], u['throttled'], u['login_by_link']), (0, 1, 1))
+        self.assertIs(type(u['enabled']), int)
+
+    def test_restore_refuses_a_member_password_hash_nothing_can_match(self):
+        # #332: the member could never sign in with their password again.
+        uid = db.add_user('hashed', quota_gb=1)
+        good = secure.hash_password('memberpassword')
+        db.update_user(uid, login_hash=good)
+        parts = good.split('$')
+        for bad in ('not-a-valid-pbkdf2-hash', 'md5$1$2$3', '$'.join(parts[:1] + ['0'] + parts[2:]),
+                    '$'.join(parts[:2] + ['!!'] + parts[3:]), '$'.join(parts[:3] + [parts[3][:10]])):
+            with self.subTest(hash=bad):
+                self._refused_restore(lambda d: d['users'][0].__setitem__('login_hash', bad))
+        db.import_all(db.export_all())
+        self.assertTrue(secure.check_password('memberpassword', db.user(uid)['login_hash']))
+        backup = db.export_all()
+        backup['users'][0]['login_hash'] = ''                # link sign-in only: still fine
+        db.import_all(backup)
+        self.assertEqual(db.user(uid)['login_hash'], '')
+
     def test_legacy_backup_without_member_path_still_imports(self):
         db.set_settings(setup_done=True)
         original = db.export_all()
