@@ -632,6 +632,28 @@ class AdminWeb(tu.Base):
         self.assertEqual(self.req('POST', '/adm/api/totp', {'off': True, 'password': 'adminpassword'})[0], 200)
         self.assertEqual(db.settings()['admin_totp'], '')
 
+    def test_a_used_2fa_code_stays_used_after_a_restart(self):
+        """#307: the used time-step was only in memory, so after a restart the same code signed in again."""
+        sec = secure.totp_secret()
+        db.set_settings(admin_totp=sec)
+        code = secure.totp(sec)
+        st, body, _ = self.login(code=code)
+        self.assertEqual(st, 200, body)
+        self.assertGreater(db.settings()['admin_totp_step'], 0)
+        web._totp_last_step.clear()                                          # what a restart forgets
+        self.cookie = ''
+        sessions = db.session_count()
+        st, body, _ = self.login(code=code)
+        self.assertEqual((st, json.loads(body)['error']), (403, 'wrong 2FA code'))
+        self.assertEqual(db.session_count(), sessions)
+        # a restore keeps this install's used steps; turning 2FA off and on again starts over with the new secret
+        backup = db.export_all()
+        backup['settings']['admin_totp_step'] = 0
+        db.import_all(backup)
+        web._totp_last_step.clear()
+        self.assertGreater(db.settings()['admin_totp_step'], 0)
+        self.assertEqual(self.login(code=code)[0], 403)
+
 
     def _login_paused_during_auth_change(self, change):
         """Hold a real HTTPS login after its old settings snapshot was read."""

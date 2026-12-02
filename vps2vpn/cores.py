@@ -64,17 +64,19 @@ def active_users():
         if u['throttled']:
             if here is None:
                 here = can_slow_here()
-            if not here:
+            # an id too large for a mark of its own cannot be held to its speed either (see shaper.markable)
+            if not here or not shaper.markable(u['id']):
                 continue
         out.append(u)
     return out
 
 
 def limits(users):
-    """{uid: Mbps} of the accounts held to a speed here, or {} where limits cannot be enforced."""
+    """{uid: Mbps} of the accounts held to a speed here, or {} where limits cannot be enforced. An account
+    whose id does not fit in a mark is left out, like every account on a server without limits."""
     if not users or not shaper.active():
         return {}
-    return {u['id']: db.limit_mbps(u) for u in users if db.limit_mbps(u) > 0}
+    return {u['id']: db.limit_mbps(u) for u in users if db.limit_mbps(u) > 0 and shaper.markable(u['id'])}
 
 
 def email(u):

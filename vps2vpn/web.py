@@ -168,7 +168,9 @@ def _rate_key(ip):
 
 
 def _totp_consume(secret, code):
-    """Verify a TOTP code and reject replaying the same or an older 30 s time-step."""
+    """Verify a TOTP code and reject replaying the same or an older 30 s time-step. Returns the code's
+    time-step, or None. This memory only stops a replay racing within this process: api_login also checks
+    and stores the step in the database (admin_totp_step), which a restart does not forget."""
     digits = ''.join(c for c in str(code or '') if c.isdigit())
     if not isinstance(secret, str) or not secret or len(digits) != 6:
         return False
@@ -185,11 +187,17 @@ def _totp_consume(secret, code):
         return False
     with _totp_lock:
         if matched <= _totp_last_step.get(secret, -1):
-            return False
+            return None
         if len(_totp_last_step) > 64:
             _totp_last_step.clear()
         _totp_last_step[secret] = matched
-    return True
+    return matched
+
+
+def _totp_step_used(s):
+    """The last 2FA time-step a login used, as stored (0 when none or not a whole number)."""
+    v = s.get('admin_totp_step')
+    return v if type(v) is int and v > 0 else 0
 
 
 def _norm_host(host):
@@ -1343,27 +1351,43 @@ class Handler(http.server.BaseHTTPRequestHandler):
             db.add_event('login', 0, 'fail|%s|%s' % (self.client_ip(), ua))
             time.sleep(0.5)
             return self.json({'error': 'wrong username or password'}, 403)
+        step = None
         if s['admin_totp']:
             code = str(d.get('code') or '').strip()
             if not code:
                 return self.json({'error': 'totp_required'}, 403)
-            if not _totp_consume(s['admin_totp'], code):
-                self._record_fail()
-                db.add_event('login', 0, 'fail2fa|%s|%s' % (self.client_ip(), ua))
-                time.sleep(0.5)
-                return self.json({'error': 'wrong 2FA code'}, 403)
+            step = _totp_consume(s['admin_totp'], code)
+            if step is None:
+                return self._wrong_totp(ua)
         # PBKDF2 and TOTP checks above use the snapshot from request entry.
         # Do not mint a session if 2FA, password or username changed meanwhile.
         # Reuse the DB transaction lock for the comparison and insert.
+        # The code's time-step is checked against the stored one and stored with the session, in one commit:
+        # after a restart the same code (still valid for up to a minute and a half) cannot sign in again.
+        replayed = False
         with db.transaction():
             current = db.settings()
             stale = any(current[k] != s[k] for k in ('admin_user', 'admin_hash', 'admin_totp'))
-            tok = None if stale else db.new_session()
+            tok = None
+            if not stale and step is not None:
+                replayed = step <= _totp_step_used(current)
+                if not replayed:
+                    db.set_settings(admin_totp_step=step)
+            if not stale and not replayed:
+                tok = db.new_session()
         if stale:
             return self.json({'error': 'login settings changed; retry'}, 409)
+        if replayed:
+            return self._wrong_totp(ua)
         self._clear_fails()
         db.add_event('login', 0, 'ok|%s|%s' % (self.client_ip(), ua))
         return self.json({'ok': True}, headers={'Set-Cookie': self.session_cookie(tok)})
+
+    def _wrong_totp(self, ua):
+        self._record_fail()
+        db.add_event('login', 0, 'fail2fa|%s|%s' % (self.client_ip(), ua))
+        time.sleep(0.5)
+        return self.json({'error': 'wrong 2FA code'}, 403)
 
     def api_security(self, method, s):
         """Login history, open sessions, sign out everywhere else."""
@@ -1407,7 +1431,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with _totp_lock:
                 def off():
                     _totp_last_step.pop(s['admin_totp'], None)
-                    db.set_settings(admin_totp='')
+                    db.set_settings(admin_totp='', admin_totp_step=0)
                 return self._change_admin_sign_in(s, off)
         sec = str(d.get('secret', '')).strip().upper()
         if not re.fullmatch(r'[A-Z2-7]{16,64}', sec):
@@ -1425,7 +1449,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
             def on():
                 _totp_last_step.pop(sec, None)
-                db.set_settings(admin_totp=sec)
+                db.set_settings(admin_totp=sec, admin_totp_step=0)     # steps of another secret
             # Like turning it off: not from a session another change ended meanwhile.
             return self._change_admin_sign_in(s, on)
 
@@ -1497,7 +1521,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             row['online'] = (online or {}).get(u['id'])
             users.append(row)
         public = {k: v for k, v in s.items() if k not in ('admin_hash', 'reality_private_key', 'stats_secret', 'tg_token',
-                                                           'node_key', 'servers', 'servers_leaving', 'server_month', 'admin_totp',
+                                                           'node_key', 'servers', 'servers_leaving', 'server_month', 'admin_totp', 'admin_totp_step',
                                                            'line_reports')}
         public['totp_on'] = bool(s['admin_totp'])
         public['tg_ready'] = bool(s['tg_token'] and s['tg_chat'] and s.get('tg_verified') is True)
@@ -2275,8 +2299,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with devices.kick_lock:
                 with db.transaction():
                     stale = not self._member_auth_current(u, by_link)
-                    wait = 0 if stale else devices.kick_allowed(u['id'])
-                    if not stale and not wait:
+                    busy = 0 if stale or not (by_link and rid) else devices.replay_room()
+                    wait = 0 if stale or busy else devices.kick_allowed(u['id'])
+                    if not stale and not busy and not wait:
                         keep = this or str(d.get('device_id') or '').strip().lower()
                         cleared = db.rotate_user(u['id'], by_link=by_link)
                         nu = db.user(u['id'])
@@ -2285,6 +2310,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if stale:
                     return self.kick_retry(s, old, rid) if by_link else self.json(
                         {'error': 'account credentials changed; retry'}, 409)
+                if busy:
+                    return self.json({'error': 'too many new links on this server right now; try again shortly',
+                                      'code': 'rate_limited'}, 429, headers={'Retry-After': str(busy)})
                 if wait:
                     return self.json({'error': 'too many new links, wait an hour', 'code': 'rate_limited'}, 429,
                                      headers={'Retry-After': str(wait)})

@@ -919,13 +919,40 @@ class KickRetryValues(tu.Base):
         devices.remember_kick('t2', RID, 8, 'n2', now + 601)                  # the expired one is cleaned up
         self.assertEqual(len(devices._replays), 1)
 
-    def test_bounded(self):
+    def test_bounded_without_forgetting_a_live_retry(self):
+        """#317: a full memory turns the next kick away; it never drops a kick still within its ten minutes."""
         with mock.patch.object(devices, 'REPLAY_MAX', 3):
-            for i in range(5):
-                devices.remember_kick('t%d' % i, RID, i, 'n%d' % i, 1000)
-            self.assertEqual(len(devices._replays), 3)
-            self.assertIsNone(devices.replayed_kick('t0', RID, 1000))         # the oldest went first
-            self.assertEqual(devices.replayed_kick('t4', RID, 1000), (4, 'n4'))
+            for i in range(3):
+                self.assertEqual(devices.replay_room(1000 + i), 0)
+                devices.remember_kick('t%d' % i, RID, i, 'n%d' % i, 1000 + i)
+            self.assertEqual(devices.replay_room(1100), 500)                  # until the oldest expires
+            for i in range(3):
+                self.assertEqual(devices.replayed_kick('t%d' % i, RID, 1100), (i, 'n%d' % i))
+            self.assertEqual(devices.replay_room(1600), 0)                    # the oldest expired: room again
+            self.assertEqual(len(devices._replays), 2)
+
+
+class KickCounts(unittest.TestCase):
+    def setUp(self):
+        devices._kicks.clear()
+
+    def test_old_accounts_are_forgotten(self):
+        """#294: accounts that kicked over an hour ago (deleted ones too) do not stay in memory forever."""
+        for uid in range(1, 101):
+            self.assertEqual(devices.kick_allowed(uid, 1000), 0)
+        self.assertEqual(len(devices._kicks), 100)
+        self.assertEqual(devices.kick_allowed(500, 1000 + 3600), 0)
+        self.assertEqual(list(devices._kicks), [500])
+        with devices.kick_lock:
+            devices._drop_old_kicks(1000 + 7200)
+        self.assertEqual(devices._kicks, {})
+
+    def test_the_hourly_limit_still_holds(self):
+        for i in range(3):
+            self.assertEqual(devices.kick_allowed(7, 1000 + i), 0)
+        self.assertEqual(devices.kick_allowed(8, 2000), 0)                    # another account's kick
+        self.assertEqual(devices.kick_allowed(7, 2000), 2600)
+        self.assertEqual(devices.kick_allowed(7, 4600), 0)
 
 
 class KickRetryOverHttps(OverHttps):
@@ -966,6 +993,18 @@ class KickRetryOverHttps(OverHttps):
         self.assertEqual(self.j('POST', '/adm/api/users/%d/rotate' % self.uid, {})[0], 200)
         self.cookie = ''
         self.assertEqual(self.req('POST', '/s/%s/api/devices/kick-others' % old, {'request_id': RID})[0], 404)
+
+    def test_full_retry_memory_refuses_before_changing_the_link(self):
+        """#317: the 2001st kick within ten minutes is turned away, so no earlier retry is lost."""
+        db.set_settings(client_devices=True)
+        old = db.user(self.uid)['sub_token']
+        with mock.patch.object(devices, 'REPLAY_MAX', 1):
+            devices.remember_kick('someoneelse', RID2, 999, 'theirnew')
+            st, d = self._kick(old, {'request_id': RID})
+            self.assertEqual((st, d['code']), (429, 'rate_limited'))
+            self.assertEqual(db.user(self.uid)['sub_token'], old)             # nothing changed
+            self.assertEqual(devices._kicks.get(self.uid, []), [])            # and not counted
+            self.assertEqual(devices.replayed_kick('someoneelse', RID2), (999, 'theirnew'))
 
     def test_ten_minutes_then_gone(self):
         db.set_settings(client_devices=True)

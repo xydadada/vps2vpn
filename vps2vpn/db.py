@@ -188,6 +188,7 @@ DEFAULTS = {
     'admin_user': 'admin',
     'admin_hash': '',
     'admin_totp': '',           # base32 TOTP secret; empty = no second factor
+    'admin_totp_step': 0,       # the last 30 s time-step a 2FA login used: that code (or an older one) never again
     'ip_limit_pause': True,     # over a user's device limit: pause 10 minutes (False = only warn)
     'panel_port': 0,            # chosen at install time
     'panel_path': '',           # secret URL prefix for the admin panel
@@ -890,6 +891,9 @@ _IMPORT_REAL = ('quota_gb', 'invite_deduct', 'speed_mbps', 'throttle_mbps', 'ext
 _IMPORT_TEXT = ('name', 'uuid', 'hy2_pass', 'sub_token', 'disabled_reason', 'note', 'last_reset', 'login_hash',
                 'sub_ua', 'servers')
 _SQLITE_MAX = (1 << 63) - 1
+# Account ids go into the low 24 bits of the speed-limit mark (shaper.mark). One larger restored id would also
+# push every account created after it past that, since new ids follow the largest one.
+USER_ID_MAX = 0xffffff
 
 
 def _usable_password_hash(h):
@@ -1031,7 +1035,7 @@ def _check_import_user(u, i):
             v = int(v)
         if type(v) is not int or not 0 <= v <= _SQLITE_MAX:
             raise ValueError('user %d: %s must be a whole number' % (i, k))
-    if 'id' in u and u['id'] is not None and (type(u['id']) is not int or not 0 < u['id'] <= _SQLITE_MAX):
+    if 'id' in u and u['id'] is not None and (type(u['id']) is not int or not 0 < u['id'] <= USER_ID_MAX):
         raise ValueError('user %d: invalid id' % i)
     for k in _IMPORT_REAL:
         v = u.get(k, 0)
@@ -1117,6 +1121,9 @@ def import_all(data):
         keep['panel_port'] = here['panel_port']
     if here.get('public_host') and not keep.get('domain') and _is_ip(keep.get('public_host', '')):
         keep['public_host'] = here['public_host']
+    # The 2FA codes this install already took stay used (a backup's value is old, or from another install).
+    step = here.get('admin_totp_step')
+    keep['admin_totp_step'] = step if type(step) is int and step > 0 else 0
     cols = ('id', 'name', 'uuid', 'hy2_pass', 'sub_token', 'quota_gb', 'expire_at', 'reset_day', 'used_up',
             'used_down', 'enabled', 'disabled_reason', 'note', 'last_seen', 'last_reset', 'created_at',
             'login_hash', 'invited_by', 'invite_deduct', 'remote_id', 'max_ips', 'paused_until', 'expire_after_days',

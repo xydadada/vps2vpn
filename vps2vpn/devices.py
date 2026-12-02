@@ -117,9 +117,18 @@ def forget_others(uid, keep=''):
         c.execute('DELETE FROM devices WHERE user_id=? AND device_id!=?', (uid, keep or ''))
 
 
+def _drop_old_kicks(now):
+    """Forget accounts whose last kick is over an hour old (deleted accounts too): without this every account
+    that ever kicked kept a key for the life of the process."""
+    for k in [k for k, v in _kicks.items() if not v or now - v[-1] >= 3600]:
+        del _kicks[k]
+
+
 def kick_allowed(uid, now=None):
-    """At most KICK_MAX new links an hour from the app. Returns seconds to wait (0 = go ahead, and counted)."""
+    """At most KICK_MAX new links an hour from the app. Returns seconds to wait (0 = go ahead, and counted).
+    Called under kick_lock."""
     now = now or time.time()
+    _drop_old_kicks(now)
     times = [t for t in _kicks.get(uid, []) if now - t < 3600]
     if len(times) >= KICK_MAX:
         _kicks[uid] = times
@@ -141,16 +150,33 @@ def _replay_key(old_token, rid):
     return hashlib.sha256(old_token.encode()).hexdigest(), rid
 
 
+def _drop_old_replays(now):
+    for k in [k for k, v in _replays.items() if v[2] <= now]:
+        del _replays[k]
+
+
+def replay_room(now=None):
+    """Seconds to wait before a kick with a request_id may go ahead (0 = there is room to remember it).
+
+    Asked under kick_lock before the link changes: a full memory of retries that are all still within their
+    REPLAY_SECONDS turns the new kick away (and changes nothing) instead of silently forgetting an older kick
+    whose app may still be waiting to retry."""
+    now = now or time.time()
+    with _replay_lock:
+        _drop_old_replays(now)
+        if len(_replays) < REPLAY_MAX:
+            return 0
+        return max(1, int(min(v[2] for v in _replays.values()) - now))
+
+
 def remember_kick(old_token, rid, uid, new_token, now=None, login_cleared=False):
-    """After a kick with a request_id: the same retry gets the same new link for REPLAY_SECONDS."""
+    """After a kick with a request_id: the same retry gets the same new link for REPLAY_SECONDS.
+    Never forgets an unexpired kick to make room: replay_room() said there was room before the kick."""
     if not rid:
         return
     now = now or time.time()
     with _replay_lock:
-        for k in [k for k, v in _replays.items() if v[2] <= now]:
-            del _replays[k]
-        while len(_replays) >= REPLAY_MAX:
-            del _replays[next(iter(_replays))]
+        _drop_old_replays(now)
         _replays[_replay_key(old_token, rid)] = (uid, new_token, now + REPLAY_SECONDS, bool(login_cleared))
 
 
@@ -177,5 +203,9 @@ def recent_names(uid, now=None, within=3600):
 
 
 def prune(now=None):
+    with kick_lock:
+        _drop_old_kicks(now or time.time())
+    with _replay_lock:
+        _drop_old_replays(now or time.time())
     with db.transaction() as c:
         return c.execute('DELETE FROM devices WHERE last_seen<?', (int(now or time.time()) - KEEP_DAYS * 86400,)).rowcount
