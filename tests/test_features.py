@@ -1350,8 +1350,48 @@ class CoreOnlineTelemetry(tu.Base):
         counters = {'u' + '9' * 5000: {'tx': 10, 'rx': 10},
                     'u7': {'tx': 5, 'rx': 6}}
         with mock.patch.object(cores.urllib.request, 'urlopen',
-                               return_value=io.BytesIO(json.dumps(counters).encode())):
+                               side_effect=lambda *a, **k: io.BytesIO(json.dumps(counters).encode())):
             self.assertEqual(cores.collect_traffic(settings), {7: (5, 6)})
+
+    def test_reply_lost_after_the_core_reset_keeps_the_usage(self):
+        # #286: the core zeroes its counters before its reply reaches us. A reply cut short must not lose them.
+        settings = dict(db.settings(), reality_enabled=False, hy2_enabled=True, tuic_enabled=False)
+        counters = {'u7': {'tx': 5, 'rx': 6}}
+
+        def cut_reply(req, timeout=None):
+            if req.full_url.endswith('?clear=1'):
+                counters.clear()                     # the reset happened, then the reply broke
+                return io.BytesIO(b'{"u7": {"tx"')
+            return io.BytesIO(json.dumps(counters).encode())
+
+        with mock.patch.object(cores.urllib.request, 'urlopen', side_effect=cut_reply):
+            self.assertEqual(cores.collect_traffic(settings), {7: (5, 6)})
+
+        # The resetting read failed before any reset: nothing is counted, so the next read cannot bill it twice.
+        counters.update({'u7': {'tx': 5, 'rx': 6}})
+
+        def refused(req, timeout=None):
+            if req.full_url.endswith('?clear=1'):
+                raise OSError('connection reset')
+            return io.BytesIO(json.dumps(counters).encode())
+
+        with mock.patch.object(cores.urllib.request, 'urlopen', side_effect=refused):
+            self.assertEqual(cores.collect_traffic(settings), {})
+
+    def test_xray_reply_lost_after_the_reset_keeps_the_usage(self):
+        settings = dict(db.settings(), reality_enabled=True, hy2_enabled=False, tuic_enabled=False)
+        live = {'value': 100}
+
+        def run(args, **kw):
+            if '-reset' in args:
+                live['value'] = 0
+                return mock.Mock(returncode=0, stdout='{"stat": [')
+            return mock.Mock(returncode=0, stdout=json.dumps(
+                {'stat': [{'name': 'user>>>u7>>>traffic>>>uplink', 'value': live['value']}]}))
+
+        with mock.patch.object(cores.os.path, 'exists', return_value=True), \
+                mock.patch.object(cores.subprocess, 'run', side_effect=run):
+            self.assertEqual(cores.collect_traffic(settings), {7: (100, 0)})
 
     def test_bad_xray_online_marker_keeps_valid_online_users(self):
         settings = dict(db.settings(), reality_enabled=True, hy2_enabled=False, tuic_enabled=False)

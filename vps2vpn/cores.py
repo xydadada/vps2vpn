@@ -707,6 +707,66 @@ def _cumulative_count(v):
     return v if type(v) is int and 0 <= v < (1 << 60) else None
 
 
+_COUNTER_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
+
+
+def _read_and_reset(query):
+    """query(reset) -> {(uid, 0 up / 1 down): bytes}. Xray (-reset) and Hysteria (clear=1) zero their counters
+    before the reply reaches us, so a reply cut short would lose that usage (#286). The counters are therefore
+    read first without resetting; when the resetting read fails, a third read tells whether the reset
+    happened (a counter went down) and the first read stands in for the lost reply. Only the bytes that
+    arrived between the first read and the reset are lost then. When that cannot be told, nothing is counted,
+    as before: counting a reset that did not happen would bill the same bytes twice."""
+    try:
+        before = query(False)
+    except _COUNTER_ERRORS:
+        before = None
+    try:
+        return query(True)
+    except _COUNTER_ERRORS:
+        if not before:
+            return {}
+    try:
+        after = query(False)
+    except _COUNTER_ERRORS:
+        return {}
+    return {k: v for k, v in before.items() if after.get(k, 0) < v}
+
+
+def _xray_counters(s, reset):
+    r = subprocess.run([paths.XRAY_BIN, 'api', 'statsquery', '--server=127.0.0.1:%d' % s['traffic_api_port'],
+                        '-pattern', 'user>>>'] + (['-reset'] if reset else []),
+                       capture_output=True, text=True, timeout=15)
+    if r.returncode:
+        raise OSError('xray statsquery exited with %s' % r.returncode)
+    stats = json.loads(r.stdout or '{}')
+    out = {}
+    for st in (stats.get('stat') if isinstance(stats, dict) else None) or []:
+        if not isinstance(st, dict) or not isinstance(st.get('name'), str):
+            continue
+        parts = st['name'].split('>>>')        # user>>>u12>>>traffic>>>uplink
+        uid = _stat_uid(parts[1]) if len(parts) == 4 else None
+        if uid is not None and parts[3] in ('uplink', 'downlink'):
+            k = (uid, 0 if parts[3] == 'uplink' else 1)
+            out[k] = out.get(k, 0) + _count(st.get('value', 0))
+    return out
+
+
+def _hy2_counters(s, reset):
+    req = urllib.request.Request('http://127.0.0.1:%d/traffic%s' % (s['hy2_stats_port'], '?clear=1' if reset else ''),
+                                 headers={'Authorization': s['stats_secret']})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        data = json.loads(resp.read())
+    out = {}
+    for name, t in (data.items() if isinstance(data, dict) else ()):
+        uid = _stat_uid(name)
+        if uid is not None and isinstance(t, dict):
+            # Hysteria reports tx = bytes from the client (upload), rx = bytes to the client (download)
+            out[(uid, 0)] = out.get((uid, 0), 0) + _count(t.get('tx', 0))
+            out[(uid, 1)] = out.get((uid, 1), 0) + _count(t.get('rx', 0))
+    return out
+
+
 def collect_traffic(s=None):
     """Read and reset the per-user counters of both cores. Returns {user_id: (up, down)}."""
     s = s or db.settings()
@@ -719,33 +779,11 @@ def collect_traffic(s=None):
         out[uid] = (a + up, b + down)
 
     if s['reality_enabled'] and XRAY_UNIT not in stale and os.path.exists(paths.XRAY_BIN):
-        try:
-            r = subprocess.run([paths.XRAY_BIN, 'api', 'statsquery', '--server=127.0.0.1:%d' % s['traffic_api_port'],
-                                '-pattern', 'user>>>', '-reset'], capture_output=True, text=True, timeout=15)
-            stats = json.loads(r.stdout or '{}')
-            for st in (stats.get('stat') if isinstance(stats, dict) else None) or []:
-                if not isinstance(st, dict) or not isinstance(st.get('name'), str):
-                    continue
-                parts = st['name'].split('>>>')        # user>>>u12>>>traffic>>>uplink
-                uid = _stat_uid(parts[1]) if len(parts) == 4 else None
-                if uid is not None and parts[3] in ('uplink', 'downlink'):
-                    v = _count(st.get('value', 0))
-                    add(uid, v if parts[3] == 'uplink' else 0, v if parts[3] == 'downlink' else 0)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
+        for (uid, i), v in _read_and_reset(lambda reset: _xray_counters(s, reset)).items():
+            add(uid, v if i == 0 else 0, v if i == 1 else 0)
     if s['hy2_enabled'] and HY2_UNIT not in stale:
-        try:
-            req = urllib.request.Request('http://127.0.0.1:%d/traffic?clear=1' % s['hy2_stats_port'],
-                                         headers={'Authorization': s['stats_secret']})
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                data = json.loads(resp.read())
-            for name, t in (data.items() if isinstance(data, dict) else ()):
-                uid = _stat_uid(name)
-                if uid is not None and isinstance(t, dict):
-                    # Hysteria reports tx = bytes from the client (upload), rx = bytes to the client (download)
-                    add(uid, _count(t.get('tx', 0)), _count(t.get('rx', 0)))
-        except (OSError, ValueError):
-            pass
+        for (uid, i), v in _read_and_reset(lambda reset: _hy2_counters(s, reset)).items():
+            add(uid, v if i == 0 else 0, v if i == 1 else 0)
     if s['tuic_enabled']:
         if TUIC_UNIT in stale:
             _tuic.forget_accounts()
