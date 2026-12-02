@@ -1513,7 +1513,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'ports': system.needed_ports(s), 'os': system.os_info(), 'base_url': base,
             'member_url': '%s/%s/' % (base, s['member_path']) if s['member_enabled'] else '',
             'node_master': s['node_master'],
-            'pending_requests': len(db.requests(status='pending')), 'servers': cluster.view(s),
+            'pending_requests': db.pending_requests(), 'servers': cluster.view(s),
             'open_feedback': feedback.open_count(),
             'server_month': {k: v for k, v in (s['server_month'] or {}).items() if not k.startswith('last_')},
             'renew_days': jobs.renew_days_left(s), 'line_trouble': self.trouble_view(s),
@@ -1856,7 +1856,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def api_requests(self, method, s):
         names = db.user_names()
-        return self.json({'requests': [dict(r, name=names.get(r['user_id'], '#%d' % r['user_id'])) for r in db.requests()]})
+        return self.json({'requests': [dict(r, name=names.get(r['user_id'], '#%d' % r['user_id'])) for r in db.request_queue()]})
 
     def api_monitor(self, method, s):
         if method == 'POST':

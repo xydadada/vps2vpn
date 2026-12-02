@@ -840,6 +840,18 @@ def requests(user_id=None, status=None):
     return [dict(r) for r in q(sql + ' ORDER BY id DESC LIMIT 200', args)]
 
 
+def request_queue():
+    """The admin's list: every pending request, then the latest 200 of the rest. A pending one older than 200
+    answered ones must stay listed, or it can never be approved from the panel."""
+    return [dict(r) for r in q(
+        "SELECT * FROM requests WHERE status='pending' "
+        'UNION SELECT * FROM (SELECT * FROM requests ORDER BY id DESC LIMIT 200) ORDER BY id DESC')]
+
+
+def pending_requests():
+    return q("SELECT COUNT(*) FROM requests WHERE status='pending'")[0][0]
+
+
 def request_by_id(rid):
     rows = q('SELECT * FROM requests WHERE id=?', (rid,))
     return dict(rows[0]) if rows else None

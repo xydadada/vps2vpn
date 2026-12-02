@@ -107,6 +107,25 @@ class Admin(_Web):
         self.assertEqual(len(devices.listing(other['id'])), 2)
         self.assertNotEqual(db.user(two['id'])['sub_token'], two['sub_token'])
 
+    def test_old_pending_request_stays_in_the_queue_and_the_badge_counts_all(self):
+        # #280
+        users = [mk('asker-%03d' % i, 10)['id'] for i in range(202)]
+        old = members.request_more(users[0], 5, 'old')
+        with db.transaction():
+            for uid in users[1:201]:
+                db.decide_request(db.add_request(uid, 1, ''), 'approved')
+        newest = members.request_more(users[201], 5, 'new')
+        status, body, _ = self.req('GET', self.pp + '/api/requests')
+        self.assertEqual(status, 200)
+        rows = json.loads(body)['requests']
+        pending = [r['id'] for r in rows if r['status'] == 'pending']
+        self.assertEqual(pending, [newest, old])
+        self.assertEqual(len(rows), 201)                 # both pending + the latest 200 (one of them pending)
+        status, body, _ = self.req('GET', self.pp + '/api/state')
+        self.assertEqual(json.loads(body)['pending_requests'], 2)
+        with self.assertRaises(members.Refused):          # one waiting request per member still holds
+            members.request_more(users[0], 5, 'again')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -418,7 +418,7 @@ def request_more(uid, add_gb, reason):
         raise Refused('this account has no traffic limit')
     add_gb = _num(add_gb, 1, 10000, 'extra quota (GB)')
     reason = str(reason or '').strip()[:300]
-    if any(r['status'] == 'pending' for r in db.requests(uid)):
+    if db.requests(uid, 'pending'):
         raise Refused('you already have a request waiting; the admin will answer it first')
     rid = db.add_request(uid, add_gb, reason)
     db.add_event('request', uid, '%s asks for +%g GB' % (u['name'], add_gb))
