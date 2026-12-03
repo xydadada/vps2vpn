@@ -20,6 +20,8 @@
   开了 IPv6 节点的服务器，由客户端自己测 IPv4 和 IPv6 哪条快就用哪条（Clash、小火箭改成按测速；sing-box 本来就是），不再总是先用 IPv4。有的运营商走 IPv4 会绕远路（实测移动到新加坡经洛杉矶约 200 ms，IPv6 约 95 ms）。不需要手动设置；没开 IPv6 节点的服务器线路顺序不变。
 - When the encrypted DNS resolver Hysteria and TUIC use on the server stops answering, they are switched to another one within 5 minutes (or to the system resolver, and back once one answers). Before, every HY2/TUIC lookup kept failing until some unrelated change rewrote their configs (#357).
   服务器上 Hysteria 和 TUIC 用的加密 DNS 不响应时，5 分钟内自动换到另一个（都不行就用系统 DNS，恢复后再换回来）。以前要等到别的改动重写配置才会换，期间 HY2/TUIC 用户打不开任何网站（#357）。
+- Microsoft 365 (Office, Outlook, Teams, work OneDrive on SharePoint, Microsoft sign-in) and iCloud go direct in every subscription format. They are reachable from China and have servers there; through the proxy, mail, meetings and sync crossed the ocean twice. Personal OneDrive (often unreachable from China) stays on the proxy. To keep one of them on the proxy, add it to the panel's proxy list, which comes first.
+  Microsoft 365（Office、Outlook、Teams、SharePoint 上的工作版 OneDrive、微软账号登录）和 iCloud 在所有订阅格式里改为直连。它们在国内能直接访问、国内有服务器，以前走代理，邮件、会议、同步要出国再回来。个人版 OneDrive 国内常连不上，继续走代理。想让其中某个继续走代理，把它加到面板的「走代理」列表里，这个列表优先。
 
 ## 0.2.55
 
