@@ -3,6 +3,8 @@ python -m unittest tests.test_detours_1203 -v
 
 D-01  (#353) a Chinese site missing from every domain list goes direct in Clash: the last IP list may look the
       name up (through the proxy, remote resolver); the other IP lists still never do
+D-02  (HISTORY R-1) a server that offers IPv4 and IPv6 copies of its lines lets the member's app measure which
+      family is faster (url-test) instead of always taking IPv4 first; without IPv6 copies: fallback as before
 (the live removal of an Xray account is in test_features.FewerRestarts, and end to end in e2e_local)
 """
 from tests import test_unit as tu          # sets VPS2VPN_ROOT / dev mode first
@@ -28,3 +30,41 @@ class LastIpListResolves(tu.Base):
         dns = conf['dns']
         self.assertTrue(dns['respect-rules'])
         self.assertTrue(all('223.5.5.5' not in x and '1.12.12.12' not in x for x in dns['nameserver']))
+
+
+class LinesMeasured(tu.Base):
+    """D-02"""
+
+    def setUp(self):
+        super().setUp()
+        db.set_settings(setup_done=True, reality_enabled=True, hy2_enabled=True, tuic_enabled=False,
+                        public_host='192.0.2.1', public_ipv6='2001:db8::1', node_name='SG', hy2_obfs='')
+        self.u = db.user(db.add_user('a'))
+
+    def groups(self):
+        conf = subscription.clash(db.settings(), self.u, 'https://192.0.2.1:8443')
+        return {g['name']: g for g in conf['proxy-groups']}
+
+    def test_single_server(self):
+        auto = subscription.names(db.settings())['auto']
+        g = self.groups()[auto]
+        self.assertEqual((g['type'], 'tolerance' in g), ('fallback', False))       # IPv4 only: protocol order
+        db.set_settings(ipv6_nodes=True)
+        g = self.groups()[auto]
+        self.assertEqual((g['type'], g['tolerance']), ('url-test', subscription.LINE_TOLERANCE))
+        self.assertEqual(g['proxies'], ['SG Hysteria2', 'SG Reality', 'SG Hysteria2 IPv6', 'SG Reality IPv6'])
+        sr = subscription.shadowrocket(db.settings(), self.u, 'https://192.0.2.1:8443')
+        self.assertIn('%s = url-test, SG Hysteria2, SG Reality, SG Hysteria2 IPv6, SG Reality IPv6, ' % auto, sr)
+
+    def test_each_server_by_its_own_lines(self):
+        from vps2vpn import cluster
+        db.set_settings(ipv6_nodes=True)
+        info = cluster.public_info(dict(db.settings(), ipv6_nodes=False, node_name='JP'))
+        db.set_settings(servers=[{'id': 'ab12cd34', 'name': 'JP', 'enabled': True, 'info': info,
+                                  'idmap': {str(self.u['id']): 7}}])
+        g = self.groups()
+        self.assertEqual(g['SG']['type'], 'url-test')
+        self.assertEqual(g['JP']['type'], 'fallback')
+        sr = subscription.shadowrocket(db.settings(), self.u, 'https://192.0.2.1:8443')
+        self.assertIn('SG = url-test, ', sr)
+        self.assertIn('JP = fallback, ', sr)

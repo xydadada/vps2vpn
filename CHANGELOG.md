@@ -16,6 +16,8 @@
   用 IPv6 连 Reality 的设备现在计入设备上限和「链接外传」检查（以前漏掉了）。
 - Clash: a Chinese site that is in no domain list goes direct when it resolves to a Chinese address, instead of going out through the proxy and back (#353). The lookup goes to the remote resolver through the proxy, as before for unknown names.
   Clash：不在任何域名列表里的国内网站，解析到国内 IP 就直连，不再绕到 VPS 再绕回来（#353）。这次解析照旧走代理、用国外 DNS。
+- A server that offers IPv6 entries lets the app measure whether its IPv4 or IPv6 lines are faster (url-test, Clash and Shadowrocket; sing-box already did), instead of always using IPv4 first: some carriers send IPv4 the long way round (seen: China Mobile to Singapore through Los Angeles, about 200 ms against 95 ms over IPv6). No setting to turn; servers without IPv6 entries keep their fixed line order.
+  开了 IPv6 节点的服务器，由客户端自己测 IPv4 和 IPv6 哪条快就用哪条（Clash、小火箭改成按测速；sing-box 本来就是），不再总是先用 IPv4。有的运营商走 IPv4 会绕远路（实测移动到新加坡经洛杉矶约 200 ms，IPv6 约 95 ms）。不需要手动设置；没开 IPv6 节点的服务器线路顺序不变。
 
 ## 0.2.55
 
