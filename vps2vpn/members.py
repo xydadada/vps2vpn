@@ -252,6 +252,51 @@ def propagate_lifetime(uid, new_expire_at, new_reset_day=None, new_expire_after_
     return updated
 
 
+LIMIT_FIELDS = ('servers', 'speed_mbps', 'throttle_mbps', 'max_ips')
+
+
+def propagate_limits(uid, old, new_fields):
+    """The owner changed this account's servers, speed limits or device limit: accounts carved from its quota
+    that still have what they took from it at sign-up (what the inviter may use is all the invitee may use)
+    take the new value too, all the way down. One the owner set apart by hand (a value of its own) keeps it.
+    `old` is the account as it was before the save. Returns the ids changed."""
+    keys = [k for k in LIMIT_FIELDS if k in new_fields and new_fields[k] != old[k]]
+    if not keys:
+        return []
+    updated = []
+    with db.transaction():
+        by_inviter = invitee_index(db.invite_tree(uid))
+        # per account: the keys it passed on (only an account that changed hands a change further down)
+        queue = collections.deque([(uid, keys)])
+        visited = {uid}
+        while queue:
+            cur, passing = queue.popleft()
+            for child in by_inviter.get(cur, ()):
+                cid = child['id']
+                if cid in visited or child.get('invite_deduct', 0) <= 0:
+                    continue
+                visited.add(cid)
+                same = [k for k in passing if child[k] == old[k]]
+                if same:
+                    db.update_user(cid, **{k: new_fields[k] for k in same})
+                    updated.append(cid)
+                    queue.append((cid, same))
+    return updated
+
+
+def deduct_after_quota(u, new_quota):
+    """What an account carved from its inviter's quota is charged to the inviter after the owner sets its quota
+    to `new_quota` GB, or None when that stays as it is. Lowered below the share: only what it can still use
+    (the inviter got the rest back). Made unlimited: nothing, it is no longer a share of anybody's quota. Raised:
+    unchanged, the owner gives the extra."""
+    ded = float(u.get('invite_deduct') or 0)
+    if not u.get('invited_by') or ded <= 0:
+        return None
+    if not new_quota:
+        return 0.0
+    return float(new_quota) if new_quota < ded else None
+
+
 def inherit_lifetime(uid, inviter):
     """`uid` was just put under `inviter` (its own inviter was deleted): it and the accounts carved from it take
     the inviter's lifetime and reset schedule, as an account registered with the inviter's code would."""

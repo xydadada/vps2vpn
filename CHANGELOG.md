@@ -21,6 +21,13 @@
 - When the encrypted DNS resolver Hysteria and TUIC use on the server stops answering, they are switched to another one within 5 minutes (or to the system resolver, and back once one answers). Before, every HY2/TUIC lookup kept failing until some unrelated change rewrote their configs (#357).
   服务器上 Hysteria 和 TUIC 用的加密 DNS 不响应时，5 分钟内自动换到另一个（都不行就用系统 DNS，恢复后再换回来）。以前要等到别的改动重写配置才会换，期间 HY2/TUIC 用户打不开任何网站（#357）。
 
+- When the owner changes an account's servers, speed limit, slow-down speed or device limit, the accounts carved from its quota through invite codes follow, all the way down, as they would have at sign-up; one the owner set apart by hand keeps its own value (#360). Before, tightening a member left the accounts it had invited with the old, looser limits.
+  管理员改了一个账号的可用服务器、限速、降速速度或设备上限，用它的邀请码分出去的账号（以及再往下分出去的）一起改，和注册时继承的一样；管理员单独给某个下级设过的值不动（#360）。以前收紧一个成员后，他邀请的账号还是旧的宽松限制。
+- Lowering the quota of an invited account below what it took from its inviter (or making it unlimited) gives the inviter the rest back; raising it changes nothing for the inviter (#361). Before, the inviter kept being charged the old share.
+  把被邀请账号的额度降到比当初分出的还少（或改成不限），邀请人拿回多出来的部分；调高不影响邀请人（#361）。以前邀请人一直按原来的份额被扣。
+- Telegram: accounts that end together with the account that invited them are named in its expiry reminder instead of one message each; and after a top-up is approved (or the quota raised), running out again is reported again, even the same day (#362).
+  Telegram：和邀请人同一天到期的被邀请账号，写进邀请人那条到期提醒里，不再一人一条；批准加流量（或调高额度）后又用完，当天也会再提醒一次（#362）。
+
 ## 0.2.55
 
 - The cores can no longer open connections to private or special addresses (kernel rule `inet vps2vpn_egress`, loaded at boot, shown in `vps2vpn doctor`), so a camouflage domain that later resolves to an internal address cannot be used to reach it (#313).

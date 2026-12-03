@@ -1107,8 +1107,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if method != 'POST':
                 return self.json({'error': 'POST only'}, 405)
             d = self.body_json()
+            req = db.request_by_id(int(m.group(1)))
+
+            def after():
+                if m.group(2) == 'approve' and req:
+                    # more quota: when it runs out again, even the same day, the owner is told again
+                    jobs.forget_quota_alerts(req['user_id'])
+                jobs.enforce()
+                apply_async()
             return self.refused(lambda: members.decide(int(m.group(1)), m.group(2) == 'approve', d.get('add_gb'),
-                                                       d.get('answer', '')), after=lambda: (jobs.enforce(), apply_async()))
+                                                       d.get('answer', '')), after=after)
         m = re.fullmatch(r'servers/([0-9a-f]{8})/(remove|save|sync|forget)', api)
         if m:
             return self.api_server_action(m.group(1), m.group(2)) if method == 'POST' else self.json({'error': 'POST only'}, 405)
@@ -1767,8 +1775,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 elif action == 'add_gb':
                     if u['quota_gb']:      # unlimited stays unlimited
                         db.update_user(uid, quota_gb=u['quota_gb'] + value)
+                        reset_ids.append(uid)          # more quota: running out again is told again
                 elif action == 'set_quota':
                     db.update_user(uid, quota_gb=value)
+                    if value != u['quota_gb']:
+                        reset_ids.append(uid)
+                    ded = members.deduct_after_quota(u, value)
+                    if ded is not None:
+                        db.update_user(uid, invite_deduct=ded)
         # Alert receipts include an in-memory cache: change them only after commit.
         for uid in reset_ids:
             jobs.forget_quota_alerts(uid)
@@ -1860,6 +1874,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if other and other['id'] != uid:
                     return self.json({'error': 'name already used'}, 400)
                 db.update_user(uid, **fields)
+                if 'quota_gb' in fields:
+                    # a share made smaller (or unlimited) no longer charges the inviter for what it cannot use
+                    ded = members.deduct_after_quota(u, fields['quota_gb'])
+                    if ded is not None:
+                        db.update_user(uid, invite_deduct=ded)
+                # servers, speed and device limits reach the accounts carved from this one, as at sign-up
+                members.propagate_limits(uid, u, fields)
                 exp_changed = 'expire_at' in fields and fields['expire_at'] != u['expire_at']
                 rst_changed = 'reset_day' in fields and fields['reset_day'] != u['reset_day']
                 after = fields.get('expire_after_days', u['expire_after_days'])
@@ -1870,6 +1891,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     _propagate_lifetime(uid, u['expire_at'], fields['expire_at'] if exp_changed else None,
                                         u['reset_day'], fields['reset_day'] if rst_changed else None,
                                         after if first_use else None)
+            if 'quota_gb' in fields and fields['quota_gb'] != u['quota_gb']:
+                jobs.forget_quota_alerts(uid)     # a new quota: running out of it is told again (after the commit)
             jobs.enforce()
             apply_async()
             after = db.user(uid)
