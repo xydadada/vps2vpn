@@ -1864,7 +1864,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     fields['disabled_reason'] = '' if fields['enabled'] else 'manual'
                     if fields['enabled']:
                         fields['paused_until'] = 0
-                period_ends = ''
+                period_ends, passed_on = '', []
                 if 'reset_day' in fields and fields['reset_day'] > 0 and fields['reset_day'] != u['reset_day']:
                     # The period running now ends the next time the new day comes: not at once (that would wipe
                     # what was used so far), and not a month after it (that would stretch it to ~50 days).
@@ -1880,7 +1880,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if ded is not None:
                         db.update_user(uid, invite_deduct=ded)
                 # servers, speed and device limits reach the accounts carved from this one, as at sign-up
-                members.propagate_limits(uid, u, fields)
+                passed_on = members.propagate_limits(uid, u, fields)
                 exp_changed = 'expire_at' in fields and fields['expire_at'] != u['expire_at']
                 rst_changed = 'reset_day' in fields and fields['reset_day'] != u['reset_day']
                 after = fields.get('expire_after_days', u['expire_after_days'])
@@ -1898,8 +1898,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             after = db.user(uid)
             if after and fields.get('enabled') and not after['enabled'] and after['disabled_reason'] in ('expired', 'quota'):
                 # Switched on, but still expired or out of quota: enforce paused it again at once. Say so.
-                return self.json({'ok': True, 'still_paused': after['disabled_reason'], 'period_ends': period_ends})
-            return self.json({'ok': True, 'period_ends': period_ends})
+                return self.json({'ok': True, 'still_paused': after['disabled_reason'], 'period_ends': period_ends,
+                                  'limits_passed_on': len(passed_on)})
+            return self.json({'ok': True, 'period_ends': period_ends, 'limits_passed_on': len(passed_on)})
         jobs.enforce()
         apply_async()
         return self.json({'ok': True})

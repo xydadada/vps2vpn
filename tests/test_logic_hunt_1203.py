@@ -39,7 +39,8 @@ class LimitsFollowTheInviter(ta.AdminWeb):
         self.login()
         host, guest, grand = tree()
         self.assertEqual((db.user(grand)['max_ips'], db.user(grand)['speed_mbps']), (3, 50))
-        self.save(host, {'max_ips': 1, 'speed_mbps': 10, 'servers': ['main']})
+        self.assertEqual(self.save(host, {'max_ips': 1, 'speed_mbps': 10, 'servers': ['main']})['limits_passed_on'], 2)
+        self.assertEqual(self.save(host, {'max_ips': 1})['limits_passed_on'], 0)   # nothing new: nothing passed on
         for uid in (guest, grand):
             u = db.user(uid)
             self.assertEqual((u['max_ips'], u['speed_mbps'], u['servers']), (1, 10, 'main'), u['name'])
