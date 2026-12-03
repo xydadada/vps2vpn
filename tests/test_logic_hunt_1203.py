@@ -156,7 +156,7 @@ class OneReminderPerInviteChain(tu.Base):
         got = jobs.expiry_reminders(now)
         self.assertEqual(sorted(n for n, _ in got), ['alone', 'host'])
         text = [t for k, t in self.sent if k.startswith('uexp3-%d-' % host)][0]
-        self.assertIn('with 2 invited account(s): guest, grand', text)
+        self.assertIn('with the accounts it invited (2): guest, grand', text)
         self.assertIn('连同它邀请的 2 个账号', text)
         self.assertNotIn('invited', [t for k, t in self.sent if k.startswith('uexp3-%d-' % alone)][0])
 

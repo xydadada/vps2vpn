@@ -149,7 +149,7 @@ const T = {
     live_chart: 'Live traffic', live_sub: 'Server network · 3 minutes', days_chart: 'Daily traffic', days_sub: 'Last 30 days, all users',
     services: 'Services', running: 'running', stopped: 'stopped', off: 'off', unknown: 'unknown',
     users: 'Users', add_user: 'Add user', name: 'Name', quota: 'Quota (GB, 0 = unlimited)', expire: 'Expires (empty = never)',
-    reset_day: 'Monthly reset day (0 = never)', passed_on: 'Servers, speed and device limits were passed on to {n} account(s) it invited.', period_ends: 'Saved. The reset day changed: this period runs until the reset on {d} (nothing is wiped now), then monthly on the new day.', note: 'Note', save: 'Save', cancel: 'Cancel', del: 'Delete',
+    reset_day: 'Monthly reset day (0 = never)', passed_on: 'Servers, speed and device limits were also passed on to the accounts it invited ({n}).', period_ends: 'Saved. The reset day changed: this period runs until the reset on {d} (nothing is wiped now), then monthly on the new day.', note: 'Note', save: 'Save', cancel: 'Cancel', del: 'Delete',
     used: 'Used', unlimited: 'unlimited', never: 'never', status: 'Status', expires: 'Expires', last_seen: 'Last seen', sub_fetched: 'Subscription last fetched', sub_never: 'Not fetched by an app yet', sub_app: 'App that fetched it',
     enabled: 'active', r_quota: 'quota used', r_expired: 'expired', r_manual: 'paused', r_remote: 'paused by main server', search: 'Search name or note',
     share: 'Subscription', share_tip: 'Send this link or QR code to the user. Scan it, or use "Import from URL" in the app.',

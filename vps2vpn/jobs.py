@@ -416,7 +416,7 @@ def expiry_reminders(now=None):
         when_zh = '今天' if left <= 0 else '明天' if left == 1 else '%d 天后' % left
         names = with_them.get(u['id'], [])
         shown = ', '.join(names[:10]) + (' …' if len(names) > 10 else '')
-        also = (' with %d invited account(s): %s' % (len(names), shown)) if names else ''
+        also = (' with the accounts it invited (%d): %s' % (len(names), shown)) if names else ''
         also_zh = ('（连同它邀请的 %d 个账号：%s）' % (len(names), shown)) if names else ''
         notify.send('%s expires %s (%s)%s / %s %s到期（%s）%s，需要续期请在面板里延长' % (
             u['name'], when, date, also, u['name'], when_zh, date, also_zh),
