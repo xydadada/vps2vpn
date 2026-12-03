@@ -25,7 +25,7 @@ const T = {
     pending: '等待批准', approved: '已批准', rejected: '未批准', req_none: '还没有申请记录。',
     invites: '邀请朋友', invites_tip: '从你的额度中分出一部分给朋友。朋友注册后，你每月的额度会立即减去分给对方的部分，直到对方的账号到期或被删除；对方的用量只从这部分中扣除。未使用的邀请码可以随时撤销；要收回已注册用户的额度，请联系管理员。你自己至少保留 1 GB。',
     can_share: '可分出', quota_each: '每人多少 GB', uses: '可用次数', valid: '邀请码有效天数', note: '备注（可选）', make: '生成邀请码',
-    no_share: '不限量账号不能分出额度；如需邀请码，请联系管理员。', inv_none: '还没有生成过邀请码。', revoke: '撤销', revoked: '已撤销', q_revoke: '撤销这个邀请码？', revoke_tip: '撤销后，{c} 不能再用来注册；已经注册的账号不受影响。', q_rotate: '更换订阅链接？',
+    no_share: '不限量账号不能分出额度；如需邀请码，请联系管理员。', share_paused: '账号停用或到期期间不能生成邀请码。', share_none: '可分出的额度不足 0.1 GB（你自己至少保留 1 GB），暂时不能生成邀请码。', inv_none: '还没有生成过邀请码。', revoke: '撤销', revoked: '已撤销', q_revoke: '撤销这个邀请码？', revoke_tip: '撤销后，{c} 不能再用来注册；已经注册的账号不受影响。', q_rotate: '更换订阅链接？',
     st_unused: '可用', st_used: '已用完', st_revoked: '已撤销', st_expired: '已过期', st_void: '已失效：你的额度不足', reserved: '已预留给邀请码', used_by: '已注册', send_link: '复制注册链接',
     invitees: '你邀请的人', pw: '登录密码', pw_tip: '设置密码后，可以用用户名和密码登录会员中心，忘记订阅链接时也能登录。', pw_tip_link: '通过专属链接打开此页时，无需输入旧密码即可设置新密码（链接本身就是凭证）。', pw_set: '设置密码', pw_change: '修改密码', pw_old: '当前密码',
     saved: '已保存', member_link: '会员中心网址', link_mode: '这是你的专属页面，链接即凭证，请勿发给他人。', days: '天',
@@ -68,7 +68,7 @@ const T = {
     pending: 'waiting', approved: 'approved', rejected: 'declined', req_none: 'No requests yet.',
     invites: 'Invite friends', invites_tip: 'Share part of your quota. As soon as a friend registers, your monthly quota drops by their share until their account expires or is deleted; what they use only comes out of that share. You can revoke a code nobody has used yet; taking a share back from someone who already registered needs the admin. You always keep at least 1 GB.',
     can_share: 'You can share', quota_each: 'GB per person', uses: 'Uses', valid: 'Code valid (days)', note: 'Note (optional)', make: 'Create code',
-    no_share: 'Unlimited accounts cannot share quota; ask the admin for invite codes.', inv_none: 'No invite codes yet.', revoke: 'Revoke', revoked: 'Revoked', q_revoke: 'Revoke this invite code?', revoke_tip: '{c} can no longer be used to sign up. Accounts already created stay.', q_rotate: 'Change your subscription link?',
+    no_share: 'Unlimited accounts cannot share quota; ask the admin for invite codes.', share_paused: 'A paused or expired account cannot create invite codes.', share_none: 'Less than 0.1 GB left to share (you always keep at least 1 GB), so no invite code for now.', inv_none: 'No invite codes yet.', revoke: 'Revoke', revoked: 'Revoked', q_revoke: 'Revoke this invite code?', revoke_tip: '{c} can no longer be used to sign up. Accounts already created stay.', q_rotate: 'Change your subscription link?',
     st_unused: 'usable', st_used: 'used up', st_revoked: 'revoked', st_expired: 'expired', st_void: 'void: not enough quota left', reserved: 'Kept for invite codes', used_by: 'Registered', send_link: 'Copy sign-up link',
     invitees: 'People you invited', pw: 'Password', pw_tip: 'With a password you can sign in to the member center by name (handy if you lose the link).', pw_tip_link: 'Opened from your personal link, you can set a new password without the old one (the link itself is the key).', pw_set: 'Set password', pw_change: 'Change password', pw_old: 'Current password',
     saved: 'Saved', member_link: 'Member center', link_mode: 'This is your personal page. The link is the key: do not share it.', days: 'days',
@@ -391,6 +391,9 @@ function invitesPanel() {
   const owner = memberOwner();
   const me = M.me;
   if (me.capacity == null) return panel(t('invites'), null, null, h('p', {class: 'muted m-tip'}, t('no_share')), invList());
+  // the server refuses these anyway: say why instead of a form that can only fail
+  const why = !me.enabled || (me.expire_at && me.expire_at * 1000 <= Date.now()) ? 'share_paused' : me.capacity < 0.1 ? 'share_none' : '';
+  if (why) return panel(t('invites'), null, null, h('p', {class: 'muted m-tip'}, t(why)), invList());
   const f = {gb: h('input', {type: 'number', min: '0.1', step: '0.5', value: String(Math.min(10, me.capacity >= 1 ? Math.floor(me.capacity) : me.capacity))}),
     uses: h('input', {type: 'number', min: '1', max: '20', value: '1'}), days: h('input', {type: 'number', min: '1', max: '30', value: '7'}),
     note: h('input', {type: 'text', maxlength: '100'})};
