@@ -11,6 +11,7 @@ The client is the app's pinned mihomo (./mihomo) inside netns labc; requests go 
   python3 run.py all [--quick]
   python3 run.py e224d|e173 [--quick]   # 2026-12-03: #224 by direction, #173 transport choice on weak / UDP-policed links
   python3 run.py new [--quick]          # e224d then e173
+  python3 run.py e173u [--quick]        # #173 fix: client core's UDP throttling check per profile (needs ./udpcheck-lab.test)
   python3 run.py e224f [--quick]        # #224 follow-up: fresh vs shifted connection, server PMTUD on/off (~25 min)
   python3 run.py summarize        # results/*.jsonl -> results/summary.md
 """
@@ -785,6 +786,36 @@ def e173():
     police(None); netem(0, 0); stop_all()
 
 
+def e173u():
+    """#173 fix check: the client core's UDP throttling check (vps2vpn-client core/vps2vpn_udpcheck.go), built as
+    ./udpcheck-lab.test (GOOS=linux CGO_ENABLED=0 go test -c in the client's core/), measures one bulk download
+    per line exactly as the app would, on each network profile, and prints the verdict for HY2 and TUIC."""
+    w = writer('e173u'); test = os.path.join(LAB, 'udpcheck-lab.test')
+    lines = {'hysteria2': 24521, 'tuic': 24522, 'vless': 24523}
+    xray(lines['vless']); hysteria(lines['hysteria2']); tuic(lines['tuic'])
+    cfg = {}
+    for k, cp in lines.items():
+        px = dict(PROXIES[k]); orig = px['server']
+        px.update(name=k, server=CORE_IP, port=cp); px.pop('ports', None); px.pop('hop-interval', None)
+        if k in ('hysteria2', 'tuic') and not px.get('sni') and not orig.replace('.', '').isdigit():
+            px['sni'] = orig
+        cfg[k] = px
+    path = os.path.join(RUN, 'udpcheck-lines.json'); json.dump(cfg, open(path, 'w')); os.chmod(path, 0o600)
+    env = dict(os.environ, VPS2VPN_LAB_LINES=path, VPS2VPN_LAB_URL='http://%s:%d/down?bytes=%%d' % TARGET)
+    profiles = [('clean', 40, 0, None), ('far', 200, 0, None), ('lossy', 100, 2, None), ('bad', 200, 5, None),
+                ('udp-qos', 100, 0, 400), ('udp-qos-hard', 100, 0, 120)]
+    for rnd in range(1 if QUICK else 3):
+        for name, rtt, loss, pps in profiles:
+            netem(rtt, loss); police(pps); time.sleep(2)
+            r = subprocess.run(['ip', 'netns', 'exec', 'labc', test, '-test.run', 'UDPCheckLab', '-test.v'],
+                               env=env, capture_output=True, text=True, timeout=120)
+            got = [l[len('UDPCHECK '):] for l in r.stdout.splitlines() if l.startswith('UDPCHECK ')]
+            rec = dict(round=rnd, profile=name, rtt=rtt, loss=loss, police_pps=pps,
+                       **(json.loads(got[0]) if got else {'error': (r.stdout + r.stderr)[-400:]}))
+            w(**rec); log('e173u', rec)
+    police(None); netem(0, 0); stop_all()
+
+
 def check():
     xray(24499); hysteria(24498); tuic(24497)
     for k, cp, mp in (('vless', 24499, 7890), ('hysteria2', 24498, 7891), ('tuic', 24497, 7892)):
@@ -869,6 +900,13 @@ def summarize():
         for x in r:
             out.append('- ' + json.dumps({k: v for k, v in x.items() if k != 'ts'}))
         out.append('')
+    r = load('e173u')
+    if r:
+        out += ['## e173u client UDP throttling check (one bulk download per line; verdict vs Reality)', '',
+                '| round | profile | HY2 Mbit/s | TUIC Mbit/s | Reality Mbit/s | HY2 verdict | TUIC verdict |', '|---|---|---|---|---|---|---|']
+        f = lambda v: '-' if v is None else round(v, 1)
+        out += ['| %s | %s | %s | %s | %s | %s | %s |' % (x['round'], x['profile'], f(x.get('hysteria2_mbps')), f(x.get('tuic_mbps')),
+                f(x.get('vless_mbps')), x.get('hysteria2_verdict', x.get('error')), x.get('tuic_verdict')) for x in r] + ['']
     r = [x for x in load('e173') if x.get('kind') != 'fallback']
     if r:
         out += ['## e173 transport choice (each row = mean over rounds)', '',
