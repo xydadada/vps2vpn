@@ -400,6 +400,10 @@ def _register(code, name, password, now=None, make_session=False):
             src = inviter if inv['kind'] == 'member' else inv     # the inviter's limits now: the admin may have tightened them
             fields.update(servers=src['servers'] or '', speed_mbps=src['speed_mbps'] or 0,
                           throttle_mbps=src['throttle_mbps'] or 0)
+            if inv['kind'] == 'member' and inviter['max_ips']:
+                # The inviter's device limit too: a member held to 2 devices could otherwise hand out (or keep)
+                # a carved-off account with no limit at all on the same quota.
+                fields['max_ips'] = inviter['max_ips']
             # in the panel's language (the panel shows a pre-0.2.50 English one in Chinese too)
             note = ('invite %s' if db.settings()['language'] == 'en' else '邀请码 %s') % inv['code'] + (
                 ' · ' + inv['note'] if inv['note'] else '')
