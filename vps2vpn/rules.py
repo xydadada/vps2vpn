@@ -43,13 +43,15 @@ FOREIGN_CN_PROXY = ['googleapis.cn', 'google.cn', 'g.cn']
 CN_DIRECT_SUFFIX = ['steamcontent.com', 'steamserver.net', 'dl.steam.clngaa.com', 'download.windowsupdate.com',
                     'dl.delivery.mp.microsoft.com', 'officecdn.microsoft.com.edgesuite.net', 'mzstatic.com',
                     'cdn-apple.com', 'epicgames-download1-1251447533.file.myqcloud.com']
-# Microsoft 365 (Office, Outlook, Teams, OneDrive) and iCloud are reachable from China and have edges there, but
-# the geolocation-!cn list would send them through the proxy: mail, meetings and sync then cross the ocean twice.
-# They go direct like the lists above; an owner who wants them proxied puts a name in their own proxy list,
-# which comes first.
-OFFICE_CLOUD_DIRECT = ['office.com', 'office.net', 'office365.com', 'microsoft365.com', 'outlook.com', 'live.com',
-                       'microsoftonline.com', 'msauth.net', 'msftauth.net', 'sharepoint.com', 'onedrive.com',
-                       'onenote.com', 'lync.com', 'teams.microsoft.com', 'skype.com',
+# Microsoft 365 (Office, Outlook, Teams, work OneDrive on SharePoint) and iCloud are reachable from China and have
+# edges there, but the geolocation-!cn list would send them through the proxy: mail, meetings and sync then cross
+# the ocean twice. They go direct like the lists above; an owner who wants them proxied puts a name in their own
+# proxy list, which comes first. Only the sign-in and mail names of live.com go direct: personal OneDrive
+# (onedrive.live.com, onedrive.com, 1drv.ms) is often unreachable from China, so it stays on the proxy, and so
+# does Skype (retired in 2025).
+OFFICE_CLOUD_DIRECT = ['office.com', 'office.net', 'office365.com', 'microsoft365.com', 'outlook.com',
+                       'outlook.live.com', 'login.live.com', 'microsoftonline.com', 'msauth.net', 'msftauth.net',
+                       'sharepoint.com', 'onenote.com', 'lync.com', 'teams.microsoft.com', 'teams.live.com',
                        'icloud.com', 'icloud-content.com', 'apple-cloudkit.com', 'me.com']
 
 # AI services, kept inline so they are routed right even before the rule files are downloaded. They all go to
