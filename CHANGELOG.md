@@ -18,6 +18,8 @@
   Clash：不在任何域名列表里的国内网站，解析到国内 IP 就直连，不再绕到 VPS 再绕回来（#353）。这次解析照旧走代理、用国外 DNS。
 - A server that offers IPv6 entries lets the app measure whether its IPv4 or IPv6 lines are faster (url-test, Clash and Shadowrocket; sing-box already did), instead of always using IPv4 first: some carriers send IPv4 the long way round (seen: China Mobile to Singapore through Los Angeles, about 200 ms against 95 ms over IPv6). No setting to turn; servers without IPv6 entries keep their fixed line order.
   开了 IPv6 节点的服务器，由客户端自己测 IPv4 和 IPv6 哪条快就用哪条（Clash、小火箭改成按测速；sing-box 本来就是），不再总是先用 IPv4。有的运营商走 IPv4 会绕远路（实测移动到新加坡经洛杉矶约 200 ms，IPv6 约 95 ms）。不需要手动设置；没开 IPv6 节点的服务器线路顺序不变。
+- When the encrypted DNS resolver Hysteria and TUIC use on the server stops answering, they are switched to another one within 5 minutes (or to the system resolver, and back once one answers). Before, every HY2/TUIC lookup kept failing until some unrelated change rewrote their configs (#357).
+  服务器上 Hysteria 和 TUIC 用的加密 DNS 不响应时，5 分钟内自动换到另一个（都不行就用系统 DNS，恢复后再换回来）。以前要等到别的改动重写配置才会换，期间 HY2/TUIC 用户打不开任何网站（#357）。
 
 ## 0.2.55
 

@@ -1071,6 +1071,8 @@ class Scheduler:
             watchdog(s)
             if cores.cert_drift(s) and not self.apply_owed:
                 self.apply_owed, self.apply_at = True, 0.0
+            # the resolver Hysteria and TUIC use stopped answering (#357): asking it can take seconds
+            self.in_background('dns-check', self.dns_check, s)
             # tc state is lost on reboot or when the network card changes; cheap when nothing changed
             shaper.apply(cores.limits(cores.active_users()), log)
         if self.due('ip', 6 * 3600) or self.ipwatch.seen:
@@ -1122,6 +1124,11 @@ class Scheduler:
                 with self._tg_backup_lock:
                     if self._tg_backup_gen == gen:
                         self._tg_backup_busy = False
+
+    def dns_check(self, s):
+        if cores.dns_drift(s):
+            log('the encrypted DNS resolver of Hysteria / TUIC changed; writing their configs again')
+            self.apply_owed, self.apply_at = True, 0.0
 
     def renew_cert(self, s):
         """Renew the certificate when due and hand it to the cores."""

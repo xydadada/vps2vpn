@@ -356,6 +356,47 @@ def cert_drift(s=None):
     return False
 
 
+def _resolver_in_use(s):
+    """The DoH addresses the Hysteria and TUIC configs on disk resolve with ('' = the system resolver), for the
+    enabled cores whose config could be read."""
+    used = set()
+    if s.get('hy2_enabled'):
+        conf = _read_json(paths.HY2_CONFIG)
+        if isinstance(conf, dict):
+            r = conf.get('resolver')
+            addr = r.get('https', {}).get('addr', '') if isinstance(r, dict) and r.get('type') == 'https' else ''
+            used.add(addr.rsplit(':', 1)[0] if isinstance(addr, str) else '')
+    if s.get('tuic_enabled'):
+        conf = _read_json(paths.TUIC_CONFIG)
+        if isinstance(conf, dict):
+            servers = (conf.get('dns') or {}).get('servers') if isinstance(conf.get('dns'), dict) else None
+            doh = [x.get('server') for x in servers or [] if isinstance(x, dict) and x.get('type') == 'https']
+            used.add(doh[0] if doh and isinstance(doh[0], str) else '')
+    return used
+
+
+def dns_drift(s=None):
+    """True when Hysteria or TUIC should get another resolver (#357). Neither falls back by itself (Hysteria takes
+    one resolver; sing-box's DNS final is the DoH server), and the choice used to be made only when a config was
+    written: a resolver that stopped answering left every HY2/TUIC lookup failing until some unrelated change.
+    The one in use is asked the health question each time (every 5 minutes, from the watchdog); when it does not
+    answer, all are probed again. Also true when the configs use the system resolver and a DoH one answers again.
+    Xray needs none of this: it lists two DoH resolvers and the system one after them."""
+    s = s or db.settings()
+    used = _resolver_in_use(s)
+    if not used:
+        return False
+    ok = system.doh_servers()
+    want = ok[0][0] if ok else ''
+    if used != {want}:
+        return True
+    if want and not system.doh_answers(*ok[0]):
+        system.forget_doh()
+        ok = system.doh_servers()
+        return (ok[0][0] if ok else '') != want
+    return False
+
+
 def check_path(path):
     """Scratch file for `xray -test` / `sing-box check`. It must end in .json: Xray picks the format from the
     extension and refuses anything else (a `.check` suffix once stopped every fresh install from starting)."""

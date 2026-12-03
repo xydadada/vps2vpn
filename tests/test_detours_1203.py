@@ -68,3 +68,62 @@ class LinesMeasured(tu.Base):
         sr = subscription.shadowrocket(db.settings(), self.u, 'https://192.0.2.1:8443')
         self.assertIn('SG = url-test, ', sr)
         self.assertIn('JP = fallback, ', sr)
+
+
+class ResolverFollows(tu.Base):
+    """D-03 (#357): Hysteria and TUIC get another resolver when theirs stops answering."""
+
+    def setUp(self):
+        super().setUp()
+        from unittest import mock
+        from vps2vpn import cores, paths, system
+        self.cores, self.system = cores, system
+        db.set_settings(setup_done=True, reality_enabled=False, hy2_enabled=True, tuic_enabled=True)
+        self.ok = [('1.1.1.1', 'cloudflare-dns.com'), ('8.8.8.8', 'dns.google')]
+        self.alive = {'1.1.1.1', '8.8.8.8'}
+        self.forgot = []
+
+        def doh_servers(max_age=86400):
+            return [x for x in self.ok if x[0] in self.alive]
+        for p in (mock.patch.object(system, 'doh_servers', doh_servers),
+                  mock.patch.object(system, 'doh_answers', lambda ip, name: ip in self.alive),
+                  mock.patch.object(system, 'forget_doh', lambda: self.forgot.append(1))):
+            p.start()
+            self.addCleanup(p.stop)
+        paths.ensure_dirs()
+        self.write()
+
+    def write(self):
+        import json
+        from vps2vpn import paths
+        s = db.settings()
+        for path, conf in ((paths.HY2_CONFIG, self.cores.hysteria_config(s, [])),
+                           (paths.TUIC_CONFIG, self.cores.tuic_config(s, []))):
+            with open(path, 'w') as f:
+                json.dump(conf, f)
+
+    def test_working_resolver_is_kept(self):
+        self.assertEqual(self.cores._resolver_in_use(db.settings()), {'1.1.1.1'})
+        self.assertFalse(self.cores.dns_drift())
+        self.assertFalse(self.forgot)
+
+    def test_dead_resolver_is_replaced(self):
+        self.alive.discard('1.1.1.1')
+        self.assertTrue(self.cores.dns_drift())
+        self.write()                                    # what apply() then writes
+        self.assertEqual(self.cores._resolver_in_use(db.settings()), {'8.8.8.8'})
+        self.assertFalse(self.cores.dns_drift())
+
+    def test_system_resolver_until_doh_answers_again(self):
+        self.alive.clear()
+        self.assertTrue(self.cores.dns_drift())
+        self.write()
+        self.assertEqual(self.cores._resolver_in_use(db.settings()), {''})
+        self.assertFalse(self.cores.dns_drift())
+        self.alive.add('8.8.8.8')
+        self.assertTrue(self.cores.dns_drift())
+
+    def test_no_quic_core_no_check(self):
+        db.set_settings(hy2_enabled=False, tuic_enabled=False)
+        self.alive.clear()
+        self.assertFalse(self.cores.dns_drift())

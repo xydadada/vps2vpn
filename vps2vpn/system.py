@@ -575,20 +575,28 @@ def doh_servers(max_age=86400):
         ttl = max_age if _doh_cache.get('ok') else min(max_age, 300)
         if _doh_cache and time.monotonic() - _doh_cache['at'] < ttl:
             return list(_doh_cache['ok'])
-    ok = []
-    for ip, name in DOH:
-        try:
-            ctx = ssl.create_default_context()
-            # 3 s per wait, 6 s per resolver in all: a resolver trickling bytes cannot hold cores.apply()
-            with netio.Deadline(DOH_DEADLINE) as dl, dl.connect((ip, 443), timeout=3) as raw:
-                with ctx.wrap_socket(raw, server_hostname=name) as tls:
-                    if _doh_answers(tls, name):
-                        ok.append((ip, name))
-        except (OSError, ValueError):
-            continue
+    ok = [(ip, name) for ip, name in DOH if doh_answers(ip, name)]
     with _doh_lock:
         _doh_cache.update(at=time.monotonic(), ok=ok)
     return list(ok)
+
+
+def doh_answers(ip, name):
+    """One resolver answers the health question right now."""
+    try:
+        ctx = ssl.create_default_context()
+        # 3 s per wait, 6 s per resolver in all: a resolver trickling bytes cannot hold cores.apply()
+        with netio.Deadline(DOH_DEADLINE) as dl, dl.connect((ip, 443), timeout=3) as raw:
+            with ctx.wrap_socket(raw, server_hostname=name) as tls:
+                return bool(_doh_answers(tls, name))
+    except (OSError, ValueError):
+        return False
+
+
+def forget_doh():
+    """Probe every resolver again at the next doh_servers() (the one in use stopped answering)."""
+    with _doh_lock:
+        _doh_cache.clear()
 
 
 # --- addresses ---------------------------------------------------------------------
