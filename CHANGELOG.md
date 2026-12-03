@@ -20,6 +20,29 @@
   开了 IPv6 节点的服务器，由客户端自己测 IPv4 和 IPv6 哪条快就用哪条（Clash、小火箭改成按测速；sing-box 本来就是），不再总是先用 IPv4。有的运营商走 IPv4 会绕远路（实测移动到新加坡经洛杉矶约 200 ms，IPv6 约 95 ms）。不需要手动设置；没开 IPv6 节点的服务器线路顺序不变。
 - When the encrypted DNS resolver Hysteria and TUIC use on the server stops answering, they are switched to another one within 5 minutes (or to the system resolver, and back once one answers). Before, every HY2/TUIC lookup kept failing until some unrelated change rewrote their configs (#357).
   服务器上 Hysteria 和 TUIC 用的加密 DNS 不响应时，5 分钟内自动换到另一个（都不行就用系统 DNS，恢复后再换回来）。以前要等到别的改动重写配置才会换，期间 HY2/TUIC 用户打不开任何网站（#357）。
+- Microsoft 365 (Office, Outlook, Teams, work OneDrive on SharePoint, Microsoft sign-in) and iCloud go direct in every subscription format. They are reachable from China and have servers there; through the proxy, mail, meetings and sync crossed the ocean twice. Personal OneDrive (often unreachable from China) stays on the proxy. To keep one of them on the proxy, add it to the panel's proxy list, which comes first.
+  Microsoft 365（Office、Outlook、Teams、SharePoint 上的工作版 OneDrive、微软账号登录）和 iCloud 在所有订阅格式里改为直连。它们在国内能直接访问、国内有服务器，以前走代理，邮件、会议、同步要出国再回来。个人版 OneDrive 国内常连不上，继续走代理。想让其中某个继续走代理，把它加到面板的「走代理」列表里，这个列表优先。
+- Putting an account on a speed limit, or taking it off (including the slow-down when its quota runs out), no longer restarts Xray or TUIC (#355). Xray gets the account's limited outbound and rule through its API and only that account's connections are reset; TUIC marks every account where limits work, so a limit change only touches the kernel's classes. If Xray does not confirm the change, it restarts as before (servers upgraded from 0.2.55 restart Xray once, to turn its routing API on).
+  给账号加限速或取消限速（包括流量用完后的降速）不再重启 Xray 和 TUIC（#355）。Xray 通过接口加上或去掉这个账号的限速出口和路由规则，只断这个账号自己的连接；能限速的服务器上 TUIC 给每个账号都打标记，改限速只动内核里的限速规则。Xray 确认不了时和以前一样重启（从 0.2.55 升级后 Xray 会重启一次，打开路由接口）。
+- New or restored accounts (including the end of a device-limit pause) no longer restart TUIC straight away (#355): the restart waits until nobody has a TUIC connection open, and at most 10 minutes, so several new accounts share one restart. Meanwhile the new account's apps use Reality or Hysteria 2. Pausing or deleting an account still restarts TUIC at once (sing-box cannot drop one account while it runs), and that restart also loads the waiting accounts.
+  新建或恢复账号（包括设备超限暂停结束）不再马上重启 TUIC（#355）：等到没有人连着 TUIC 时再重启，最多等 10 分钟，几个新账号合并成一次重启。这期间新账号的客户端用 Reality 或 Hysteria 2。停用或删除账号仍然马上重启 TUIC（sing-box 运行中没法只踢一个账号），这次重启也会顺带加载在等的新账号。
+- sing-box subscriptions (Hiddify, sing-box, Karing) answer foreign names with a fake address, like Clash's fake-ip (#356): the app connects at once and the server looks the name up, instead of a lookup through the tunnel first (one round trip to the VPS, 150–300 ms from China, for each new foreign name). Names in the Chinese lists still get real answers from the Chinese resolver; a name in no list is looked up through the proxy only when it gets to the last rule, so an unknown Chinese site still goes direct (#353). Fake addresses are kept across app restarts.
+  sing-box 订阅（Hiddify、sing-box、Karing）对国外域名回假 IP，和 Clash 的 fake-ip 一样（#356）：应用直接连，由服务器去解析，不用先经隧道查一次 DNS（每个新国外域名省一个到 VPS 的往返，国内约 150–300 ms）。国内列表里的域名照旧用国内 DNS 拿真实 IP；不在任何列表里的域名，走到最后一条规则时才经代理查询，未知的国内网站照旧直连（#353）。假 IP 在应用重启后保留。
+- An account's device limit counts its devices on every server (#351). Joined servers now report in each sync who is online there; the main server adds that to its own count (one address counts once, wherever it connects) and pauses the account everywhere when it is over its limit. Before, only the main server's devices counted, and an account that used only joined servers had no limit at all. A joined server that has not been upgraded reports nothing (counted as nobody online there).
+  账号的「同时在线设备上限」按所有服务器一起算（#351）。子服务器每次同步时报告谁在线，主服务器加到自己的统计里（同一个地址不管连哪台都只算一次），超限就在所有服务器上暂停。以前只算主服务器上的设备，只用子服务器的账号完全不受限制。没升级的子服务器不报告（按没人在线算）。
+
+- When the owner changes an account's servers, speed limit, slow-down speed or device limit, the accounts carved from its quota through invite codes follow, all the way down, as they would have at sign-up; one the owner set apart by hand keeps its own value (#360). Before, tightening a member left the accounts it had invited with the old, looser limits.
+  管理员改了一个账号的可用服务器、限速、降速速度或设备上限，用它的邀请码分出去的账号（以及再往下分出去的）一起改，和注册时继承的一样；管理员单独给某个下级设过的值不动（#360）。以前收紧一个成员后，他邀请的账号还是旧的宽松限制。
+- Lowering the quota of an invited account below what it took from its inviter (or making it unlimited) gives the inviter the rest back; raising it changes nothing for the inviter (#361). Before, the inviter kept being charged the old share.
+  把被邀请账号的额度降到比当初分出的还少（或改成不限），邀请人拿回多出来的部分；调高不影响邀请人（#361）。以前邀请人一直按原来的份额被扣。
+- Telegram: accounts that end together with the account that invited them are named in its expiry reminder instead of one message each; and after a top-up is approved (or the quota raised), running out again is reported again, even the same day (#362).
+  Telegram：和邀请人同一天到期的被邀请账号，写进邀请人那条到期提醒里，不再一人一条；批准加流量（或调高额度）后又用完，当天也会再提醒一次（#362）。
+
+- Member page: a paused or expired account, or one with less than 0.1 GB left to share, sees why it cannot create an invite code instead of a form that could only fail.
+  成员页：账号停用、到期，或可分出的额度不足 0.1 GB 时，直接说明为什么不能生成邀请码，不再显示一个提交了只会报错的表单。
+
+- Firewall: ports the panel opens in ufw or firewalld are now its own (ufw rules tagged `vps2vpn`, a firewalld service `vps2vpn`), so a port a line moved away from is closed again and uninstalling removes them; ports the owner allowed are never touched. Restoring a backup opens the backup's ports on this server too (#364).
+  防火墙：面板在 ufw / firewalld 里开的端口现在带自己的标记（ufw 规则注释 `vps2vpn`，firewalld 用单独的 `vps2vpn` 服务），换端口后旧端口会关掉，卸载时也会删掉；管理员自己放行的端口不动。恢复备份时也会在这台服务器上放行备份里的端口（#364）。
 
 ## 0.2.55
 

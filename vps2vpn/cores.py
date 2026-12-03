@@ -112,15 +112,17 @@ def xray_config(s, users):
         rules.append({'protocol': ['bittorrent'], 'outboundTag': 'block'})
     held = limits(users)
     # A limited account leaves through an outbound of its own whose connections carry its mark (see shaper).
-    rules += [{'user': ['u%d' % uid], 'outboundTag': 'lim%d' % uid} for uid in sorted(held)]
+    # The rule's ruleTag lets the panel take it out of the running core again (`xray api rmrules`).
+    rules += [{'user': ['u%d' % uid], 'outboundTag': 'lim%d' % uid, 'ruleTag': 'lim%d' % uid} for uid in sorted(held)]
     limited_out = [{'protocol': 'freedom', 'tag': 'lim%d' % uid,
                     'streamSettings': {'sockopt': {'domainStrategy': 'UseIP', 'mark': shaper.mark(uid)}}}
                    for uid in sorted(held)]
     return {
         'log': {'loglevel': 'warning', 'access': 'none'},
-        # HandlerService lets the panel add users to the running core (_xray_hot_add) instead of restarting it
+        # HandlerService lets the panel add and remove users in the running core instead of restarting it
+        # (_xray_live_update), RoutingService move one onto or off a speed limit (_xray_live_limits)
         'api': {'tag': 'api', 'listen': '127.0.0.1:%d' % s['traffic_api_port'],
-                'services': ['HandlerService', 'StatsService']},
+                'services': ['HandlerService', 'StatsService', 'RoutingService']},
         'stats': {},
         'policy': {'levels': {'0': {'statsUserUplink': True, 'statsUserDownlink': True, 'statsUserOnline': True,
                                     'handshake': 4, 'connIdle': 300, 'bufferSize': 64}},
@@ -244,7 +246,11 @@ def tuic_config(s, users):
     """sing-box serving TUIC v5. Each user leaves through an outbound tagged with their stats key, so the
     Clash API's connection list tells whose traffic is whose (official builds have no per-user counters)."""
     cert, key = certs.current(s.get('domain') or s.get('public_host', ''))
-    held = limits(users)
+    # Where limits work, every account leaves with its own mark, held to a speed or not: an account without a
+    # class of its own falls into the shaper's default class (100 Gbit), and putting one on a limit or taking
+    # it off then only changes the kernel's classes, not this file. sing-box cannot change its users or
+    # outbounds while it runs, so a changed file means a restart, and every TUIC user is cut off (#355).
+    marked = bool(users) and shaper.active()
     # With no enabled user sing-box still needs one user to start: a random placeholder nobody knows.
     tuic_users = ([{'name': email(u), 'uuid': u['uuid'], 'password': u['hy2_pass']} for u in users]
                   or [{'name': 'u0', 'uuid': str(uuid.uuid5(uuid.NAMESPACE_OID, _placeholder(s))), 'password': _placeholder(s)}])
@@ -258,7 +264,8 @@ def tuic_config(s, users):
             'congestion_control': 'bbr', 'auth_timeout': '3s', 'zero_rtt_handshake': False, 'heartbeat': '10s',
             'tls': {'enabled': True, 'alpn': ['h3'], 'certificate_path': cert, 'key_path': key}}],
         'outbounds': [{'type': 'direct', 'tag': 'direct'}] + [
-            dict({'type': 'direct', 'tag': email(u)}, **({'routing_mark': shaper.mark(u['id'])} if u['id'] in held else {}))
+            dict({'type': 'direct', 'tag': email(u)},
+                 **({'routing_mark': shaper.mark(u['id'])} if marked and shaper.markable(u['id']) else {}))
             for u in users],
         'route': {'rules': ([{'action': 'sniff'}, {'protocol': 'bittorrent', 'action': 'reject'}] if s['block_bt'] else [])
                   # resolve domains first so ip_is_private also catches names pointing at private addresses
@@ -431,17 +438,65 @@ def _split_clients(conf):
         return None
 
 
-def xray_user_diff(old, new):
-    """(added clients, removed emails) when the two Xray configs differ only in the REALITY client list,
-    else None (anything else changed, or a config is missing: the core must be restarted). A client whose
-    entry changed (new UUID after a link rotation) counts as removed and added."""
+LIM_TAG = re.compile(r'lim\d+\Z')
+
+
+def _is_lim(tag):
+    return isinstance(tag, str) and bool(LIM_TAG.match(tag))
+
+
+def _split_limits(conf):
+    """({tag: (outbound, rule)} of the accounts held to a speed, the config without them), or None when they
+    cannot be told apart (a rule without its ruleTag, written before the panel could change them live)."""
+    try:
+        rest = copy.deepcopy(conf)
+        outs, rules = {}, {}
+        for o in rest['outbounds']:
+            if _is_lim(o.get('tag')):
+                if o['tag'] in outs:
+                    return None
+                outs[o['tag']] = o
+        for r in rest['routing']['rules']:
+            if _is_lim(r.get('outboundTag')):
+                if r.get('ruleTag') != r['outboundTag'] or r['ruleTag'] in rules:
+                    return None
+                rules[r['ruleTag']] = r
+        if set(outs) != set(rules):
+            return None
+        rest['outbounds'] = [o for o in rest['outbounds'] if not _is_lim(o.get('tag'))]
+        rest['routing']['rules'] = [r for r in rest['routing']['rules'] if not _is_lim(r.get('outboundTag'))]
+        return {t: (outs[t], rules[t]) for t in outs}, rest
+    except (KeyError, TypeError, AttributeError):
+        return None
+
+
+def xray_diff(old, new):
+    """(added clients, removed emails, {tag: (outbound, rule)} of limits added, limit tags removed) when the
+    two Xray configs differ only in the REALITY client list and in who is held to a speed, else None
+    (anything else changed, or a config is missing: the core must be restarted). A client whose entry
+    changed (new UUID after a link rotation) counts as removed and added; so does a limit whose speed
+    outbound changed."""
     a = _split_clients(old) if old else None
     b = _split_clients(new) if new else None
-    if not a or not b or a[1] != b[1]:
+    if not a or not b:
+        return None
+    la, lb = _split_limits(a[1]), _split_limits(b[1])
+    if not la or not lb or la[1] != lb[1]:
         return None
     added = [c for e, c in sorted(b[0].items()) if a[0].get(e) != c]
     removed = sorted(e for e, c in a[0].items() if b[0].get(e) != c)
-    return added, removed
+    lim_added = {t: v for t, v in sorted(lb[0].items()) if la[0].get(t) != v}
+    lim_removed = sorted(t for t, v in la[0].items() if lb[0].get(t) != v)
+    return added, removed, lim_added, lim_removed
+
+
+def xray_user_diff(old, new):
+    """(added clients, removed emails) when the two Xray configs differ only in the REALITY client list,
+    else None."""
+    d = xray_diff(old, new)
+    if d is None or d[2] or d[3]:
+        return None
+    return d[0], d[1]
 
 
 def _xray_hot_add(s, conf, added):
@@ -558,23 +613,96 @@ def _xray_live_remove(s, emails):
         time.sleep(0.2)
 
 
+def _xray_api_file(s, command, data, *flags):
+    """Run `xray api <command> [flags] <file>` with `data` in a root-only scratch file. True on exit code 0
+    (ado and adrules exit 1 when Xray refuses, e.g. a tag that is already there)."""
+    path = os.path.splitext(paths.XRAY_CONFIG)[0] + '.%s.json' % command
+    try:
+        paths.write_atomic(path, json.dumps(data), 0o600)
+        r = subprocess.run([paths.XRAY_BIN, 'api', command, '--server=127.0.0.1:%d' % s['traffic_api_port'],
+                            '-timeout=5'] + list(flags) + [path], capture_output=True, text=True, timeout=15)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def _xray_lim_tags(s):
+    """(limit rule tags, limit outbound tags) the running Xray has, or None when it cannot be asked."""
+    rules, outs = _xray_api(s, 'lsrules'), _xray_api(s, 'lso')
+    try:
+        rules, outs = json.loads(rules), json.loads(outs)
+        return ({r.get('ruleTag') for r in rules.get('rules') or [] if _is_lim(r.get('ruleTag'))},
+                {o.get('tag') for o in outs.get('outbounds') or [] if _is_lim(o.get('tag'))})
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def _xray_live_limits(s, added, removed, want):
+    """Put accounts on a speed limit, or take them off, in the running Xray (#355). True only when Xray then
+    has exactly the limit rules and outbounds in `want` (tags) and the accounts' open connections were reset,
+    so they come back through their new outbound; False means restart.
+
+    A limit is an outbound whose connections carry the account's mark, and a routing rule (ruleTag = the
+    outbound's tag) that sends the account there. Removing either always exits 0, even for a tag Xray does
+    not have, so the result is read back with lsrules / lso. A connection keeps the outbound it was dialled
+    through, so without the reset a download that was running when the limit started would stay fast."""
+    if not shutil.which(SS[-1]):
+        return False
+    server = '--server=127.0.0.1:%d' % s['traffic_api_port']
+    try:
+        for tag in removed:              # the rule first: nothing may be sent to an outbound that is gone
+            for cmd in ('rmrules', 'rmo'):
+                r = subprocess.run([paths.XRAY_BIN, 'api', cmd, server, '-timeout=5', tag],
+                                   capture_output=True, text=True, timeout=15)
+                if r.returncode != 0:
+                    return False
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if added:
+        tags = sorted(added)
+        if not _xray_api_file(s, 'ado', {'outbounds': [added[t][0] for t in tags]}):
+            return False
+        # -append: without it the rules in the file replace every rule Xray has
+        if not _xray_api_file(s, 'adrules', {'routing': {'rules': [added[t][1] for t in tags]}}, '-append'):
+            return False
+    have = _xray_lim_tags(s)
+    if have is None or have[0] != set(want) or have[1] != set(want):
+        return False
+    emails = sorted('u' + t[3:] for t in set(added) | set(removed))
+    online = _xray_online_ips(s, emails)
+    if online is None:
+        return False
+    ips = sorted({ip for v in online.values() for ip in v})
+    return not ips or _ss_kill(s['reality_port'], ips)
+
+
 def _xray_live_update(s, old, new):
     """Bring the running Xray to the new config without a restart, when that is safe. True if it worked
     (or nothing needed doing); False means restart.
 
     Accounts that were added go in through the API (_xray_hot_add). Accounts that were removed (switched off
     for quota, expiry or a device-limit pause, deleted, or given a new link) are taken out and their open
-    connections closed (_xray_live_remove); if that cannot be confirmed, Xray restarts as before. A change of
-    anything else (limits, settings) still restarts it."""
-    diff = xray_user_diff(old, new)
+    connections closed (_xray_live_remove). Accounts put on a speed limit or taken off one are moved between
+    outbounds (_xray_live_limits). If any of that cannot be confirmed, Xray restarts as before. A change of
+    anything else (settings) still restarts it."""
+    diff = xray_diff(old, new)
     if diff is None:
         return False
-    added, removed = diff
-    if not added and not removed:
+    added, removed, lim_added, lim_removed = diff
+    if not (added or removed or lim_added or lim_removed):
         return True                      # same configuration, only written differently
     if system.unit_active(XRAY_UNIT) is not True:
         return False                     # not running (or not a live system): a (re)start loads the file
     if removed and not _xray_live_remove(s, removed):
+        return False
+    # before the accounts are added: a new account that starts on a limit must not get one fast connection
+    if (lim_added or lim_removed) and not _xray_live_limits(s, lim_added, lim_removed,
+                                                            sorted(_split_limits(_split_clients(new)[1])[0])):
         return False
     return not added or _xray_hot_add(s, new, added)
 
@@ -707,6 +835,112 @@ def _owed_on_disk():
     return set()
 
 
+# New or restored TUIC accounts wait for a restart (#355). sing-box reads its users only at start, so every
+# account change restarts it and drops every TUIC user. A removal must take effect at once; an addition can
+# wait: the new account's apps use Reality or Hysteria 2 meanwhile (they pick the line that answers). The
+# restart then comes as soon as nobody has a TUIC connection open (measured, so nobody notices), and at the
+# latest TUIC_ADD_WAIT seconds after the first waiting account, so a busy server still restarts once for all
+# of them instead of once each. Kept on disk with the boot id, like _restart_owed.
+TUIC_ADD_WAIT = 600
+_tuic_wait = {'since': None}
+
+
+def _tuic_wait_file():
+    return os.path.join(paths.VAR, 'tuic-wait.json')
+
+
+def _tuic_wait_on_disk():
+    try:
+        with open(_tuic_wait_file(), encoding='utf-8') as f:
+            d = json.load(f)
+        if d.get('boot') == _boot_id() and type(d.get('since')) in (int, float):
+            return float(d['since'])
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return None
+
+
+def _set_tuic_wait(since):
+    _tuic_wait['since'] = since
+    try:
+        if since is None:
+            if os.path.exists(_tuic_wait_file()):
+                os.remove(_tuic_wait_file())
+        else:
+            paths.write_atomic(_tuic_wait_file(), json.dumps({'boot': _boot_id(), 'since': since}), 0o600)
+    except OSError as e:
+        print('could not record the waiting TUIC restart: %s' % e, flush=True)
+
+
+def _tuic_split(conf):
+    """({account: (user, outbound, rule)}, the config without them) of a TUIC config, or None."""
+    try:
+        rest = copy.deepcopy(conf)
+        inb = [i for i in rest['inbounds'] if i.get('tag') == 'tuic']
+        if len(inb) != 1:
+            return None
+        users = {}
+        for u in inb[0]['users']:
+            if not isinstance(u.get('name'), str) or u['name'] in users:
+                return None
+            users[u['name']] = [u, None, None]
+        inb[0]['users'] = []
+        outs = []
+        for o in rest['outbounds']:
+            if o.get('tag') in users:
+                users[o['tag']][1] = o
+            else:
+                outs.append(o)
+        rules = []
+        for r in rest['route']['rules']:
+            names = r.get('auth_user')
+            if isinstance(names, list) and len(names) == 1 and names[0] in users and r.get('outbound') == names[0]:
+                users[names[0]][2] = r
+            else:
+                rules.append(r)
+        rest['outbounds'], rest['route']['rules'] = outs, rules
+        return {k: tuple(v) for k, v in users.items()}, rest
+    except (KeyError, TypeError, AttributeError):
+        return None
+
+
+def tuic_user_diff(old, new):
+    """(added accounts, removed or changed accounts) when two TUIC configs differ only in their accounts, else
+    None. The placeholder account (u0, no real user) counts like any other: its removal restarts."""
+    a = _tuic_split(old) if old else None
+    b = _tuic_split(new) if new else None
+    if not a or not b or a[1] != b[1]:
+        return None
+    return sorted(k for k in b[0] if k not in a[0]), sorted(k for k, v in a[0].items() if b[0].get(k) != v)
+
+
+def _tuic_busy(s):
+    """True when someone has a TUIC connection open (or sing-box cannot say), False when nobody does."""
+    online = _tuic.online(s)
+    return online is None or bool(online)
+
+
+def _tuic_may_wait(s, old, new):
+    """The TUIC config changed only by accounts added, sing-box runs, and someone is on it: the restart waits."""
+    diff = tuic_user_diff(old, new)
+    if diff is None or diff[1]:
+        return False
+    if system.unit_active(TUIC_UNIT) is not True:
+        return False
+    return not diff[0] or _tuic_busy(s)
+
+
+def tuic_wait_over(s=None):
+    """A waiting TUIC restart is due: nobody is on TUIC now, or the longest wait has passed."""
+    since = _tuic_wait['since']
+    if since is None:
+        return False
+    s = s or db.settings()
+    if not s['tuic_enabled']:
+        return True                      # apply clears it
+    return time.time() - since >= TUIC_ADD_WAIT or not _tuic_busy(s)
+
+
 def restart_pending():
     """True when a core restart is owed (by this process or an earlier one): the scheduler applies at once."""
     return bool(_restart_owed or _owed_on_disk())
@@ -736,6 +970,7 @@ def apply(s=None, force=False):
         if not _owed_loaded[0]:
             _owed_loaded[0] = True
             _restart_owed.update(_owed_on_disk())
+            _tuic_wait['since'] = _tuic_wait_on_disk()
         try:
             return _apply(s, force)
         finally:
@@ -746,6 +981,7 @@ def _apply(s, force):
     s = s or db.settings()
     errors = []
     old_xray = None if force else _read_json(paths.XRAY_CONFIG)
+    old_tuic = None if force else _read_json(paths.TUIC_CONFIG)
     units = {XRAY_UNIT: s['reality_enabled'], HY2_UNIT: s['hy2_enabled'], TUIC_UNIT: s['tuic_enabled']}
     owed_before = set(_restart_owed)
     with _pre_restore_lock:
@@ -785,6 +1021,15 @@ def _apply(s, force):
     if force or paths.HY2_CONFIG in changed:
         restart.append(HY2_UNIT)
     if force or paths.TUIC_CONFIG in changed:
+        # Accounts only added: the restart may wait (see TUIC_ADD_WAIT). Never when this core already owes one.
+        if not force and s['tuic_enabled'] and TUIC_UNIT not in owed_before and TUIC_UNIT not in stale_before \
+                and _tuic_may_wait(s, old_tuic, _read_json(paths.TUIC_CONFIG)):
+            _restart_owed.discard(TUIC_UNIT)
+            if _tuic_wait['since'] is None and tuic_user_diff(old_tuic, _read_json(paths.TUIC_CONFIG))[0]:
+                _set_tuic_wait(time.time())
+        else:
+            restart.append(TUIC_UNIT)
+    elif _tuic_wait['since'] is not None and s['tuic_enabled'] and tuic_wait_over(s):
         restart.append(TUIC_UNIT)
     # A restart that failed while the old process kept running: the file on disk is already the new one, so
     # the next call sees "no change, service active" and would call it done. Owe it until it works (#141).
@@ -799,6 +1044,8 @@ def _apply(s, force):
             r = system.systemctl('disable', '--now', unit)
             if r.returncode == 0 or system.unit_active(unit) is False:
                 _restart_owed.discard(unit)        # stopped: it reads its file when it is switched back on
+                if unit == TUIC_UNIT and _tuic_wait['since'] is not None:
+                    _set_tuic_wait(None)
                 with _unsaved_lock:
                     with _pre_restore_lock:
                         _pre_restore.discard(unit)
@@ -815,6 +1062,8 @@ def _apply(s, force):
                 errors.append('%s did not start: %s' % (unit, (r.stderr or r.stdout or '').strip()[-200:]))
             else:
                 _restart_owed.discard(unit)
+                if unit == TUIC_UNIT and _tuic_wait['since'] is not None:
+                    _set_tuic_wait(None)         # it loaded every account that was waiting
                 with _unsaved_lock:
                     with _pre_restore_lock:
                         _pre_restore.discard(unit)
@@ -1243,7 +1492,7 @@ def _online_probe(s):
             pass
     if not known:
         return None, False
-    return {uid: {'protocols': sorted(d['protocols']), 'ips': sorted(d['ips']), 'conns': d['conns'],
+    return {uid: {'protocols': sorted(d['protocols']), 'ips': sorted(d['ips']), 'conns': d['conns'], 'hy2': d['hy2'],
                   'devices': device_estimate(d['ips'], d['hy2'])} for uid, d in out.items()}, reality_ok
 
 

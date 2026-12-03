@@ -374,12 +374,38 @@ def expiry_reminders(now=None):
 
     Accounts of a main server are left to it, paused ones were already reported, and "N days from first
     use" accounts have no date yet. The key names the expiry date, so an account that is extended and
-    later runs out again is reminded again. Returns [(user name, step)] for the reminders due."""
+    later runs out again is reminded again. Accounts carved from another one's quota end with it: they are
+    named in its reminder instead of one message each. Returns [(user name, step)] for the reminders due."""
     now = now or time.time()
+
+    def due(u):
+        return not u['remote_id'] and u['enabled'] and u['expire_at'] and u['expire_at'] > now
+
+    users = db.users()
+    by_id = {u['id']: u for u in users}
+
+    def head(u):
+        """The account whose reminder names `u`: the highest one up its invite chain that ends at the same
+        moment and is reminded itself (`u` when there is none)."""
+        top, seen = u, {u['id']}
+        while top['invited_by'] and (top['invite_deduct'] or 0) > 0:
+            up = by_id.get(top['invited_by'])
+            if not up or up['id'] in seen or not due(up) or up['expire_at'] != u['expire_at']:
+                break
+            seen.add(up['id'])
+            top = up
+        return top
+
+    with_them = {}
+    for u in users:
+        if due(u):
+            top = head(u)
+            if top is not u:
+                with_them.setdefault(top['id'], []).append(u['name'])
     out = []
-    for u in db.users():
+    for u in users:
         exp = u['expire_at']
-        if u['remote_id'] or not u['enabled'] or not exp or exp <= now:
+        if not due(u) or head(u) is not u:
             continue
         left = _days_until(exp, now)
         step = next((d for d in sorted(ACCOUNT_REMIND_DAYS) if left <= d), None)
@@ -388,8 +414,13 @@ def expiry_reminders(now=None):
         date = clock.strftime('%Y-%m-%d %H:%M', exp)
         when = 'today' if left <= 0 else 'tomorrow' if left == 1 else 'in %d days' % left
         when_zh = '今天' if left <= 0 else '明天' if left == 1 else '%d 天后' % left
-        notify.send('%s expires %s (%s) / %s %s到期（%s），需要续期请在面板里延长' % (
-            u['name'], when, date, u['name'], when_zh, date), key='uexp%d-%d-%d' % (step, u['id'], exp), every=40 * 86400)
+        names = with_them.get(u['id'], [])
+        shown = ', '.join(names[:10]) + (' …' if len(names) > 10 else '')
+        also = (' with the accounts it invited (%d): %s' % (len(names), shown)) if names else ''
+        also_zh = ('（连同它邀请的 %d 个账号：%s）' % (len(names), shown)) if names else ''
+        notify.send('%s expires %s (%s)%s / %s %s到期（%s）%s，需要续期请在面板里延长' % (
+            u['name'], when, date, also, u['name'], when_zh, date, also_zh),
+            key='uexp%d-%d-%d' % (step, u['id'], exp), every=40 * 86400)
         out.append((u['name'], step))
     return out
 
@@ -628,9 +659,30 @@ DEVICE_EVENT_EVERY = 3600
 _device_events = {}       # user id -> when its last "too many devices" event was recorded
 
 
-def device_limits(s, online=None, now=None):
-    """Users over their device limit: a 10-minute pause (or only a warning). Returns True if cores need configs."""
+def online_everywhere(online, elsewhere):
+    """This server's online list with the joined servers' reports added (#351): one account's client
+    addresses on all servers together, so a phone on the same address counts once wherever it connects."""
+    out = dict(online or {})
+    for uid, r in (elsewhere or {}).items():
+        d = out.get(uid) or {}
+        ips = sorted(set(d.get('ips', [])) | set(r['ips']))
+        hy2 = max(int(d.get('hy2', 0) or 0), r['hy2'])
+        out[uid] = dict(d, ips=ips, hy2=hy2,
+                        devices=max(d.get('devices', len(d.get('ips', []))), cores.device_estimate(ips, hy2)))
+    return out
+
+
+def device_limits(s, online=None, now=None, elsewhere=None):
+    """Users over their device limit: a 10-minute pause (or only a warning). Returns True if cores need configs.
+    Counts the devices on this server and, on a main server, on its joined servers too (#351)."""
     online = cores.online_detail(s) if online is None else online
+    if elsewhere is None:
+        try:
+            elsewhere = cluster.online_elsewhere()
+        except Exception as e:          # the local count still applies
+            log('device count of the joined servers unavailable: %s' % e)
+            elsewhere = {}
+    online = online_everywhere(online, elsewhere)
     if not online:
         return False
     now = now or time.time()
@@ -1025,6 +1077,9 @@ class Scheduler:
             cores.hy2_kick_strays(s)     # a stopped account's other HY2 connections (one closes per kick)
         if traffic_due and paths.LIVE and device_limits(s):
             self.apply_owed, self.apply_at = True, 0.0
+        # new TUIC accounts wait for a restart until nobody is on TUIC, or at most cores.TUIC_ADD_WAIT (#355)
+        if paths.LIVE and self.due('tuic_wait', COLLECT_EVERY) and cores.tuic_wait_over(s):
+            self.apply_owed = True
         if self.apply_owed and time.monotonic() >= self.apply_at:
             # The database already says who may connect; until the cores have loaded it, an account that was
             # just stopped (quota, expiry) still gets in. A failed apply is tried again with backoff

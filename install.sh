@@ -908,7 +908,7 @@ clear_speed_limits() {   # speed limits live in the kernel, not in files: take o
   return 0
 }
 
-clear_firewall_rules() {   # the ACCEPT rules the panel put in front of an iptables REJECT (system.open_firewall)
+clear_firewall_rules() {   # what system.open_firewall added: iptables ACCEPT rules, tagged ufw rules, the firewalld service
   local tool line
   for tool in iptables ip6tables; do
     command -v "$tool" >/dev/null 2>&1 || continue
@@ -921,6 +921,19 @@ clear_firewall_rules() {   # the ACCEPT rules the panel put in front of an iptab
       "$tool" -w 5 -D ${line#-A } 2>/dev/null || true
     done < <("$tool" -w 5 -S INPUT 2>/dev/null | grep -E -- '--comment "?vps2vpn"?( |$)' || true)
   done
+  # ufw: only the rules tagged with our comment (a port the owner allowed is the owner's)
+  local spec
+  if command -v ufw >/dev/null 2>&1; then
+    while IFS= read -r spec; do
+      [ -n "$spec" ] && { ufw delete allow "$spec" >/dev/null 2>&1 || true; }
+    done < <(ufw show added 2>/dev/null | sed -n "s/^ufw allow \([0-9:]*\/[a-z]*\) comment 'vps2vpn'\$/\1/p" || true)
+  fi
+  # firewalld: our own service
+  if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --permanent --info-service=vps2vpn >/dev/null 2>&1; then
+    firewall-cmd --permanent --remove-service=vps2vpn >/dev/null 2>&1 || true
+    firewall-cmd --permanent --delete-service=vps2vpn >/dev/null 2>&1 || true
+    firewall-cmd --reload >/dev/null 2>&1 || true
+  fi
   return 0
 }
 

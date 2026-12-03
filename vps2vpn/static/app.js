@@ -18,7 +18,7 @@ const T = {
     live_chart: '实时流量', live_sub: '服务器网卡 · 3 分钟', days_chart: '每日流量', days_sub: '近 30 天，全部用户',
     services: '服务状态', running: '运行中', stopped: '未运行', off: '已关闭', unknown: '未知',
     users: '用户', add_user: '添加用户', name: '名字', quota: '流量上限 (GB，0 = 不限)', expire: '到期日（留空 = 永久）',
-    reset_day: '每月几号重置流量（0 = 不重置）', period_ends: '已保存。改了重置日：这一期用到 {d} 才重置（不会马上清零），之后每月按新的日子重置。', note: '备注', save: '保存', cancel: '取消', del: '删除',
+    reset_day: '每月几号重置流量（0 = 不重置）', passed_on: '服务器、限速和设备上限也同步给了它邀请的 {n} 个账号。', period_ends: '已保存。改了重置日：这一期用到 {d} 才重置（不会马上清零），之后每月按新的日子重置。', note: '备注', save: '保存', cancel: '取消', del: '删除',
     used: '已用', unlimited: '不限', never: '永久', status: '状态', expires: '到期', last_seen: '最近使用', sub_fetched: '最近拉取订阅', sub_never: '还没有 App 拉取过', sub_app: '拉取订阅的 App',
     enabled: '正常', r_quota: '流量用完', r_expired: '已到期', r_manual: '手动停用', r_remote: '主服务器停用', search: '搜索名字或备注',
     share: '订阅', share_tip: '把链接或二维码发给用户：手机扫码，或在 App 里「从 URL 导入」。',
@@ -149,7 +149,7 @@ const T = {
     live_chart: 'Live traffic', live_sub: 'Server network · 3 minutes', days_chart: 'Daily traffic', days_sub: 'Last 30 days, all users',
     services: 'Services', running: 'running', stopped: 'stopped', off: 'off', unknown: 'unknown',
     users: 'Users', add_user: 'Add user', name: 'Name', quota: 'Quota (GB, 0 = unlimited)', expire: 'Expires (empty = never)',
-    reset_day: 'Monthly reset day (0 = never)', period_ends: 'Saved. The reset day changed: this period runs until the reset on {d} (nothing is wiped now), then monthly on the new day.', note: 'Note', save: 'Save', cancel: 'Cancel', del: 'Delete',
+    reset_day: 'Monthly reset day (0 = never)', passed_on: 'Servers, speed and device limits were also passed on to the accounts it invited ({n}).', period_ends: 'Saved. The reset day changed: this period runs until the reset on {d} (nothing is wiped now), then monthly on the new day.', note: 'Note', save: 'Save', cancel: 'Cancel', del: 'Delete',
     used: 'Used', unlimited: 'unlimited', never: 'never', status: 'Status', expires: 'Expires', last_seen: 'Last seen', sub_fetched: 'Subscription last fetched', sub_never: 'Not fetched by an app yet', sub_app: 'App that fetched it',
     enabled: 'active', r_quota: 'quota used', r_expired: 'expired', r_manual: 'paused', r_remote: 'paused by main server', search: 'Search name or note',
     share: 'Subscription', share_tip: 'Send this link or QR code to the user. Scan it, or use "Import from URL" in the app.',
@@ -1083,7 +1083,8 @@ function editUser(u) {
     try {
       const r = isNew ? await api('users', body) : await api(`users/${u.id}/save`, body);
       if (!current()) return;
-      await load(); if (!current()) return; toast(r && r.period_ends ? t('period_ends').replace('{d}', r.period_ends) : t('saved')); closeDrawer();
+      await load(); if (!current()) return; toast((r && r.period_ends ? t('period_ends').replace('{d}', r.period_ends) : t('saved')) +
+        (r && r.limits_passed_on ? ' ' + t('passed_on').replace('{n}', r.limits_passed_on) : '')); closeDrawer();
       if (S.view === 'users') drawUsers();
       if (isNew && r.id) openUser(r.id);
     } catch (er) { if (current()) err(er); save.disabled = false; }
