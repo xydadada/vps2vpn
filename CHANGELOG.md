@@ -16,8 +16,6 @@
   用 IPv6 连 Reality 的设备现在计入设备上限和「链接外传」检查（以前漏掉了）。
 - Clash: a Chinese site that is in no domain list goes direct when it resolves to a Chinese address, instead of going out through the proxy and back (#353). The lookup goes to the remote resolver through the proxy, as before for unknown names.
   Clash：不在任何域名列表里的国内网站，解析到国内 IP 就直连，不再绕到 VPS 再绕回来（#353）。这次解析照旧走代理、用国外 DNS。
-- New setting "Put the IPv6 entries first" (Settings, shown when IPv6 entries are on; each server has its own): some carriers send IPv4 to a server the long way round (seen: China Mobile to Singapore through Los Angeles, about 200 ms against 95 ms over IPv6). Fallback groups then try IPv6 first; networks without IPv6 fall back to IPv4. Entry names do not change.
-  新设置「IPv6 节点排在前面」（设置页，开了 IPv6 节点才出现；每台服务器各自设置）：有的运营商走 IPv4 会绕远路（实测移动到新加坡经洛杉矶约 200 ms，IPv6 约 95 ms）。打开后各自动组先试 IPv6，没有 IPv6 的网络自动退回 IPv4。节点名不变。
 
 ## 0.2.55
 

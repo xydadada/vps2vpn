@@ -227,7 +227,6 @@ DEFAULTS = {
     # Server tuning
     'tune_network': True,
     'ipv6_nodes': False,        # also list IPv6 entries (when the server has public IPv6)
-    'ipv6_first': False,        # ...and put them first: some carriers send IPv4 the long way round (HISTORY R-1)
     'tcp_first': False,         # line order in subscriptions: Reality (TCP) before Hysteria 2 / TUIC (UDP)
     'time_zone': '',            # monthly resets follow this ("UTC+8", "Asia/Shanghai"); '' = the server's clock
     # Telegram alerts
