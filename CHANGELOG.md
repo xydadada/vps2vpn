@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The daily backup is written once a day: a panel restart later that day (an upgrade, a reboot) used to overwrite it with what came after and send Telegram another copy. `vps2vpn backup` now writes a file of its own (`vps2vpn-YYYYMMDD-HHMMSS.json`) that no daily run replaces; the last 14 of each kind are kept.
+  每天的自动备份每天只写一次：以前同一天面板一重启（升级、重启服务器）就会用重启后的数据覆盖当天的备份，还会再往 Telegram 发一份。`vps2vpn backup` 现在单独写一个文件（`vps2vpn-日期-时间.json`），不会被自动备份覆盖；两种各保留最近 14 份。
+- `vps2vpn disable-2fa` turns two-step sign-in off for a lost authenticator phone (and signs every browser out), instead of a hand-typed Python line.
+  新增 `vps2vpn disable-2fa`：丢了验证器手机时关掉两步验证（所有浏览器退出登录），不用再手敲一行 Python。
 - An account paused by the quota pass now shows why it is paused *now*: an expired account given a new date while out of quota says "quota used up" (it used to keep saying "expired"), and a quota-paused account that expires says "expired" after its monthly reset (it used to keep saying "quota used up", so the member asked for data that could not help).
   自动暂停的账号显示当前的原因：到期后改了日期但流量已用完，显示「流量已用完」（以前一直显示「已到期」）；流量用完后又到期的账号，月重置后显示「已到期」（以前一直显示「流量已用完」，成员会去申请流量，批了也没用）。
 - The "expires on" notice in the apps and the VPS renewal reminders use the panel's time zone (Settings), like the rest of the panel.

@@ -603,14 +603,30 @@ def change_port(line, firewall_failed=None):
         raise RuntimeError('no free port found')
 
 
-def backup(keep=14):
-    """One JSON file per day in /var/lib/vps2vpn/backups, newest `keep` kept."""
+_DAILY_BACKUP = re.compile(r'vps2vpn-\d{8}\.json')
+_MANUAL_BACKUP = re.compile(r'vps2vpn-\d{8}-\d{6}\.json')
+
+
+def backup(keep=14, daily=False):
+    """A JSON backup in /var/lib/vps2vpn/backups; the newest `keep` daily ones and `keep` manual ones are kept.
+
+    daily=True (the panel's own once-a-day run): one file per day, written by the first run of the day only, so a
+    panel restart later that day (an upgrade, a reboot) neither overwrites it with what came after nor sends
+    Telegram another copy. Returns None when today's is already there.
+    Otherwise (`vps2vpn backup`, before an upgrade say): a file of its own, named to the second, that no
+    daily run replaces."""
     os.makedirs(paths.BACKUPS, exist_ok=True)
-    name = os.path.join(paths.BACKUPS, 'vps2vpn-%s.json' % time.strftime('%Y%m%d'))
+    if daily:
+        name = os.path.join(paths.BACKUPS, 'vps2vpn-%s.json' % time.strftime('%Y%m%d'))
+        if os.path.exists(name):
+            return None
+    else:
+        name = os.path.join(paths.BACKUPS, 'vps2vpn-%s.json' % time.strftime('%Y%m%d-%H%M%S'))
     paths.write_atomic(name, json.dumps(db.export_all(), ensure_ascii=False), 0o600)
-    files = sorted(f for f in os.listdir(paths.BACKUPS) if f.startswith('vps2vpn-') and f.endswith('.json'))
-    for f in files[:-keep]:
-        os.unlink(os.path.join(paths.BACKUPS, f))
+    names = os.listdir(paths.BACKUPS)
+    for kind in (_DAILY_BACKUP, _MANUAL_BACKUP):
+        for f in sorted(f for f in names if kind.fullmatch(f))[:-keep]:
+            os.unlink(os.path.join(paths.BACKUPS, f))
     return name
 
 
@@ -1142,7 +1158,7 @@ class Scheduler:
             devices.prune()
         if time.monotonic() >= self.backup_at and self.due('backup', 86400):
             try:
-                name = backup()
+                name = backup(daily=True)
             except Exception as e:
                 # due() records the attempt, not a successful backup. A
                 # temporary disk error must not suppress another attempt for
@@ -1153,15 +1169,16 @@ class Scheduler:
                 log('backup failed, retrying in %d s: %s' % (self.backup_wait, e))
             else:
                 self.backup_wait, self.backup_at = 0, 0.0
-                with self._tg_backup_lock:
-                    self._tg_backup_gen += 1
-                    self._tg_backup_busy = False
-                    if s['tg_backup'] and s['tg_token'] and s['tg_chat'] and s.get('tg_verified') is True:
-                        self.tg_backup_pending = name
-                        self.tg_backup_wait, self.tg_backup_at = 0, 0.0
-                    else:
-                        self.tg_backup_pending = None
-                        self.tg_backup_wait, self.tg_backup_at = 0, 0.0
+                if name:            # None: today's backup was already made (and sent) before a restart
+                    with self._tg_backup_lock:
+                        self._tg_backup_gen += 1
+                        self._tg_backup_busy = False
+                        if s['tg_backup'] and s['tg_token'] and s['tg_chat'] and s.get('tg_verified') is True:
+                            self.tg_backup_pending = name
+                            self.tg_backup_wait, self.tg_backup_at = 0, 0.0
+                        else:
+                            self.tg_backup_pending = None
+                            self.tg_backup_wait, self.tg_backup_at = 0, 0.0
         target = None
         with self._tg_backup_lock:
             if self.tg_backup_pending:

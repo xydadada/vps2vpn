@@ -712,7 +712,7 @@ class Ops(Base):
         for i in range(20):
             with open(os.path.join(jobs.paths.BACKUPS, 'vps2vpn-200001%02d.json' % (i + 1)), 'w'):
                 pass
-        name = jobs.backup(keep=14)
+        name = jobs.backup(keep=14, daily=True)
         files = sorted(os.listdir(jobs.paths.BACKUPS))
         self.assertEqual(len(files), 14)
         self.assertEqual(os.path.basename(name), files[-1])
