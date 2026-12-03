@@ -188,7 +188,7 @@ def nft_unit_text(nft_bin):
             'WantedBy=multi-user.target\n') % (paths.NFT_FILE, nft_bin, paths.NFT_FILE)
 
 
-def _persist_hopping(rules_text, rules_file=None, unit_file=None, unit=None):
+def _persist_hopping(rules_text, rules_file=None, unit_file=None, unit=None, start=False):
     """Best effort: keep the rules across reboots (kernel nft state is lost on reboot)."""
     rules_file, unit_file = rules_file or paths.NFT_FILE, unit_file or paths.NFT_UNIT
     try:
@@ -203,7 +203,9 @@ def _persist_hopping(rules_text, rules_file=None, unit_file=None, unit=None):
         if not same:
             paths.write_atomic(unit_file, unit, 0o644)
             run(['systemctl', 'daemon-reload'], timeout=30)
-        run(['systemctl', 'enable', os.path.basename(unit_file)], timeout=30)
+        # start=True: also mark the boot unit active now (it only reloads the rules just loaded), so
+        # `systemctl is-active` is right before the first reboot
+        run(['systemctl', 'enable'] + (['--now'] if start else []) + [os.path.basename(unit_file)], timeout=30)
     except (OSError, subprocess.SubprocessError):
         pass
 
@@ -352,7 +354,7 @@ def egress_filter(s):
         _egress_failed = True
         return 'failed: ' + r.stderr[-200:]
     _persist_hopping(script, paths.NFT_EGRESS_FILE, paths.NFT_EGRESS_UNIT,
-                     egress_unit_text(shutil.which('nft') or '/usr/sbin/nft'))
+                     egress_unit_text(shutil.which('nft') or '/usr/sbin/nft'), start=True)
     _egress_failed = False
     return 'ok'
 
