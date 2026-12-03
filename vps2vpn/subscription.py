@@ -166,6 +166,19 @@ def _ordered(s, entries):
     return sorted(entries, key=lambda n: (n['name'].endswith(' IPv6'), n['type'] != 'reality'))
 
 
+# A server's own group picks by measurement once it offers IPv4 and IPv6 copies of its lines: the two
+# families can take very different routes (China Mobile reached Singapore over IPv4 through Los Angeles in
+# ~200 ms, over IPv6 in ~95 ms; elsewhere IPv4 was the faster one), and only the member's own app, on the
+# member's own network, can tell which. A fallback group would always use the first (IPv4) entry that
+# answers. Within the tolerance the app keeps the line it has, which follows the owner's order (Hysteria 2
+# first, or Reality with "TCP first"). Without IPv6 copies the order stays a plain fallback.
+LINE_TOLERANCE = 80
+
+
+def measures_lines(members):
+    return any(name.endswith(' IPv6') for name in members)
+
+
 def server_groups(ns):
     """[(server label, [entry names])] in order; only interesting when there is more than one server."""
     groups = []
@@ -386,9 +399,10 @@ def clash(s, u, base_url):
     per = server_groups(ns)
     many = len(per) > 1
     if pn:
-        auto_group = {'name': g['auto'], 'type': 'fallback' if not many else 'url-test',
+        pick = many or measures_lines(pn)
+        auto_group = {'name': g['auto'], 'type': 'url-test' if pick else 'fallback',
                       'proxies': pn if not many else auto_servers(ns, per), 'url': 'https://www.gstatic.com/generate_204',
-                      'interval': 300, 'lazy': True, **({'tolerance': 80} if many else {})}
+                      'interval': 300, 'lazy': True, **({'tolerance': LINE_TOLERANCE} if pick else {})}
     else:
         # Disabled accounts carry no proxies; keep a valid non-empty group so mihomo still loads Subscription-Userinfo.
         auto_group = {'name': g['auto'], 'type': 'select', 'proxies': ['REJECT']}
@@ -398,8 +412,10 @@ def clash(s, u, base_url):
         auto_group,
     ]
     if many:      # one group per server: its protocols in fallback order; "Auto" picks the fastest server
-        groups += [{'name': label, 'type': 'fallback', 'proxies': members, 'url': 'https://www.gstatic.com/generate_204',
-                    'interval': 300, 'lazy': True} for label, members in per]
+        groups += [dict({'name': label, 'type': 'url-test' if measures_lines(members) else 'fallback', 'proxies': members,
+                         'url': 'https://www.gstatic.com/generate_204', 'interval': 300, 'lazy': True},
+                        **({'tolerance': LINE_TOLERANCE} if measures_lines(members) else {}))
+                   for label, members in per]
     if s.get('ai_group', True):
         groups.append({'name': g['ai'], 'type': 'select',
                        'proxies': (ai_servers(ns, per) if many else []) + [g['proxy']] + pn})
@@ -415,7 +431,11 @@ def clash(s, u, base_url):
                                 'url': '%s/rules/%s.mrs' % (base_url, value), 'path': './vps2vpn/%s.mrs' % value,
                                 'interval': 86400, 'proxy': 'DIRECT'}
             line = 'RULE-SET,%s,%s' % (value, t)
-            if rules.mrs_behavior(value) == 'ipcidr':
+            # IP lists never make mihomo look a name up, except the last one (#353): a Chinese site missing
+            # from every domain list would otherwise go out through the proxy and come back. Only names no
+            # list knows get that far, and with respect-rules they are looked up by the remote resolver
+            # through the proxy, so neither the ISP nor a Chinese resolver sees them.
+            if rules.mrs_behavior(value) == 'ipcidr' and value != 'cn-ip':
                 line += ',no-resolve'
             rule_lines.append(line)
         elif kind == 'suffix':
@@ -679,6 +699,13 @@ def shadowrocket_proxy(n):
                                                           for k, v in params))
 
 
+def _sr_line_group(label, members, test):
+    """A server's own Shadowrocket group (or the only server's "Auto"): see LINE_TOLERANCE."""
+    if measures_lines(members):
+        return '%s = url-test, %s, %s, tolerance=%d' % (label, ', '.join(members), test, LINE_TOLERANCE)
+    return '%s = fallback, %s, %s' % (label, ', '.join(members) or 'REJECT', test)
+
+
 def shadowrocket(s, u, base_url, sub_url=''):
     g = names(s)
     ns = nodes(s, u)
@@ -703,9 +730,9 @@ def shadowrocket(s, u, base_url, sub_url=''):
         allowed = set(auto_servers(ok, raw_per))
         groups.append('%s = url-test, %s, %s, tolerance=80' % (
             g['auto'], ', '.join(p[0] for p, (raw, _) in zip(per, raw_per) if raw in allowed), test))
-        groups += ['%s = fallback, %s, %s' % (label, ', '.join(m), test) for label, m in per if m]
+        groups += [_sr_line_group(label, m, test) for label, m in per if m]
     else:
-        groups.append('%s = fallback, %s, %s' % (g['auto'], ', '.join(pn) or 'REJECT', test))
+        groups.append(_sr_line_group(g['auto'], pn, test))
     if s.get('ai_group', True):
         ai_labels = [_sr_label(l) for l in ai_servers(ok, raw_per)] if many else []
         groups.append('%s = select, %s' % (g['ai'], ', '.join(ai_labels + [g['proxy']] + pn)))

@@ -7,6 +7,7 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import threading
@@ -355,6 +356,47 @@ def cert_drift(s=None):
     return False
 
 
+def _resolver_in_use(s):
+    """The DoH addresses the Hysteria and TUIC configs on disk resolve with ('' = the system resolver), for the
+    enabled cores whose config could be read."""
+    used = set()
+    if s.get('hy2_enabled'):
+        conf = _read_json(paths.HY2_CONFIG)
+        if isinstance(conf, dict):
+            r = conf.get('resolver')
+            addr = r.get('https', {}).get('addr', '') if isinstance(r, dict) and r.get('type') == 'https' else ''
+            used.add(addr.rsplit(':', 1)[0] if isinstance(addr, str) else '')
+    if s.get('tuic_enabled'):
+        conf = _read_json(paths.TUIC_CONFIG)
+        if isinstance(conf, dict):
+            servers = (conf.get('dns') or {}).get('servers') if isinstance(conf.get('dns'), dict) else None
+            doh = [x.get('server') for x in servers or [] if isinstance(x, dict) and x.get('type') == 'https']
+            used.add(doh[0] if doh and isinstance(doh[0], str) else '')
+    return used
+
+
+def dns_drift(s=None):
+    """True when Hysteria or TUIC should get another resolver (#357). Neither falls back by itself (Hysteria takes
+    one resolver; sing-box's DNS final is the DoH server), and the choice used to be made only when a config was
+    written: a resolver that stopped answering left every HY2/TUIC lookup failing until some unrelated change.
+    The one in use is asked the health question each time (every 5 minutes, from the watchdog); when it does not
+    answer, all are probed again. Also true when the configs use the system resolver and a DoH one answers again.
+    Xray needs none of this: it lists two DoH resolvers and the system one after them."""
+    s = s or db.settings()
+    used = _resolver_in_use(s)
+    if not used:
+        return False
+    ok = system.doh_servers()
+    want = ok[0][0] if ok else ''
+    if used != {want}:
+        return True
+    if want and not system.doh_answers(*ok[0]):
+        system.forget_doh()
+        ok = system.doh_servers()
+        return (ok[0][0] if ok else '') != want
+    return False
+
+
 def check_path(path):
     """Scratch file for `xray -test` / `sing-box check`. It must end in .json: Xray picks the format from the
     extension and refuses anything else (a `.check` suffix once stopped every fresh install from starting)."""
@@ -430,26 +472,111 @@ def _xray_hot_add(s, conf, added):
     return r.returncode == 0 and bool(m) and int(m.group(1)) == len(added)
 
 
+LIVE_REMOVE_WAIT = 3.0      # seconds Xray gets to let go of a removed account's connections before we restart it
+SS = ['ss']                 # iproute2; the panel runs as root, which SOCK_DESTROY needs (the tests prefix sudo)
+
+
+def _xray_online_ips(s, emails):
+    """{email: [client addresses]} of the given accounts that have open connections in Xray, or None when
+    Xray cannot be asked. Xray (v26.3.27) counts an address while a connection from it is open
+    (app/stats/online_map.go: reference counts, AddIP when the dispatcher takes a connection, RemoveIP when it
+    ends), so this is every connection the account has, not just recent ones."""
+    text = _xray_api(s, 'statsgetallonlineusers')
+    if text is None:
+        return None
+    online = set(re.findall(r'user>>>(u\d+)>>>online', text))
+    out = {}
+    for e in emails:
+        if e not in online:
+            continue
+        ip_text = _xray_api(s, 'statsonlineiplist', '-email', e)
+        if ip_text is None:
+            return None
+        out[e] = sorted({ip for ip in IP_RE.findall(ip_text) if _valid_ip(ip)})
+    return out
+
+
+def _valid_ip(text):
+    try:
+        ipaddress.ip_address(text)
+        return True
+    except ValueError:
+        return False
+
+
+def _ss_kill(port, ips):
+    """Close every TCP connection to our `port` from these client addresses (sock_diag SOCK_DESTROY, the
+    kernel's own way to reset a socket another process holds). An IPv4 rule also matches the IPv4-mapped
+    sockets of a dual-stack listener (iproute2 ss and the kernel's inet_diag both treat them as IPv4)."""
+    conds = ' or '.join('dst %s' % ('[%s]' % ip if ':' in ip else ip) for ip in ips)
+    try:
+        r = subprocess.run(SS + ['-K', '-tn', 'sport = :%d and ( %s )' % (port, conds)],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0
+
+
+def _xray_live_remove(s, emails):
+    """Take accounts out of the running Xray and close the connections they already have, without touching
+    anyone else's. True only when Xray then reports none of them online; False means restart.
+
+    `xray api rmu` only takes an account out of the VLESS validator (proxy/vless/validator.go Del): new logins
+    fail, but the connections it already has stay open, and no Xray API closes them. So the account's client
+    addresses are read from Xray's own online list and their connections to the REALITY port are reset in the
+    kernel. Someone else behind the same address (one home network, a carrier's NAT) loses their Reality
+    connections too and reconnects at once; before, every user of the server was cut off."""
+    if not shutil.which(SS[-1]):
+        return False
+    # Go's flag parser stops at the first positional argument: the flags go before the emails
+    try:
+        r = subprocess.run([paths.XRAY_BIN, 'api', 'rmu', '--server=127.0.0.1:%d' % s['traffic_api_port'],
+                            '-timeout=5', '-tag=%s' % XRAY_INBOUND] + list(emails),
+                           capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    # like adu, rmu exits 0 even when an account was refused; only the count tells
+    m = re.search(r'Removed (\d+) user', r.stdout or '')
+    if r.returncode != 0 or not m or int(m.group(1)) != len(emails):
+        return False
+    end = time.monotonic() + LIVE_REMOVE_WAIT
+    killed = False
+    while True:
+        online = _xray_online_ips(s, emails)
+        if online is None:
+            return False
+        ips = sorted({ip for v in online.values() for ip in v})
+        if not online:
+            return True
+        if time.monotonic() >= end:
+            return False
+        if ips and not _ss_kill(s['reality_port'], ips):
+            return False
+        if not ips and killed:
+            return False             # online, but from no address we could reset
+        killed = True
+        time.sleep(0.2)
+
+
 def _xray_live_update(s, old, new):
     """Bring the running Xray to the new config without a restart, when that is safe. True if it worked
     (or nothing needed doing); False means restart.
 
-    Only additions are done live. `xray api rmu` exists, but removing a user only takes it out of the VLESS
-    validator (proxy/vless/validator.go MemoryValidator.Del): connections it already has stay open, and
-    neither HandlerService nor StatsService (app/proxyman/command, app/stats/command, v26.3.27) has a call
-    that closes a user's connections. A user is removed when they are disabled (quota, expiry, device-limit
-    pause) or deleted, and must then really be cut off, so a removal still restarts Xray."""
+    Accounts that were added go in through the API (_xray_hot_add). Accounts that were removed (switched off
+    for quota, expiry or a device-limit pause, deleted, or given a new link) are taken out and their open
+    connections closed (_xray_live_remove); if that cannot be confirmed, Xray restarts as before. A change of
+    anything else (limits, settings) still restarts it."""
     diff = xray_user_diff(old, new)
     if diff is None:
         return False
     added, removed = diff
-    if removed:
-        return False
-    if not added:
+    if not added and not removed:
         return True                      # same configuration, only written differently
     if system.unit_active(XRAY_UNIT) is not True:
         return False                     # not running (or not a live system): a (re)start loads the file
-    return _xray_hot_add(s, new, added)
+    if removed and not _xray_live_remove(s, removed):
+        return False
+    return not added or _xray_hot_add(s, new, added)
 
 
 # Reading a core's counters resets them, so bytes read but not yet stored exist nowhere else.
@@ -976,7 +1103,9 @@ _tuic = TuicMeter()
 
 
 UID_RE = re.compile(r'\bu(\d+)\b')
-IP_RE = re.compile(r'"((?:[0-9a-fA-F:]*:)?(?:\d{1,3}\.){3}\d{1,3}|[0-9a-fA-F:]*:[0-9a-fA-F:]+)"\s*:')
+# Keys of `xray api statsonlineiplist`. Xray writes an IPv6 client in brackets ("[2001:db8::1]",
+# common/net/address.go ipv6Address.String), an IPv4 one bare: both are read, without the brackets.
+IP_RE = re.compile(r'"\[?((?:[0-9a-fA-F:]*:)?(?:\d{1,3}\.){3}\d{1,3}|[0-9a-fA-F:]*:[0-9a-fA-F:]+)\]?"\s*:')
 
 
 def _xray_api(s, *args, timeout=4):

@@ -10,6 +10,16 @@
   负数流量上限（账号表单、批量设置额度）直接拒绝，不再被存成 0（不限量）。
 - An account registered with a member's invite code takes the member's device limit, as it already took the member's servers and speed limits.
   用成员邀请码注册的账号继承邀请人的同时在线设备上限（和已经继承的服务器、限速一样）。
+- Pausing or deleting one account (quota, expiry, device limit, a new link) no longer restarts Xray: the account is taken out of the running core and only its own connections are closed, so nobody else on Reality is cut off. If that cannot be confirmed, Xray restarts as before.
+  停用或删除一个账号（流量用完、到期、设备超限暂停、换链接）不再重启 Xray：只把这个账号从运行中的核心里拿掉，只断它自己的连接，其他人的 Reality 连接不受影响。确认不了时才和以前一样重启。
+- Reality clients on IPv6 are counted for the device limit and the shared-link check (their addresses were skipped).
+  用 IPv6 连 Reality 的设备现在计入设备上限和「链接外传」检查（以前漏掉了）。
+- Clash: a Chinese site that is in no domain list goes direct when it resolves to a Chinese address, instead of going out through the proxy and back (#353). The lookup goes to the remote resolver through the proxy, as before for unknown names.
+  Clash：不在任何域名列表里的国内网站，解析到国内 IP 就直连，不再绕到 VPS 再绕回来（#353）。这次解析照旧走代理、用国外 DNS。
+- A server that offers IPv6 entries lets the app measure whether its IPv4 or IPv6 lines are faster (url-test, Clash and Shadowrocket; sing-box already did), instead of always using IPv4 first: some carriers send IPv4 the long way round (seen: China Mobile to Singapore through Los Angeles, about 200 ms against 95 ms over IPv6). No setting to turn; servers without IPv6 entries keep their fixed line order.
+  开了 IPv6 节点的服务器，由客户端自己测 IPv4 和 IPv6 哪条快就用哪条（Clash、小火箭改成按测速；sing-box 本来就是），不再总是先用 IPv4。有的运营商走 IPv4 会绕远路（实测移动到新加坡经洛杉矶约 200 ms，IPv6 约 95 ms）。不需要手动设置；没开 IPv6 节点的服务器线路顺序不变。
+- When the encrypted DNS resolver Hysteria and TUIC use on the server stops answering, they are switched to another one within 5 minutes (or to the system resolver, and back once one answers). Before, every HY2/TUIC lookup kept failing until some unrelated change rewrote their configs (#357).
+  服务器上 Hysteria 和 TUIC 用的加密 DNS 不响应时，5 分钟内自动换到另一个（都不行就用系统 DNS，恢复后再换回来）。以前要等到别的改动重写配置才会换，期间 HY2/TUIC 用户打不开任何网站（#357）。
 
 ## 0.2.55
 
