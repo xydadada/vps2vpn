@@ -2585,6 +2585,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         db.end_all_member_sessions()
         db.ensure_secrets()    # a backup without some keys (older, or made by hand) gets them now, not at restart
         certs.ensure_self_signed_saved()    # reads the address under the address lock (#163)
+        # Restoring is how an owner moves to a new server: the backup's line ports (a moved Reality / TUIC port,
+        # the hop range) must be let through this server's firewall too, not only at the next settings save
+        system.open_firewall(db.settings())
         apply_async(force=True)
         return self.json({'ok': True}, headers={'Set-Cookie': self.session_cookie(db.new_session())})
 

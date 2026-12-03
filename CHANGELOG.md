@@ -31,6 +31,9 @@
 - Member page: a paused or expired account, or one with less than 0.1 GB left to share, sees why it cannot create an invite code instead of a form that could only fail.
   成员页：账号停用、到期，或可分出的额度不足 0.1 GB 时，直接说明为什么不能生成邀请码，不再显示一个提交了只会报错的表单。
 
+- Firewall: ports the panel opens in ufw or firewalld are now its own (ufw rules tagged `vps2vpn`, a firewalld service `vps2vpn`), so a port a line moved away from is closed again and uninstalling removes them; ports the owner allowed are never touched. Restoring a backup opens the backup's ports on this server too (#364).
+  防火墙：面板在 ufw / firewalld 里开的端口现在带自己的标记（ufw 规则注释 `vps2vpn`，firewalld 用单独的 `vps2vpn` 服务），换端口后旧端口会关掉，卸载时也会删掉；管理员自己放行的端口不动。恢复备份时也会在这台服务器上放行备份里的端口（#364）。
+
 ## 0.2.55
 
 - The cores can no longer open connections to private or special addresses (kernel rule `inet vps2vpn_egress`, loaded at boot, shown in `vps2vpn doctor`), so a camouflage domain that later resolves to an internal address cannot be used to reach it (#313).
