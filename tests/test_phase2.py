@@ -484,6 +484,7 @@ class FeedbackOverHttps(OverHttps):
         st, d = self.j('GET', self.me)
         self.assertIs(d['features']['feedback'], False)
         self.assertNotIn('feedback_unread', d)
+        self.assertNotIn('feedback_replies', d)
 
     def test_send_answer_read(self):
         db.set_settings(client_feedback=True)
@@ -542,6 +543,8 @@ class FeedbackOverHttps(OverHttps):
         st, d = self.j('GET', self.fb + '?peek=1')
         self.assertEqual(d['items'][0]['answer'], 'ok')
         self.assertEqual(self.j('GET', self.me)[1]['feedback_unread'], 1)   # peeking reads nothing
+        self.assertEqual(self.j('GET', self.me)[1]['feedback_replies'],
+                         ['%d:%d' % (fid, self.j('GET', self.fb + '?peek=1')[1]['items'][0]['answered_at'])])
         st, d = self.j('GET', self.fb + '/seen')
         self.assertEqual(st, 405)
         st, d = self.j('POST', self.fb + '/seen', {'ids': 'all'})
@@ -549,6 +552,7 @@ class FeedbackOverHttps(OverHttps):
         st, d = self.j('POST', self.fb + '/seen', {'ids': [fid, fid + 1000, 'x']})
         self.assertEqual((st, d['marked']), (200, 1))
         self.assertEqual(self.j('GET', self.me)[1]['feedback_unread'], 0)
+        self.assertEqual(self.j('GET', self.me)[1]['feedback_replies'], [])
 
     def test_size_and_entry_points(self):
         db.set_settings(client_feedback=True)

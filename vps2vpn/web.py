@@ -2455,7 +2455,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                          'feedback_receipts': feedback.on(s), 'feedback_seen_versions': feedback.on(s)},
             # a paused account's subscription has no servers, so neither does this list
             **({'nodes': nodestatus.for_member(s, u) if u['enabled'] else []} if nodestatus.on(s) else {}),
-            **({'feedback_unread': feedback.unread(u['id'])} if feedback.on(s) else {}),
+            **({'feedback_unread': feedback.unread(u['id']),
+                'feedback_replies': feedback.unread_replies(u['id'])} if feedback.on(s) else {}),
         }
 
     def api_password(self, method, s):
