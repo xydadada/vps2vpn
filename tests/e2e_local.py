@@ -25,7 +25,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ['VPS2VPN_ROOT'] = ROOT
 os.environ['VPS2VPN_DEV'] = '1'
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from vps2vpn import abuse, certs, cores, db, hy2auth, monitor, paths, rules, subscription  # noqa: E402
+from vps2vpn import abuse, certs, cores, db, hy2auth, monitor, paths, rules, shaper, subscription  # noqa: E402
 
 BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 EXE = '.exe' if os.name == 'nt' else ''
@@ -681,6 +681,26 @@ def check_live_removal(s, env):
     check('live removal: it cannot connect again', refused)
     check('live removal: the other account stays connected through the same Xray process',
           alive(ta) and xp.poll() is None)
+    # #355: the account that stayed is put on a speed limit and taken off it again in the same process
+    ea, tag = 'u%d' % a['id'], 'lim%d' % a['id']
+    out = {'protocol': 'freedom', 'tag': tag,
+           'streamSettings': {'sockopt': {'domainStrategy': 'UseIP', 'mark': shaper.mark(a['id'])}}}
+    rule = {'user': [ea], 'outboundTag': tag, 'ruleTag': tag}
+    on = cores._xray_live_limits(s2, {tag: (out, rule)}, [], [tag])
+    check('live limit: Xray takes the limit rule and outbound, nobody restarts', on and xp.poll() is None,
+          '%s | %s' % (cores._xray_lim_tags(s2), tail('xray-live-remove', 3)))
+    check('live limit: the account\'s open tunnel is reset so it comes back through its new outbound',
+          not alive(ta))
+    off = cores._xray_live_limits(s2, {}, [tag], [])
+    check('live limit: taken off again, Xray has no limit left', off and cores._xray_lim_tags(s2) == (set(), set()),
+          str(cores._xray_lim_tags(s2)))
+    try:
+        ta.close()
+        ta = tunnel(ca)
+        back = alive(ta)
+    except OSError:
+        back = False
+    check('live limit: the account connects again through the same Xray process', back and xp.poll() is None)
     for sk in (ta, tb):
         sk.close()
     echo.close()

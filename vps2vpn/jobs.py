@@ -659,9 +659,30 @@ DEVICE_EVENT_EVERY = 3600
 _device_events = {}       # user id -> when its last "too many devices" event was recorded
 
 
-def device_limits(s, online=None, now=None):
-    """Users over their device limit: a 10-minute pause (or only a warning). Returns True if cores need configs."""
+def online_everywhere(online, elsewhere):
+    """This server's online list with the joined servers' reports added (#351): one account's client
+    addresses on all servers together, so a phone on the same address counts once wherever it connects."""
+    out = dict(online or {})
+    for uid, r in (elsewhere or {}).items():
+        d = out.get(uid) or {}
+        ips = sorted(set(d.get('ips', [])) | set(r['ips']))
+        hy2 = max(int(d.get('hy2', 0) or 0), r['hy2'])
+        out[uid] = dict(d, ips=ips, hy2=hy2,
+                        devices=max(d.get('devices', len(d.get('ips', []))), cores.device_estimate(ips, hy2)))
+    return out
+
+
+def device_limits(s, online=None, now=None, elsewhere=None):
+    """Users over their device limit: a 10-minute pause (or only a warning). Returns True if cores need configs.
+    Counts the devices on this server and, on a main server, on its joined servers too (#351)."""
     online = cores.online_detail(s) if online is None else online
+    if elsewhere is None:
+        try:
+            elsewhere = cluster.online_elsewhere()
+        except Exception as e:          # the local count still applies
+            log('device count of the joined servers unavailable: %s' % e)
+            elsewhere = {}
+    online = online_everywhere(online, elsewhere)
     if not online:
         return False
     now = now or time.time()
@@ -1056,6 +1077,9 @@ class Scheduler:
             cores.hy2_kick_strays(s)     # a stopped account's other HY2 connections (one closes per kick)
         if traffic_due and paths.LIVE and device_limits(s):
             self.apply_owed, self.apply_at = True, 0.0
+        # new TUIC accounts wait for a restart until nobody is on TUIC, or at most cores.TUIC_ADD_WAIT (#355)
+        if paths.LIVE and self.due('tuic_wait', COLLECT_EVERY) and cores.tuic_wait_over(s):
+            self.apply_owed = True
         if self.apply_owed and time.monotonic() >= self.apply_at:
             # The database already says who may connect; until the cores have loaded it, an account that was
             # just stopped (quota, expiry) still gets in. A failed apply is tried again with backoff

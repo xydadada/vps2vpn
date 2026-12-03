@@ -602,6 +602,11 @@ def singbox(s, u, base_url):
         if kind == 'final':
             final = target[to]
             continue
+        if kind == 'set' and value == 'cn-ip':
+            # A name in no list was answered with a fake address (#356): look it up now, through the proxy with
+            # the remote resolver, so a Chinese site that is in no list still goes direct (#353). Only names
+            # that got this far are looked up; like Clash's cn-ip rule without no-resolve.
+            route_rules.append({'action': 'resolve', 'server': 'remote'})
         rule = {'rule_set': value} if kind == 'set' else {'domain_suffix': [value]}
         if to == 'reject':
             rule['action'] = 'reject'
@@ -614,20 +619,33 @@ def singbox(s, u, base_url):
                               'update_interval': '1d'})
     cn_sets = ['private', 'cn', 'cn-download', 'steam-cn', 'apple-cn', 'microsoft-cn']
     # in route_plan's order (first match wins): the named domains, one rule per run going to the same resolver,
-    # then the Chinese lists
-    dns_rules = []
+    # then the Chinese lists. Every other name gets a fake address (#356), like Clash's fake-ip: the app
+    # connects at once and the server looks the name up, instead of a lookup through the tunnel first, one
+    # round trip to the VPS (150-300 ms from China) for each new foreign name. Only addresses (A/AAAA) are
+    # faked; other record types of those names are asked through the proxy, as before.
+    runs = []
     for d, where in rules.dns_plan(s):
-        if dns_rules and dns_rules[-1]['server'] == where:
-            dns_rules[-1]['domain_suffix'].append(d)
+        if runs and runs[-1][1] == where:
+            runs[-1][0].append(d)
         else:
-            dns_rules.append({'domain_suffix': [d], 'server': where})
+            runs.append(([d], where))
+    dns_rules = []
+    for names_, where in runs:
+        if where == 'remote':
+            dns_rules.append({'domain_suffix': names_, 'query_type': ['A', 'AAAA'], 'server': 'fakeip'})
+        dns_rules.append({'domain_suffix': list(names_), 'server': where})
     dns_rules.append({'rule_set': cn_sets, 'server': 'local'})
+    # names that need a real address: the local network, and Windows' connectivity check (with a fake one it
+    # reports "no internet")
+    dns_rules.append({'domain_suffix': FAKEIP_SKIP, 'server': 'local'})
+    dns_rules.append({'query_type': ['A', 'AAAA'], 'server': 'fakeip'})
     return {
         'log': {'level': 'warn'},
         'dns': {
             'servers': [
                 {'type': 'https', 'tag': 'remote', 'server': '1.1.1.1', 'detour': g['proxy']},
                 {'type': 'https', 'tag': 'local', 'server': '223.5.5.5'},
+                {'type': 'fakeip', 'tag': 'fakeip', 'inet4_range': '198.18.0.0/15', 'inet6_range': 'fc00::/18'},
             ],
             'rules': dns_rules,
             'final': 'remote', 'strategy': 'prefer_ipv4',
@@ -640,8 +658,12 @@ def singbox(s, u, base_url):
         'outbounds': groups + outs + [{'type': 'direct', 'tag': 'direct'}],
         'route': {'rules': route_rules, 'rule_set': rule_sets, 'final': final, 'auto_detect_interface': True,
                   'default_domain_resolver': 'local'},
-        'experimental': {'cache_file': {'enabled': True}},
+        # the fake addresses an app may still hold survive a restart of the app
+        'experimental': {'cache_file': {'enabled': True, 'store_fakeip': True}},
     }
+
+
+FAKEIP_SKIP = ['lan', 'local', 'localdomain', 'home.arpa', 'msftconnecttest.com', 'msftncsi.com']
 
 
 # --- Shadowrocket (native config: nodes + groups + rules + DNS in one file) ------------------

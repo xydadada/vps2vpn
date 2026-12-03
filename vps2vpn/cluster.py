@@ -44,12 +44,21 @@ LEAVE_RETRY = 300          # seconds between tries (each one may wait 8 s for an
 _leave_next = {}           # server id -> monotonic time of its next try
 
 
+# Who is online on each joined server, for the device limit (#351): server id -> (monotonic time of the
+# answer, {main server account id: {'ips': [...], 'hy2': n}}). In memory only; an answer older than
+# ONLINE_MAX_AGE (a server that stopped answering) no longer counts.
+ONLINE_MAX_AGE = 3 * SYNC_EVERY
+ONLINE_IPS = 64                     # client addresses one account reports per server, at most
+_online = {}
+
+
 @contextlib.contextmanager
 def restoring():
     """Hold while a backup replaces the database. A sync round in flight then drops its answers instead of
     billing their traffic to whichever accounts the restored ids now name (or reviving removed servers)."""
     with _lock, _node_lock:
         _generation[0] += 1
+        _online.clear()                 # it names the accounts by their old ids
         yield
 
 
@@ -279,10 +288,72 @@ def handle_sync(s, body, base_url=''):
     from . import system
     h = system.health()
     return {'ok': True, 'info': public_info(db.settings()), 'idmap': idmap, 'traffic': traffic,
+            'online': _online_here(s, mine),
             'settlements': [{'id': x['id'], 'rid': str(x['rid']), 'up': x['up'], 'down': x['down']}
                             for x in settlements],
             'health': {k: h.get(k) for k in ('load', 'cpus', 'mem_total', 'mem_used', 'uptime', 'rx_rate', 'tx_rate')},
             'version': __import__('vps2vpn').VERSION, 'at': int(time.time())}
+
+
+def _online_here(s, mine):
+    """{main server account id: {'ips': [...], 'hy2': n}} of the main server's accounts online here: the
+    main server adds them to its own count for the device limit (#351). This server's own scheduler reads
+    the cores every minute, so the answer usually comes from that reading instead of asking them again."""
+    from . import cores
+    try:
+        online = cores.online_detail(s, max_age=SYNC_EVERY + 30)
+    except Exception:
+        online = None
+    out = {}
+    for rid, u in (mine or {}).items():
+        d = (online or {}).get(u['id'])
+        if d:
+            out[str(rid)] = {'ips': [ip for ip in d.get('ips', []) if isinstance(ip, str)][:ONLINE_IPS],
+                             'hy2': int(d.get('hy2', 0) or 0)}
+    return out
+
+
+def _valid_online(raw, accounts):
+    """A joined server's online report, cleaned: only the accounts it was given, real addresses, sane counts.
+    A malformed report (or none, from a server before 0.2.56) counts as nobody online there; it never fails
+    the sync, whose traffic must still be billed."""
+    out = {}
+    if not isinstance(raw, dict):
+        return out
+    for rid, d in raw.items():
+        if not _valid_rid(rid) or int(rid) not in accounts or not isinstance(d, dict):
+            continue
+        ips = d.get('ips') if isinstance(d.get('ips'), list) else []
+        clean = []
+        for ip in ips[:ONLINE_IPS]:
+            try:
+                clean.append(str(ipaddress.ip_address(ip)) if isinstance(ip, str) and len(ip) <= 64 else None)
+            except ValueError:
+                continue
+        hy2 = d.get('hy2')
+        hy2 = hy2 if type(hy2) is int and 0 <= hy2 <= 1000000 else 0
+        clean = sorted({ip for ip in clean if ip})
+        if clean or hy2:
+            out[int(rid)] = {'ips': clean, 'hy2': hy2}
+    return out
+
+
+def online_elsewhere():
+    """{account id: {'ips': set, 'hy2': n}} of the main server's accounts online on its joined servers, from
+    their last answers (at most ONLINE_MAX_AGE old). Hysteria reports a count per server, not addresses: the
+    largest one is taken, so one phone that moved between servers is not counted twice."""
+    now = time.monotonic()
+    current = {x['id'] for x in db.settings()['servers']}
+    merged = {}
+    for sid, (at, report) in list(_online.items()):
+        if sid not in current or now - at > ONLINE_MAX_AGE:
+            _online.pop(sid, None)
+            continue
+        for uid, d in report.items():
+            m = merged.setdefault(uid, {'ips': set(), 'hy2': 0})
+            m['ips'].update(d['ips'])
+            m['hy2'] = max(m['hy2'], d['hy2'])
+    return merged
 
 
 # --- main-server side ---------------------------------------------------------------------
@@ -689,6 +760,8 @@ def _apply_sync_answer(server, ans, got_pin, log=print, sent=None):
     if settles is not None:
         server['settled'] = sorted(settled & seen_now)
         server['billed'] = billed
+    if server.get('id') is not None:
+        _online[server['id']] = (time.monotonic(), _valid_online(ans.get('online'), {int(k) for k in new_idmap}))
     server.update(info=ans.get('info') or {}, idmap=new_idmap, seen=seen, health=ans.get('health') or {},
                   version=ans.get('version', ''), last_ok=int(time.time()), error='', fail_count=0, pin=got_pin)
     if 'rate_next' in server:           # #285: a new rate starts from this answer's counts
