@@ -120,11 +120,13 @@ class CertDriftAndWatchdog(tu.Base):
             self.assertFalse(cores.cert_drift(dict(db.settings(), hy2_enabled=False, tuic_enabled=False)))
 
             sched = jobs.Scheduler()
+            # in_background: the watchdog's DNS check (#357) runs beside the tick and may owe an apply of its own
             with mock.patch.object(paths, 'LIVE', True), \
                     mock.patch.object(jobs, 'watchdog'), \
                     mock.patch.object(jobs.shaper, 'apply'), \
                     mock.patch.object(cores, 'apply') as apply_mock, \
                     mock.patch.object(jobs.cluster, 'sync_soon'), \
+                    mock.patch.object(sched, 'in_background'), \
                     mock.patch.object(sched, 'due', side_effect=lambda name, every: name == 'watchdog'):
                 sched.tick()
                 self.assertTrue(sched.apply_owed)

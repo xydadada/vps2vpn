@@ -5,6 +5,8 @@ D-01  (#353) a Chinese site missing from every domain list goes direct in Clash:
       name up (through the proxy, remote resolver); the other IP lists still never do
 D-02  (HISTORY R-1) a server that offers IPv4 and IPv6 copies of its lines lets the member's app measure which
       family is faster (url-test) instead of always taking IPv4 first; without IPv6 copies: fallback as before
+D-03  Microsoft 365 (Office, Outlook, Teams) and iCloud go direct and are looked up by the Chinese resolver;
+      personal OneDrive stays on the proxy; the owner's own proxy list still wins
 (the live removal of an Xray account is in test_features.FewerRestarts, and end to end in e2e_local)
 """
 from tests import test_unit as tu          # sets VPS2VPN_ROOT / dev mode first
@@ -127,3 +129,28 @@ class ResolverFollows(tu.Base):
         db.set_settings(hy2_enabled=False, tuic_enabled=False)
         self.alive.clear()
         self.assertFalse(self.cores.dns_drift())
+
+
+class OfficeCloudDirect(tu.Base):
+    """D-03"""
+
+    def test_direct_before_the_foreign_list(self):
+        from vps2vpn import rules
+        plan = rules.route_plan(db.settings())
+        foreign = plan.index(('set', 'proxy', 'proxy'))
+        for d in ('outlook.com', 'office.com', 'teams.microsoft.com', 'login.live.com', 'icloud.com'):
+            self.assertLess(plan.index(('suffix', d, 'cn')), foreign, d)
+        for d in ('live.com', 'onedrive.com', 'skype.com'):
+            self.assertNotIn(('suffix', d, 'cn'), plan)
+        self.assertIn(('outlook.com', 'local'), rules.dns_plan(db.settings()))
+        db.set_settings(setup_done=True, reality_enabled=True, public_host='192.0.2.1')
+        u = db.user(db.add_user('a'))
+        s = db.settings()
+        cn = subscription.names(s)['cn']
+        self.assertIn('DOMAIN-SUFFIX,icloud.com,%s' % cn, subscription.clash(s, u, 'https://192.0.2.1:8443')['rules'])
+
+    def test_owner_proxy_list_wins(self):
+        from vps2vpn import rules
+        plan = rules.route_plan(dict(db.settings(), custom_proxy=['icloud.com']))
+        self.assertIn(('suffix', 'icloud.com', 'proxy'), plan)
+        self.assertNotIn(('suffix', 'icloud.com', 'cn'), plan)
