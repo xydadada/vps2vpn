@@ -77,7 +77,7 @@ def nodes(s, u):
     out = []
     if db.allowed_on(u, db.MAIN_SERVER) and not (slowed and not cores.can_slow_here(s)):
         out = _ordered(s, server_nodes(dict(s, hy2_hop=system.hopping_listed(s), shaping=shaper.active()),
-                                       tls_info(s), main_label, u['id'], u))
+                                       tls_info(s), main_label, u['id'], u), bool(s.get('ipv6_first')))
     # a server the owner marked "maintenance" (and announces: client_node_status) is left out of "Auto"
     from . import nodestatus
     marked = nodestatus.on(s)
@@ -113,7 +113,7 @@ def nodes(s, u):
             n['rate'] = cluster.server_rate(x)
             n['server_id'] = x['id']
             n['maintenance'] = down
-        out += _ordered(s, more)
+        out += _ordered(s, more, info.get('ipv6_first') is True)
     if s.get('ipv4_only'):            # the old panel's ".ipv4.yaml" link
         out = [n for n in out if ':' not in n['server']]
     return _free_groups(s, out)
@@ -158,12 +158,18 @@ def _warn_bad_server(x, e):
              % (x.get('name', '?'), sid, e))
 
 
-def _ordered(s, entries):
+def _ordered(s, entries, ipv6_first=False):
     """One server's entries in the owner's line order. "TCP first" puts Reality (TCP) ahead of Hysteria 2 and
-    TUIC (both UDP) for networks that slow UDP down; IPv4 entries stay ahead of their IPv6 copies."""
-    if not s.get('tcp_first'):
-        return entries
-    return sorted(entries, key=lambda n: (n['name'].endswith(' IPv6'), n['type'] != 'reality'))
+    TUIC (both UDP) for networks that slow UDP down. IPv4 entries come before their IPv6 copies, unless that server
+    says "IPv6 first" (its own setting): some carriers send IPv4 to a server the long way round (China Mobile to
+    Singapore through Los Angeles, ~200 ms against ~95 ms over IPv6), and fallback groups use the first entry that
+    answers. A network without IPv6 fails those quickly and falls back to IPv4. Names do not change."""
+    def v6_rank(n):
+        v6 = n['name'].endswith(' IPv6')
+        return not v6 if ipv6_first else v6
+    if s.get('tcp_first'):
+        return sorted(entries, key=lambda n: (v6_rank(n), n['type'] != 'reality'))
+    return sorted(entries, key=v6_rank) if ipv6_first else entries
 
 
 def server_groups(ns):

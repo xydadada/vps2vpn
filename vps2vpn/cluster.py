@@ -57,7 +57,7 @@ def restoring():
 def public_info(s):
     """What a main server needs to build subscription entries for this server."""
     from .subscription import tls_info
-    keys = ('node_name', 'public_host', 'public_ipv6', 'ipv6_nodes', 'reality_enabled', 'reality_port',
+    keys = ('node_name', 'public_host', 'public_ipv6', 'ipv6_nodes', 'ipv6_first', 'reality_enabled', 'reality_port',
             'reality_target', 'reality_public_key', 'reality_short_id', 'hy2_enabled', 'hy2_port', 'hy2_hop',
             'hy2_hop_range', 'hy2_obfs', 'tuic_enabled', 'tuic_port')
     info = {k: s[k] for k in keys}
@@ -363,7 +363,7 @@ def _validate_sync_answer(ans):
         for key in ('hy2_enabled', 'reality_enabled'):
             if type(info.get(key)) is not bool:
                 raise SyncError('node sync response has invalid ' + key)
-        for key in ('tuic_enabled', 'ipv6_nodes'):
+        for key in ('tuic_enabled', 'ipv6_nodes', 'ipv6_first'):
             if key in info and type(info[key]) is not bool:
                 raise SyncError('node sync response has invalid ' + key)
         for enabled, port in (('hy2_enabled', 'hy2_port'), ('reality_enabled', 'reality_port'),
