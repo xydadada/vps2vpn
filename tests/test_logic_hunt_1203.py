@@ -5,6 +5,8 @@ H3-01  the owner tightens (or changes) an inviter's servers, speed or device lim
        that still had the inherited value follow, as they would at sign-up; one set apart by hand keeps its own
 H3-02  the owner lowers an invitee's quota (or makes it unlimited): the inviter is no longer charged the old share
 H3-03  accounts carved from another one end with it: one Telegram reminder names them, not one message each
+H3-08  (#366) a paused account's apps refresh its subscription hourly, not every 12 hours; a device pause says it ends
+       by itself
 H3-04  more quota (an approved request, a raised quota): running out of it again is reported again, even the
        same day (the "paused: quota" alert was muted for 24 hours whatever happened in between)
 """
@@ -174,3 +176,25 @@ class OneReminderPerInviteChain(tu.Base):
 if __name__ == '__main__':
     import unittest
     unittest.main()
+
+
+class PausedAccountsAskAgainSoon(tu.Base):
+    """H3-08: a paused account's apps refresh hourly, so they get their lines back soon after it is switched on;
+    a device pause says it ends by itself instead of "contact the admin" """
+
+    def render(self, **kw):
+        from vps2vpn import subscription
+        self.n = getattr(self, 'n', 0) + 1
+        uid = db.add_user('p-%d' % self.n, 10)
+        db.update_user(uid, **kw)
+        return subscription.render('clash', db.settings(), db.user(uid), 'https://x')[2]
+
+    def test_intervals(self):
+        import base64
+        self.assertEqual(self.render()['Profile-Update-Interval'], '12')
+        for reason in ('quota', 'expired', 'manual', 'devices'):
+            h = self.render(enabled=0, disabled_reason=reason)
+            self.assertEqual(h['Profile-Update-Interval'], '1', reason)
+        text = lambda h: base64.b64decode(h['Announce'].split(':', 1)[1]).decode()
+        self.assertIn('自动恢复', text(self.render(enabled=0, disabled_reason='devices')))
+        self.assertIn('请联系管理员', text(self.render(enabled=0, disabled_reason='quota')))

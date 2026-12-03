@@ -3221,7 +3221,8 @@ class SubscriptionUX(tu.Base):
             off = dict(u, enabled=0, disabled_reason=reason)
             _, _, h = subscription.render('links', db.settings(), off, 'https://x')
             self.assertIn(word, self._decode(h['Announce']))
-            self.assertIn('请联系管理员', self._decode(h['Announce']))
+            # a device pause ends by itself (H3-08): it says so instead of sending the member to the admin
+            self.assertIn('自动恢复' if reason == 'devices' else '请联系管理员', self._decode(h['Announce']))
             h['Announce'].encode('ascii')
 
     def test_heads_up_announce_for_a_working_account(self):

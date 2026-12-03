@@ -284,6 +284,7 @@ def warning_text(u, quota_gb=None, now=None):
 
 
 UPDATE_HOURS_DEFAULT = 12
+PAUSED_UPDATE_HOURS = 1             # a paused account's apps ask again this soon (1 hour: the header's smallest step)
 
 
 def update_hours(s):
@@ -808,7 +809,12 @@ def render(fmt, s, u, base_url, quota_gb=None):
     with invitees), used for the low-data heads-up; defaults to its own quota."""
     title = s['node_name'] or 'vps2vpn'
     qname = urllib.parse.quote(title, safe='')
-    headers = {'Subscription-Userinfo': userinfo_header(u, quota_gb), 'Profile-Update-Interval': str(update_hours(s)),
+    st = status_text(u)
+    # A paused account has nothing to use until it is switched on again (a top-up, the monthly reset, a new date,
+    # the end of a device pause). Apps that go by this header would keep the empty profile for the whole interval
+    # (12 hours by default) after that: a paused one asks again every hour.
+    headers = {'Subscription-Userinfo': userinfo_header(u, quota_gb),
+               'Profile-Update-Interval': str(PAUSED_UPDATE_HOURS if st else update_hours(s)),
                'Content-Disposition': "attachment; filename*=UTF-8''%s" % qname,
                'Profile-Title': header_b64(title),
                # the person's own page (usage, requests); a browser opening the subscription link gets it
@@ -817,8 +823,11 @@ def render(fmt, s, u, base_url, quota_gb=None):
     support = s.get('support_url') or ''
     if support and re.fullmatch(SUPPORT_URL_RE, support):
         headers['Support-Url'] = support
-    st = status_text(u)
-    if st:
+    if st and u.get('disabled_reason') == 'devices':
+        # ends by itself: asking the admin cannot help
+        headers['Announce'] = header_b64('%s %s - 几分钟后自动恢复，请先断开多余的设备 / '
+                                         'resumes by itself in a few minutes; disconnect the extra devices' % st)
+    elif st:
         headers['Announce'] = header_b64('%s %s - 请联系管理员 / Contact the admin' % st)
     else:
         from . import nodestatus
