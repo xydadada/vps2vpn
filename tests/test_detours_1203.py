@@ -1,0 +1,30 @@
+"""Detour review of 2026-12-03 (server): traffic that went the long way round.
+python -m unittest tests.test_detours_1203 -v
+
+D-01  (#353) a Chinese site missing from every domain list goes direct in Clash: the last IP list may look the
+      name up (through the proxy, remote resolver); the other IP lists still never do
+(the live removal of an Xray account is in test_features.FewerRestarts, and end to end in e2e_local)
+"""
+from tests import test_unit as tu          # sets VPS2VPN_ROOT / dev mode first
+from vps2vpn import db, subscription
+
+
+class LastIpListResolves(tu.Base):
+    """D-01"""
+
+    def test_clash_cn_ip_resolves_other_ip_lists_do_not(self):
+        db.set_settings(setup_done=True, reality_enabled=True, public_host='192.0.2.1')
+        u = db.user(db.add_user('a'))
+        conf = subscription.clash(db.settings(), u, 'https://192.0.2.1:8443')
+        rules = conf['rules']
+        cn_ip = [r for r in rules if r.startswith('RULE-SET,cn-ip,')]
+        self.assertEqual(len(cn_ip), 1)
+        self.assertFalse(cn_ip[0].endswith(',no-resolve'))
+        self.assertEqual(rules.index(cn_ip[0]), len(rules) - 2)          # right before MATCH: last resort
+        for name in ('private-ip', 'telegram-ip'):
+            line = next(r for r in rules if r.startswith('RULE-SET,%s,' % name))
+            self.assertTrue(line.endswith(',no-resolve'), line)
+        # the lookup it may cause goes to the remote resolver through the proxy, never a Chinese one
+        dns = conf['dns']
+        self.assertTrue(dns['respect-rules'])
+        self.assertTrue(all('223.5.5.5' not in x and '1.12.12.12' not in x for x in dns['nameserver']))

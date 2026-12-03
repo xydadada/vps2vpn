@@ -415,7 +415,11 @@ def clash(s, u, base_url):
                                 'url': '%s/rules/%s.mrs' % (base_url, value), 'path': './vps2vpn/%s.mrs' % value,
                                 'interval': 86400, 'proxy': 'DIRECT'}
             line = 'RULE-SET,%s,%s' % (value, t)
-            if rules.mrs_behavior(value) == 'ipcidr':
+            # IP lists never make mihomo look a name up, except the last one (#353): a Chinese site missing
+            # from every domain list would otherwise go out through the proxy and come back. Only names no
+            # list knows get that far, and with respect-rules they are looked up by the remote resolver
+            # through the proxy, so neither the ISP nor a Chinese resolver sees them.
+            if rules.mrs_behavior(value) == 'ipcidr' and value != 'cn-ip':
                 line += ',no-resolve'
             rule_lines.append(line)
         elif kind == 'suffix':

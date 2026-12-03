@@ -2918,6 +2918,10 @@ class FewerRestarts(tu.Base):
             self.calls.append(a)
             return mock.Mock(returncode=0, stdout='', stderr='')
 
+        self.rmu_answer = None                 # None: "Removed <n> user(s)" for the n emails asked
+        self.online = {}                       # email -> client addresses Xray lists as connected
+        self.ss_kills = []
+
         def run(cmd, **kw):
             self.runs.append(cmd)
             if cmd[1:3] == ['api', 'adu']:
@@ -2925,12 +2929,29 @@ class FewerRestarts(tu.Base):
                     self.adu_files.append(json.load(f))
                 code, out = self.adu_answer
                 return mock.Mock(returncode=code, stdout=out, stderr='')
+            if cmd[1:3] == ['api', 'rmu']:
+                emails = [a for a in cmd[3:] if not a.startswith('-')]
+                code, out = self.rmu_answer or (0, 'Removed %d user(s) in total.\n' % len(emails))
+                return mock.Mock(returncode=code, stdout=out, stderr='')
+            if cmd[1:3] == ['api', 'statsgetallonlineusers']:
+                return mock.Mock(returncode=0, stdout=json.dumps(
+                    {'users': ['user>>>%s>>>online' % e for e in self.online]}), stderr='')
+            if cmd[1:3] == ['api', 'statsonlineiplist']:
+                e = cmd[cmd.index('-email') + 1]
+                return mock.Mock(returncode=0, stdout=json.dumps(
+                    {'name': e, 'ips': {('[%s]' % ip if ':' in ip else ip): 1 for ip in self.online.get(e, [])}}), stderr='')
+            if cmd[0] == 'ss':
+                self.ss_kills.append(cmd)
+                return mock.Mock(returncode=0, stdout='', stderr='')
             return mock.Mock(returncode=0, stdout='{}', stderr='')
         for patch in (mock.patch.object(system, 'systemctl', systemctl),
                       mock.patch.object(system, 'unit_active', lambda unit: unit in self.running),
                       mock.patch.object(system, 'port_hopping', lambda s: None),
                       mock.patch.object(system, 'doh_servers', lambda max_age=86400: []),
                       mock.patch.object(cores.subprocess, 'run', run),
+                      mock.patch.object(cores.shutil, 'which', lambda name: '/usr/bin/' + name),
+                      mock.patch.object(cores.time, 'sleep', lambda sec: None),
+                      mock.patch.object(cores, 'LIVE_REMOVE_WAIT', 0.05),
                       mock.patch.object(cores.paths, 'XRAY_BIN', os.path.abspath(__file__))):
             patch.start()
             self.addCleanup(patch.stop)
@@ -2978,13 +2999,84 @@ class FewerRestarts(tu.Base):
         self.assertIn(cores.XRAY_UNIT, self.restarted())
         self.assertFalse(self.adu_calls())
 
-    def test_removed_or_rotated_user_restarts(self):
+    def rmu_calls(self):
+        return [c for c in self.runs if c[1:3] == ['api', 'rmu']]
+
+    def test_removed_user_is_cut_off_without_a_restart(self):
         a, b = mk('a'), mk('b')
         self.write_old([a, b])
         db.update_user(b['id'], enabled=0)                    # cut off: existing connections must drop too
-        cores.apply()
-        self.assertIn(cores.XRAY_UNIT, self.restarted())
+        eb = 'u%d' % b['id']
+        self.online = {'u%d' % a['id']: ['198.51.100.7'], eb: ['203.0.113.5', '2001:db8::1']}
+        kills = []
+
+        def run_and_drop(cmd, **kw):          # the reset closes its connections: Xray lists it no more
+            if cmd[0] == 'ss':
+                kills.append(cmd)
+                self.online.pop(eb, None)
+            return run(cmd, **kw)
+        run = cores.subprocess.run
+        with mock.patch.object(cores.subprocess, 'run', run_and_drop):
+            cores.apply()
+        self.assertNotIn(cores.XRAY_UNIT, self.restarted())
+        rmu = self.rmu_calls()
+        self.assertEqual(len(rmu), 1)
+        # flags before the first email (Go's flag parser stops there), then only the removed account
+        self.assertEqual(rmu[0][3:], ['--server=127.0.0.1:%d' % db.settings()['traffic_api_port'], '-timeout=5',
+                                      '-tag=%s' % cores.XRAY_INBOUND, eb])
+        self.assertEqual(len(kills), 1)
+        port = db.settings()['reality_port']
+        # only its addresses (IPv6 without Xray's brackets), only on the REALITY port
+        self.assertEqual(kills[0], ['ss', '-K', '-tn', 'sport = :%d and ( dst [2001:db8::1] or dst 203.0.113.5 )' % port])
         self.assertFalse(self.adu_calls())
+
+    def test_removed_user_not_online_needs_no_reset(self):
+        a, b = mk('a'), mk('b')
+        self.write_old([a, b])
+        db.delete_user(b['id'])
+        cores.apply()
+        self.assertNotIn(cores.XRAY_UNIT, self.restarted())
+        self.assertEqual(len(self.rmu_calls()), 1)
+        self.assertFalse(self.ss_kills)
+
+    def test_removal_falls_back_to_a_restart(self):
+        def removal(**case):
+            for u in db.users():
+                db.delete_user(u['id'])
+            self.calls[:], self.runs[:], self.ss_kills[:] = [], [], []
+            a, b = mk('a'), mk('b')
+            self.write_old([a, b])
+            db.update_user(b['id'], enabled=0)
+            self.online = {'u%d' % b['id']: ['203.0.113.5']} if case.get('stays_online') else {}
+            self.rmu_answer = case.get('rmu')
+            with mock.patch.object(cores.shutil, 'which', lambda name: None if case.get('no_ss') else '/x/' + name):
+                cores.apply()
+            return self.restarted()
+        # Xray refused the removal (or could not be reached)
+        self.assertIn(cores.XRAY_UNIT, removal(rmu=(0, 'failed: user not found\nRemoved 0 user(s) in total.\n')))
+        self.assertIn(cores.XRAY_UNIT, removal(rmu=(1, 'failed to dial 127.0.0.1')))
+        # its connections cannot be closed: no ss here
+        self.assertIn(cores.XRAY_UNIT, removal(no_ss=True))
+        self.assertFalse(self.rmu_calls())
+        # still online after the reset (the kernel cannot destroy sockets, say)
+        self.assertIn(cores.XRAY_UNIT, removal(stays_online=True))
+        self.assertTrue(self.ss_kills)
+
+    def test_rotated_user_is_removed_then_added(self):
+        a = mk('a')
+        self.write_old([a])
+        db.update_user(a['id'], uuid='00000000-0000-4000-8000-000000000000')   # new link: old UUID must stop
+        cores.apply()
+        self.assertNotIn(cores.XRAY_UNIT, self.restarted())
+        order = [c[2] for c in self.runs if c[1:3] in (['api', 'rmu'], ['api', 'adu'])]
+        self.assertEqual(order, ['rmu', 'adu'])
+
+    def test_online_ip_list_reads_ipv6_clients(self):
+        text = json.dumps({'name': 'u1', 'ips': {'203.0.113.5': 1, '[2001:db8::1]': 2}})
+        self.assertEqual(sorted(cores.IP_RE.findall(text)), ['2001:db8::1', '203.0.113.5'])
+
+    def test_rotated_config_diff(self):
+        a = mk('a')
         old = cores.xray_config(db.settings(), [a])
         new = cores.xray_config(db.settings(), [dict(a, uuid='00000000-0000-4000-8000-000000000000')])
         added, removed = cores.xray_user_diff(old, new)

@@ -502,6 +502,12 @@ def main():
               '%s | %s | %s' % (e, tail('singbox-vless-new-user', 3), tail('xray', 3)))
     pr.terminate()
 
+    # --- a removed account is cut off by the running Xray; nobody else is disconnected
+    if os.name != 'nt':
+        if os.geteuid() != 0:
+            cores.SS = ['sudo', '-n', 'ss']        # resetting another process's sockets needs CAP_NET_ADMIN
+        check_live_removal(s, env)
+
     # --- Shadowrocket: real rule list converted, config renders for this server
     try:
         lst = rules.fetch_converted('telegram-ip', 'shadowrocket').decode().splitlines()
@@ -578,6 +584,107 @@ def main():
             check('controlled origin received real download and upload payloads',
                   origin.counts['downloaded'] > 0 and origin.counts['uploaded'] >= len(clash['proxies']) * (8 << 20),
                   json.dumps(origin.counts))
+
+
+def check_live_removal(s, env):
+    """A removed account is cut off by the running Xray, and nobody else is: its connections are reset in the
+    kernel, everyone else's stay up (before, every removal restarted Xray and dropped all users).
+
+    A separate Xray of its own, two accounts, each client from its own loopback address (Xray leaves only
+    127.0.0.1 and ::1 out of its online list), tunnels to a local echo server. Fixture only: the private-address
+    rules are taken out so the tunnels can reach it; everything else is the generated config."""
+    echo = socket.socket()
+    echo.bind(('127.0.0.1', 0))
+    echo.listen(8)
+    eport = echo.getsockname()[1]
+
+    def serve():
+        while True:
+            try:
+                c, _ = echo.accept()
+            except OSError:
+                return
+
+            def pump(c=c):
+                try:
+                    while True:
+                        b = c.recv(4096)
+                        if not b:
+                            return
+                        c.sendall(b)
+                except OSError:
+                    pass
+                finally:
+                    c.close()
+            threading.Thread(target=pump, daemon=True).start()
+    threading.Thread(target=serve, daemon=True).start()
+
+    s2 = dict(s, reality_port=free_port(), traffic_api_port=free_port())
+    a, b = db.user(db.add_user('keeps')), db.user(db.add_user('removed'))
+    xc = cores.xray_config(s2, [a, b])
+    xc['routing']['rules'] = [r for r in xc['routing']['rules'] if 'ip' not in r and 'domain' not in r]
+    xc['dns'] = {'servers': ['localhost'], 'queryStrategy': 'UseIP'}
+    xf = os.path.join(ROOT, 'xray-live-remove.json')
+    with open(xf, 'w') as f:
+        json.dump(xc, f)
+    xp = start([XRAY, 'run', '-c', xf], 'xray-live-remove', env)
+    wait_port(s2['reality_port'])
+
+    def client(u, src):
+        o = next(x for x in subscription.singbox(s2, u, 'http://127.0.0.1:1')['outbounds'] if x['type'] == 'vless')
+        o['inet4_bind_address'] = src
+        cport = free_port()
+        f = os.path.join(ROOT, 'live-remove-%s.json' % u['name'])
+        with open(f, 'w') as fh:
+            json.dump({'log': {'level': 'warn'}, 'inbounds': [{'type': 'mixed', 'listen': '127.0.0.1', 'listen_port': cport}],
+                       'outbounds': [o], 'route': {'final': o['tag']}}, fh)
+        start([SINGBOX, 'run', '-c', f], 'live-remove-' + u['name'])
+        wait_port(cport)
+        return cport
+
+    def tunnel(cport):
+        sk = socket.create_connection(('127.0.0.1', cport), timeout=5)
+        sk.sendall(('CONNECT 127.0.0.1:%d HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n' % (eport, eport)).encode())
+        head = sk.recv(256)
+        if b' 200' not in head.split(b'\r\n')[0]:
+            raise OSError('CONNECT refused: %r' % head[:40])
+        return sk
+
+    def alive(sk):
+        try:
+            sk.sendall(b'ping')
+            return sk.recv(16) == b'ping'
+        except OSError:
+            return False
+    ca, cb = client(a, '127.0.0.2'), client(b, '127.0.0.3')
+    try:
+        ta, tb = tunnel(ca), tunnel(cb)
+    except OSError as e:
+        check('live removal: both accounts connect', False, '%s | %s' % (e, tail('xray-live-remove', 3)))
+        xp.terminate()
+        return
+    time.sleep(0.5)
+    check('live removal: both accounts connect, Xray lists them online', alive(ta) and alive(tb) and
+          '127.0.0.3' in (cores._xray_online_ips(s2, ['u%d' % b['id']]) or {}).get('u%d' % b['id'], []),
+          str(cores._xray_online_ips(s2, ['u%d' % a['id'], 'u%d' % b['id']])))
+    t0 = time.time()
+    done = cores._xray_live_remove(s2, ['u%d' % b['id']])
+    check('live removal: Xray confirms the removed account has no connection left', done,
+          '%.1f s | %s' % (time.time() - t0, tail('xray-live-remove', 3)))
+    check('live removal: its open tunnel is closed', not alive(tb))
+    try:
+        again = tunnel(cb)          # sing-box may answer the CONNECT before Xray has said no: send data through it
+        refused = not alive(again)
+        again.close()
+    except OSError:
+        refused = True
+    check('live removal: it cannot connect again', refused)
+    check('live removal: the other account stays connected through the same Xray process',
+          alive(ta) and xp.poll() is None)
+    for sk in (ta, tb):
+        sk.close()
+    echo.close()
+    xp.terminate()
 
 
 def run():
