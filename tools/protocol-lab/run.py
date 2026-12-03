@@ -11,6 +11,7 @@ The client is the app's pinned mihomo (./mihomo) inside netns labc; requests go 
   python3 run.py all [--quick]
   python3 run.py e224d|e173 [--quick]   # 2026-12-03: #224 by direction, #173 transport choice on weak / UDP-policed links
   python3 run.py new [--quick]          # e224d then e173
+  python3 run.py e224f [--quick]        # #224 follow-up: fresh vs shifted connection, server PMTUD on/off (~25 min)
   python3 run.py summarize        # results/*.jsonl -> results/summary.md
 """
 import http.client, json, os, random, re, shutil, signal, socket, statistics, struct, subprocess, sys, threading, time, urllib.request
@@ -118,9 +119,11 @@ def xray(port, handshake=4):
     wait_port(CORE_IP, port); return p
 
 
-def hysteria(port):
+def hysteria(port, pmtud=None):
     c = json.load(open(os.path.join(ETC, 'hysteria.json')))
     c.pop('trafficStats', None); c['listen'] = '%s:%d' % (CORE_IP, port)
+    if pmtud is not None:      # e224f: Path MTU discovery on (production) / off
+        c.setdefault('quic', {})['disablePathMTUDiscovery'] = not pmtud
     path = os.path.join(RUN, 'hy2-%d.json' % port); json.dump(c, open(path, 'w'))
     p = Proc('hy2-%d' % port, [os.path.join(BIN, 'hysteria'), 'server', '-c', path], env={'HYSTERIA_LOG_LEVEL': 'info'})
     wait_port(CORE_IP, port, udp=True); time.sleep(0.5); return p
@@ -642,6 +645,54 @@ def e224d():
     netem(0, 0); stop_all()
 
 
+def down_burst(port, size, n=100):
+    r = udp_run(port, DOWN_ONLY, n, size, False)
+    return round(100 * r['ontime'] / r['sent'], 1)
+
+
+def e224f():
+    """#224 follow-up. e224d kept one HY2 connection from the MTU 1500 phase into the small-MTU phases. Here:
+    (a) fresh: core + mihomo restarted after the MTU is set, so the connection is born on the small path;
+    (b) shift: connection warmed at 1500 with big datagrams (PMTUD climbs), then the path drops to 1400/1280;
+    each with the server's Path MTU discovery on (production) and off; plus (c) TCP goodput through HY2 with PMTUD
+    on/off at MTU 1500 and 1400, to see what turning it off costs."""
+    w = writer('e224f'); cp, mp = 24474, 7860
+    sizes = (1200, 1400, 2000, 4000)
+    reps = 1 if QUICK else 2
+    for rep in range(reps):
+        for pm in random.sample([True, False], 2):
+            for mtu, mode in ((1400, 'both'), (1280, 'both'), (1400, 'blackhole'), (1280, 'blackhole')):
+                netem(60, 0, mtu, mode); time.sleep(1)
+                core = hysteria(cp, pm); cli = mihomo('f-hy2', 'hysteria2', cp, mp)
+                down_burst(mp, 100, 20); time.sleep(3)          # handshake + a few PMTUD rounds
+                res = {sz: down_burst(mp, sz) for sz in sizes}
+                cap = Capture(cp, 'down'); r10 = down_burst(mp, 1400); wire = cap.stop()
+                rec = dict(kind='fresh', rep=rep, pmtud=pm, mtu=mtu, mode=mode, ontime_pct=res, again_1400=r10, wire=wire)
+                w(**rec); log('e224f', rec); stop_all()
+            for mtu, mode in ((1400, 'blackhole'), (1280, 'blackhole'), (1400, 'both')):
+                netem(60, 0, 1500); time.sleep(1)
+                core = hysteria(cp, pm); cli = mihomo('f-hy2', 'hysteria2', cp, mp)
+                warm = down_burst(mp, 1400, 300)                 # 0.6 s of big datagrams + time for PMTUD
+                time.sleep(5); down_burst(mp, 1400, 50)
+                netem(60, 0, mtu, mode); time.sleep(1)
+                res = {sz: down_burst(mp, sz) for sz in sizes}
+                time.sleep(20); later = down_burst(mp, 1400)
+                rec = dict(kind='shift', rep=rep, pmtud=pm, mtu=mtu, mode=mode, warm_1500=warm, ontime_pct=res, after_20s_1400=later)
+                w(**rec); log('e224f', rec); stop_all()
+        for mtu in (1500, 1400):
+            for pm in random.sample([True, False], 2):
+                netem(40, 0, mtu); time.sleep(1)
+                core = hysteria(cp, pm); cli = mihomo('f-hy2', 'hysteria2', cp, mp)
+                http_get(mp, timeout=10)
+                c0 = proc_stat(core.pid).get('cpu_ticks', 0)
+                one, _, e1 = download(mp, 15, 1, 3)
+                four, _, e4 = download(mp, 15, 4, 3)
+                rec = dict(kind='goodput', rep=rep, pmtud=pm, mtu=mtu, mbps_1=round(one, 1), mbps_4=round(four, 1), errs=e1 + e4,
+                           server_cpu_s=(proc_stat(core.pid).get('cpu_ticks', 0) - c0) / os.sysconf('SC_CLK_TCK'))
+                w(**rec); log('e224f', rec); stop_all()
+    netem(0, 0); stop_all()
+
+
 def mihomo_multi(name, lines, mixed_port, group, controller):
     """One mihomo with several lab lines and one group over them, as the app's smart line builds it."""
     proxies = []
@@ -812,6 +863,12 @@ def summarize():
                 x['wire'].get('frag'), x['core_too_large']) for x in r] + ['']
         out += ['convergence (1400 B down, 20/s, on-time %% per 5 s): ' + '; '.join('%s %s %s: %s' % (x['mtu'], x['mode'], x['proto'], x['ontime_pct_per_5s'])
                 for x in load('e224d') if x.get('kind') == 'converge'), '']
+    r = load('e224f')
+    if r:
+        out += ['## e224f HY2 down, server PMTUD on/off (RTT 60 ms; on-time %% of 100 datagrams per size)', '']
+        for x in r:
+            out.append('- ' + json.dumps({k: v for k, v in x.items() if k != 'ts'}))
+        out.append('')
     r = [x for x in load('e173') if x.get('kind') != 'fallback']
     if r:
         out += ['## e173 transport choice (each row = mean over rounds)', '',
