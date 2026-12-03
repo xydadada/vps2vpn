@@ -2366,17 +2366,21 @@ class AirportFeatures(tu.Base):
             self.assertEqual(cores.limits(users), {slow['id']: 20.0})
         out = next(o for o in x['outbounds'] if o['tag'] == 'lim%d' % slow['id'])
         self.assertEqual(out['streamSettings']['sockopt']['mark'], 0x56000000 | slow['id'])
-        self.assertIn({'user': ['u%d' % slow['id']], 'outboundTag': 'lim%d' % slow['id']}, x['routing']['rules'])
+        self.assertIn({'user': ['u%d' % slow['id']], 'outboundTag': 'lim%d' % slow['id'], 'ruleTag': 'lim%d' % slow['id']},
+                      x['routing']['rules'])
         self.assertNotIn('u%d' % slow['id'], hy)
         self.assertIn('u%d' % fast['id'], hy)
         marks = {o['tag']: o.get('routing_mark') for o in tuic['outbounds']}
         self.assertEqual(marks['u%d' % slow['id']], 0x56000000 | slow['id'])
-        self.assertIsNone(marks['u%d' % fast['id']])
+        # every account is marked where limits work (#355): taking one on or off a limit then leaves the TUIC
+        # config alone; an account without a class of its own falls into the default one
+        self.assertEqual(marks['u%d' % fast['id']], 0x56000000 | fast['id'])
         # where limits cannot be enforced nothing changes (no marks, Hysteria for everyone)
         with mock.patch.object(cores.shaper, 'active', return_value=False):
             self.assertEqual(cores.limits(users), {})
             self.assertIn('u%d' % slow['id'], cores.hysteria_accounts(s, users).values())
             self.assertFalse(any(o['tag'].startswith('lim') for o in cores.xray_config(s, users)['outbounds']))
+            self.assertFalse(any('routing_mark' in o for o in cores.tuic_config(s, users)['outbounds']))
         with mock.patch('vps2vpn.shaper.active', return_value=True):
             self.assertNotIn('hy2', {n['type'] for n in subscription.nodes(db.settings(), db.user(slow['id']))})
             self.assertIn('hy2', {n['type'] for n in subscription.nodes(db.settings(), db.user(fast['id']))})
@@ -2552,10 +2556,11 @@ class AirportFeatures(tu.Base):
         self.assertIn('1.1.1.1', dict(policy)['+.example.cn'][0])
         self.assertIn('223.5.5.5', dict(policy)['+.a.example.cn'][0])
         dns = subscription.singbox(s, db.user(u['id']), 'https://203.0.113.9:8443')['dns']['rules']
-        self.assertEqual([r['server'] for r in dns], ['local', 'remote', 'local', 'local'])
+        # a name the proxy carries gets a fake address (A/AAAA) and other record types remotely (#356)
+        self.assertEqual([r['server'] for r in dns], ['local', 'fakeip', 'remote', 'local', 'local', 'local', 'fakeip'])
         self.assertEqual(dns[0]['domain_suffix'], ['a.example.cn'])
         self.assertTrue({'example.cn', 'googleapis.cn'} <= set(dns[1]['domain_suffix']))
-        self.assertIn('cdn-apple.com', dns[2]['domain_suffix'])         # the built-in direct list
+        self.assertIn('cdn-apple.com', dns[3]['domain_suffix'])         # the built-in direct list
         # audit 9 S9-02: a built-in direct domain the owner sends through the proxy is looked up remotely too
         db.set_settings(custom_proxy=['cdn-apple.com', 'x.mzstatic.com'], custom_direct=[])
         s = db.settings()

@@ -7,10 +7,24 @@ D-02  (HISTORY R-1) a server that offers IPv4 and IPv6 copies of its lines lets 
       family is faster (url-test) instead of always taking IPv4 first; without IPv6 copies: fallback as before
 D-03  Microsoft 365 (Office, Outlook, Teams) and iCloud go direct and are looked up by the Chinese resolver;
       personal OneDrive stays on the proxy; the owner's own proxy list still wins
+D-04  (#355) putting an account on a speed limit or taking it off changes the running Xray through its API
+      (outbound + tagged rule), resets only that account's connections, and restarts nobody; anything Xray
+      does not confirm restarts it as before
+D-05  (#355) TUIC: a limit change leaves its config alone (every account is marked where limits work); new or
+      restored accounts wait for a restart until nobody is on TUIC, at most TUIC_ADD_WAIT; a removal
+      restarts at once and takes the waiting accounts with it
+D-06  (#356) sing-box: names outside the Chinese lists get a fake address (no lookup through the tunnel before
+      connecting); a name in no list is looked up (remote, through the proxy) only right before cn-ip, so an
+      unknown Chinese site still goes direct (#353); local-network names and Windows' check get real ones
 (the live removal of an Xray account is in test_features.FewerRestarts, and end to end in e2e_local)
 """
 from tests import test_unit as tu          # sets VPS2VPN_ROOT / dev mode first
-from vps2vpn import db, subscription
+import json
+import os
+import time
+from unittest import mock
+
+from vps2vpn import cores, db, paths, subscription, system
 
 
 class LastIpListResolves(tu.Base):
@@ -154,3 +168,248 @@ class OfficeCloudDirect(tu.Base):
         plan = rules.route_plan(dict(db.settings(), custom_proxy=['icloud.com']))
         self.assertIn(('suffix', 'icloud.com', 'proxy'), plan)
         self.assertNotIn(('suffix', 'icloud.com', 'cn'), plan)
+
+
+def mk(name, **kv):
+    uid = db.add_user(name, 0)
+    if kv:
+        db.update_user(uid, **kv)
+    return db.user(uid)
+
+
+class LiveCores(tu.Base):
+    """A fake systemd and a fake `xray api` that keeps the limit tags it was given."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls, self.runs, self.ss_kills = [], [], []
+        self.running = {cores.XRAY_UNIT, cores.TUIC_UNIT}
+        self.xray_lims = set()                 # limit tags the fake Xray holds (rules and outbounds alike)
+        self.online = {}
+        self.tuic_online = set()
+        self.refuse = set()                    # api commands that fail
+
+        def systemctl(*a):
+            self.calls.append(a)
+            return mock.Mock(returncode=0, stdout='', stderr='')
+
+        def run(cmd, **kw):
+            self.runs.append(cmd)
+            ok = mock.Mock(returncode=0, stdout='{}', stderr='')
+            if cmd[0] == 'ss':
+                self.ss_kills.append(cmd)
+                return ok
+            sub = cmd[2] if len(cmd) > 2 else ''
+            if sub in self.refuse:
+                return mock.Mock(returncode=1, stdout='', stderr='refused')
+            args = [a for a in cmd[3:] if not a.startswith('-')]
+            if sub in ('rmrules', 'rmo'):
+                self.xray_lims.difference_update(args)
+            elif sub == 'ado':
+                with open(cmd[-1], encoding='utf-8') as f:
+                    self.xray_lims.update(o['tag'] for o in json.load(f)['outbounds'])
+            elif sub == 'lsrules':
+                ok.stdout = json.dumps({'rules': [{'tag': 'block'}] + [{'ruleTag': t, 'tag': t} for t in self.xray_lims]})
+            elif sub == 'lso':
+                ok.stdout = json.dumps({'outbounds': [{'tag': 'direct'}] + [{'tag': t} for t in self.xray_lims]})
+            elif sub == 'statsgetallonlineusers':
+                ok.stdout = json.dumps({'users': ['user>>>%s>>>online' % e for e in self.online]})
+            elif sub == 'statsonlineiplist':
+                e = cmd[cmd.index('-email') + 1]
+                ok.stdout = json.dumps({'ips': {ip: 1 for ip in self.online.get(e, [])}})
+            elif sub == 'adu':
+                ok.stdout = 'Added 1 user(s) in total.'
+            return ok
+        for patch in (mock.patch.object(system, 'systemctl', systemctl),
+                      mock.patch.object(system, 'unit_active', lambda unit: unit in self.running),
+                      mock.patch.object(system, 'port_hopping', lambda s: None),
+                      mock.patch.object(system, 'doh_servers', lambda max_age=86400: []),
+                      mock.patch.object(cores.subprocess, 'run', run),
+                      mock.patch.object(cores.shutil, 'which', lambda name: '/usr/bin/' + name),
+                      mock.patch.object(cores.shaper, 'active', lambda: True),
+                      mock.patch.object(cores.shaper, 'apply', lambda limits, *a, **k: True),
+                      mock.patch.object(cores._tuic, 'online', lambda s: set(self.tuic_online)),
+                      mock.patch.object(cores.paths, 'XRAY_BIN', os.path.abspath(__file__))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        cores._tuic_wait['since'] = None
+        self.addCleanup(lambda: cores._tuic_wait.update(since=None))
+
+    def write_old(self, s=None):
+        """The configs as the running cores loaded them, for the accounts as they are now."""
+        s = s or db.settings()
+        paths.ensure_dirs()
+        users = cores.active_users()
+        for path, conf in ((paths.XRAY_CONFIG, cores.xray_config(s, users)), (paths.TUIC_CONFIG, cores.tuic_config(s, users))):
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(json.dumps(conf, indent=2, ensure_ascii=False) + '\n')
+        self.xray_lims = {'lim%d' % uid for uid in cores.limits(users)}
+
+    def restarted(self):
+        return [a[1] for a in self.calls if a[0] == 'restart']
+
+    def api(self, sub):
+        return [c for c in self.runs if len(c) > 2 and c[2] == sub]
+
+
+class LimitsLive(LiveCores):
+    """D-04"""
+
+    def setUp(self):
+        super().setUp()
+        db.set_settings(setup_done=True, reality_enabled=True, hy2_enabled=False, tuic_enabled=True)
+
+    def test_limit_on_and_off_without_a_restart(self):
+        a, b = mk('a'), mk('b')
+        self.write_old()
+        db.update_user(b['id'], speed_mbps=5)
+        eb = 'u%d' % b['id']
+        self.online = {'u%d' % a['id']: ['198.51.100.7'], eb: ['203.0.113.5']}
+        cores.apply()
+        self.assertEqual(self.restarted(), [])                    # neither Xray nor TUIC
+        self.assertEqual(self.xray_lims, {'lim%d' % b['id']})
+        adrules = self.api('adrules')
+        self.assertEqual(len(adrules), 1)
+        self.assertIn('-append', adrules[0])                       # never replace the other rules
+        port = db.settings()['reality_port']
+        self.assertEqual(self.ss_kills, [['ss', '-K', '-tn', 'sport = :%d and ( dst 203.0.113.5 )' % port]])
+        # and off again
+        self.runs[:], self.ss_kills[:] = [], []
+        db.update_user(b['id'], speed_mbps=0)
+        cores.apply()
+        self.assertEqual(self.restarted(), [])
+        self.assertEqual(self.xray_lims, set())
+        rm = [c[2] for c in self.runs if len(c) > 2 and c[2] in ('rmrules', 'rmo')]
+        self.assertEqual(rm, ['rmrules', 'rmo'])                   # the rule before its outbound
+        self.assertEqual(len(self.ss_kills), 1)
+
+    def test_unconfirmed_change_restarts(self):
+        for why in ('ado', 'adrules', 'lsrules'):
+            for u in db.users():
+                db.delete_user(u['id'])
+            self.calls[:] = []
+            mk('a'), mk('b')
+            b = db.users()[-1]
+            self.write_old()
+            self.refuse = {why}
+            db.update_user(b['id'], speed_mbps=5)
+            cores.apply()
+            self.assertIn(cores.XRAY_UNIT, self.restarted(), why)
+            self.assertNotIn(cores.TUIC_UNIT, self.restarted(), why)
+
+    def test_old_rules_without_a_tag_restart_once(self):
+        b = mk('b', speed_mbps=5)
+        self.write_old()
+        with open(paths.XRAY_CONFIG, encoding='utf-8') as f:
+            old = json.load(f)
+        for r in old['routing']['rules']:
+            r.pop('ruleTag', None)
+        self.assertIsNone(cores.xray_diff(old, cores.xray_config(db.settings(), cores.active_users())))
+        self.assertTrue(b)
+
+
+class TuicWaits(LiveCores):
+    """D-05"""
+
+    def setUp(self):
+        super().setUp()
+        db.set_settings(setup_done=True, reality_enabled=False, hy2_enabled=False, tuic_enabled=True)
+        self.a = mk('a')
+        self.write_old()
+
+    def test_added_account_waits_while_someone_is_on_tuic(self):
+        self.tuic_online = {'u%d' % self.a['id']}
+        mk('new')
+        cores.apply()
+        self.assertEqual(self.restarted(), [])
+        self.assertIsNotNone(cores._tuic_wait['since'])
+        self.assertFalse(cores.tuic_wait_over())
+        self.assertFalse(cores.restart_pending())                # the scheduler does not apply at once
+        cores.apply()                                              # nothing changed: still waiting
+        self.assertEqual(self.restarted(), [])
+        # nobody on TUIC any more: due now, and the restart clears the wait
+        self.tuic_online = set()
+        self.assertTrue(cores.tuic_wait_over())
+        cores.apply()
+        self.assertEqual(self.restarted(), [cores.TUIC_UNIT])
+        self.assertIsNone(cores._tuic_wait['since'])
+        self.assertFalse(os.path.exists(cores._tuic_wait_file()))
+
+    def test_longest_wait(self):
+        self.tuic_online = {'u%d' % self.a['id']}
+        mk('new')
+        cores.apply()
+        self.assertFalse(cores.tuic_wait_over())
+        cores._tuic_wait['since'] = time.time() - cores.TUIC_ADD_WAIT - 1
+        self.assertTrue(cores.tuic_wait_over())
+        cores.apply()
+        self.assertEqual(self.restarted(), [cores.TUIC_UNIT])
+
+    def test_nobody_on_tuic_restarts_at_once(self):
+        mk('new')
+        cores.apply()
+        self.assertEqual(self.restarted(), [cores.TUIC_UNIT])
+        self.assertIsNone(cores._tuic_wait['since'])
+
+    def test_removal_restarts_at_once_with_the_waiting_ones(self):
+        self.tuic_online = {'u%d' % self.a['id']}
+        mk('new')
+        cores.apply()
+        self.assertEqual(self.restarted(), [])
+        b = db.users()[-1]
+        db.update_user(self.a['id'], enabled=0)
+        cores.apply()
+        self.assertEqual(self.restarted(), [cores.TUIC_UNIT])
+        self.assertIsNone(cores._tuic_wait['since'])
+        with open(paths.TUIC_CONFIG, encoding='utf-8') as f:
+            self.assertEqual([u['name'] for u in json.load(f)['inbounds'][0]['users']], ['u%d' % b['id']])
+
+    def test_wait_survives_a_panel_restart(self):
+        self.tuic_online = {'u%d' % self.a['id']}
+        mk('new')
+        cores.apply()
+        since = cores._tuic_wait['since']
+        cores._tuic_wait['since'] = None                          # a new panel process
+        self.assertEqual(cores._tuic_wait_on_disk(), since)
+
+    def test_limit_change_leaves_tuic_alone(self):
+        self.tuic_online = {'u%d' % self.a['id']}
+        db.update_user(self.a['id'], speed_mbps=3)
+        self.assertEqual(cores.apply(), [])                       # no config changed at all
+        self.assertEqual(self.restarted(), [])
+
+
+class SingboxFakeIp(tu.Base):
+    """D-06 (checked by hand with sing-box 1.14.4: fake address -> domain restored -> proxy; unknown name ->
+    resolve(remote) -> cn-ip -> direct)"""
+
+    def conf(self, **kv):
+        db.set_settings(setup_done=True, reality_enabled=True, public_host='192.0.2.1', **kv)
+        return subscription.singbox(db.settings(), db.user(db.add_user('f%d' % len(db.users()))), 'https://192.0.2.1:8443')
+
+    def test_fake_addresses(self):
+        c = self.conf()
+        fake = [x for x in c['dns']['servers'] if x['type'] == 'fakeip']
+        self.assertEqual(fake, [{'type': 'fakeip', 'tag': 'fakeip', 'inet4_range': '198.18.0.0/15',
+                                 'inet6_range': 'fc00::/18'}])
+        self.assertTrue(c['experimental']['cache_file']['store_fakeip'])
+        rules_ = c['dns']['rules']
+        self.assertEqual(rules_[-1], {'query_type': ['A', 'AAAA'], 'server': 'fakeip'})
+        self.assertEqual(rules_[-2]['server'], 'local')
+        self.assertIn('msftconnecttest.com', rules_[-2]['domain_suffix'])
+        self.assertEqual(rules_[-3], {'rule_set': ['private', 'cn', 'cn-download', 'steam-cn', 'apple-cn', 'microsoft-cn'],
+                                      'server': 'local'})
+        self.assertEqual(c['dns']['final'], 'remote')
+        # a named foreign domain: fake address for A/AAAA, other record types through the proxy
+        i = next(i for i, r in enumerate(rules_) if 'googleapis.cn' in r.get('domain_suffix', []))
+        self.assertEqual((rules_[i]['server'], rules_[i]['query_type']), ('fakeip', ['A', 'AAAA']))
+        self.assertEqual(rules_[i + 1]['server'], 'remote')
+        self.assertIn('googleapis.cn', rules_[i + 1]['domain_suffix'])
+        # Chinese names named in the plan keep the Chinese resolver
+        self.assertTrue(any(r['server'] == 'local' and 'outlook.com' in r.get('domain_suffix', []) for r in rules_))
+
+    def test_unknown_names_resolved_right_before_cn_ip(self):
+        route = self.conf()['route']['rules']
+        i = next(i for i, r in enumerate(route) if r.get('rule_set') == 'cn-ip')
+        self.assertEqual(route[i - 1], {'action': 'resolve', 'server': 'remote'})
+        self.assertEqual(sum(1 for r in route if r.get('action') == 'resolve'), 1)
