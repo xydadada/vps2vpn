@@ -320,10 +320,10 @@ bash "$(ls -d /var/lib/vps2vpn/upgrade-snapshots/*-v*/ | tail -1)restore.sh"   #
 
   它不会关掉两步验证。
 
-- **丢了验证器手机**：没有备用恢复码，也没有专门的命令。可以用下面这行直接关掉两步验证，立即生效：
+- **丢了验证器手机**：没有备用恢复码。运行下面这行，立即关掉两步验证（所有已登录的浏览器都会退出）：
 
   ```bash
-  PYTHONPATH=/usr/local/lib/vps2vpn/app python3 -c "from vps2vpn import db; db.set_settings(admin_totp='')"
+  vps2vpn disable-2fa
   ```
 
   然后用密码登录，在「登录安全」里重新开启。（两步验证保护的是网页登录；能以 root 登录服务器的人本来就能管一切。）
@@ -448,7 +448,8 @@ vps2vpn rules             # 立即更新分流规则镜像
 vps2vpn sysctl            # 看本机会被设成什么内核参数
 vps2vpn doctor            # 一键体检（和面板里的一样），--json 输出机器可读结果
 vps2vpn bench             # 测服务器本身的网速（--quick 测得短一些）
-vps2vpn backup            # 立即备份一次（自动备份在 /var/lib/vps2vpn/backups）
+vps2vpn backup            # 立即备份一次，单独一个文件，不会被每天的自动备份覆盖（都在 /var/lib/vps2vpn/backups）
+vps2vpn disable-2fa       # 丢了验证器手机时关掉两步验证
 ```
 
 卸载（保留数据；最后加 `--purge` 连数据一起删）：
@@ -554,7 +555,7 @@ Health & upkeep → Telegram alerts: create a bot with @BotFather, paste the tok
 - *Traffic*: upload + download per user, counted by the proxy cores every 20 s; joined servers report into the same quota. The server's monthly figure is the network card total and is closer to the provider's bill.
 - *AI check*: tests claude.ai, the Claude API, ChatGPT and Gemini from the server (panel, Telegram `/ai`, daily). A hint, not a promise about account bans.
 - *Forgot the admin password*: `vps2vpn reset-password` (as root; `--username` also renames; signs out every session; leaves 2FA on).
-- *Lost the 2FA phone*: there is no recovery code or command. As root: `PYTHONPATH=/usr/local/lib/vps2vpn/app python3 -c "from vps2vpn import db; db.set_settings(admin_totp='')"`, then log in with the password and enrol again.
+- *Lost the 2FA phone*: there is no recovery code. As root: `vps2vpn disable-2fa` (signs out every session), then log in with the password and enrol again.
 
 ### Tested
 

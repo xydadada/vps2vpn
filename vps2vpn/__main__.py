@@ -223,6 +223,17 @@ def cmd_reset_password(a):
     print('password changed, all sessions logged out')
 
 
+def cmd_disable_2fa(a):
+    # For a lost authenticator phone: as turning it off in the panel, every session ends and the password
+    # alone signs in again (whoever is root on the server could change everything anyway).
+    if not db.settings()['admin_totp']:
+        print('two-step sign-in is already off')
+        return
+    db.set_settings(admin_totp='', admin_totp_step=0)
+    db.end_all_sessions()
+    print('two-step sign-in turned off, all sessions logged out; sign in with the password and turn it on again')
+
+
 def cmd_rules(a):
     print('updated %d rule files' % rules.refresh())
 
@@ -287,6 +298,7 @@ def main(argv=None):
     x.add_argument('--username')
     x.add_argument('--password')
     x.set_defaults(fn=cmd_reset_password)
+    sub.add_parser('disable-2fa', help='turn off two-step sign-in (lost authenticator)').set_defaults(fn=cmd_disable_2fa)
     sub.add_parser('rules', help='refresh the routing rule mirror').set_defaults(fn=cmd_rules)
     x = sub.add_parser('cert', help='get a Let\'s Encrypt certificate now')
     x.add_argument('--staging', action='store_true')
