@@ -28,6 +28,9 @@
 - Telegram: accounts that end together with the account that invited them are named in its expiry reminder instead of one message each; and after a top-up is approved (or the quota raised), running out again is reported again, even the same day (#362).
   Telegram：和邀请人同一天到期的被邀请账号，写进邀请人那条到期提醒里，不再一人一条；批准加流量（或调高额度）后又用完，当天也会再提醒一次（#362）。
 
+- Member page: a paused or expired account, or one with less than 0.1 GB left to share, sees why it cannot create an invite code instead of a form that could only fail.
+  成员页：账号停用、到期，或可分出的额度不足 0.1 GB 时，直接说明为什么不能生成邀请码，不再显示一个提交了只会报错的表单。
+
 ## 0.2.55
 
 - The cores can no longer open connections to private or special addresses (kernel rule `inet vps2vpn_egress`, loaded at boot, shown in `vps2vpn doctor`), so a camouflage domain that later resolves to an internal address cannot be used to reach it (#313).
