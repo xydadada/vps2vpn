@@ -44,6 +44,9 @@
 - Firewall: ports the panel opens in ufw or firewalld are now its own (ufw rules tagged `vps2vpn`, a firewalld service `vps2vpn`), so a port a line moved away from is closed again and uninstalling removes them; ports the owner allowed are never touched. Restoring a backup opens the backup's ports on this server too (#364).
   防火墙：面板在 ufw / firewalld 里开的端口现在带自己的标记（ufw 规则注释 `vps2vpn`，firewalld 用单独的 `vps2vpn` 服务），换端口后旧端口会关掉，卸载时也会删掉；管理员自己放行的端口不动。恢复备份时也会在这台服务器上放行备份里的端口（#364）。
 
+- A paused account's subscription asks apps to refresh it every hour instead of every 12 hours, so after a top-up, the monthly reset or a new date the member's apps get their lines back within an hour without a manual refresh. A device pause tells the member it ends by itself instead of "contact the admin" (#366).
+  停用中的账号，订阅里让客户端每小时更新一次（以前和正常账号一样 12 小时），批准加流量、月重置或延期后，成员的软件一小时内就能恢复线路，不用手动更新订阅。设备超限暂停时提示「几分钟后自动恢复」，不再写「请联系管理员」（#366）。
+
 ## 0.2.55
 
 - The cores can no longer open connections to private or special addresses (kernel rule `inet vps2vpn_egress`, loaded at boot, shown in `vps2vpn doctor`), so a camouflage domain that later resolves to an internal address cannot be used to reach it (#313).

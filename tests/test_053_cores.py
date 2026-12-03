@@ -128,6 +128,8 @@ class CertDriftAndWatchdog(tu.Base):
                     mock.patch.object(jobs.cluster, 'sync_soon'), \
                     mock.patch.object(sched, 'in_background'), \
                     mock.patch.object(sched, 'due', side_effect=lambda name, every: name == 'watchdog'):
+                # in_background: the watchdog's DNS check (#357) would probe the real DoH resolvers in a thread
+                # and, where they answer (CI has a network), mark an apply owed while the second tick runs
                 sched.tick()
                 self.assertTrue(sched.apply_owed)
                 apply_mock.assert_not_called()
