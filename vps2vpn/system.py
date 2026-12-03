@@ -392,27 +392,10 @@ def open_firewall(s, startup=False, failed=None):
     try:
         if shutil.which('ufw') and 'Status: active' in run(['ufw', 'status']).stdout:
             if not startup:
-                for proto, port in needed_ports(s):
-                    label = 'ufw %s/%s' % (port, proto)
-                    try:
-                        r = run(['ufw', 'allow', '%s/%s' % (port.replace('-', ':'), proto)])
-                        (done if r.returncode == 0 else fail).append(label)
-                    except (OSError, ValueError, subprocess.SubprocessError):
-                        fail.append(label)
+                _ufw_open(s, done, fail)
         elif shutil.which('firewall-cmd') and run(['firewall-cmd', '--state']).stdout.strip() == 'running':
             if not startup:
-                for proto, port in needed_ports(s):
-                    label = 'firewalld %s/%s' % (port, proto)
-                    try:
-                        r = run(['firewall-cmd', '--permanent', '--add-port=%s/%s' % (port, proto)])
-                        (done if r.returncode == 0 else fail).append(label)
-                    except (OSError, ValueError, subprocess.SubprocessError):
-                        fail.append(label)
-                try:
-                    if run(['firewall-cmd', '--reload']).returncode != 0:
-                        fail.append('firewalld reload')
-                except (OSError, ValueError, subprocess.SubprocessError):
-                    fail.append('firewalld reload')
+                _firewalld_open(s, done, fail)
         else:
             for tool in ('iptables', 'ip6tables'):
                 done += _iptables_open(tool, s, failed=fail)
@@ -422,6 +405,97 @@ def open_firewall(s, startup=False, failed=None):
 
 
 IPT_TAG = 'vps2vpn'                 # comment on every iptables rule we add, so we can find and remove ours
+
+
+FW_SERVICE = 'vps2vpn'              # firewalld service holding our ports (one place to change or remove them)
+_UFW_RULE = re.compile(r"ufw allow (\d+(?::\d+)?/(?:tcp|udp))(?: comment '([^']*)')?")
+
+
+def _ufw_added():
+    """{'443/tcp': comment} of the plain allow rules in ufw, or None when this ufw cannot list them."""
+    try:
+        r = run(['ufw', 'show', 'added'])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    out = {}
+    for line in (r.stdout or '').splitlines():
+        m = _UFW_RULE.fullmatch(line.strip())
+        if m:
+            out[m.group(1)] = m.group(2) or ''
+    return out
+
+
+def _ufw_open(s, done, fail):
+    """Allow our ports in ufw, tagged with our comment, and delete the tagged ones no longer used (a line moved
+    to another port, a protocol switched off). A port the owner allowed already is left as the owner's: never
+    tagged, so never deleted. Rules from versions before the tag cannot be told apart and stay."""
+    have = _ufw_added()
+    want = {}
+    for proto, port in needed_ports(s):
+        want['%s/%s' % (port.replace('-', ':'), proto)] = 'ufw %s/%s' % (port, proto)
+    for spec, label in want.items():
+        if have is not None and spec in have:
+            done.append(label)
+            continue
+        try:
+            r = run(['ufw', 'allow', spec] + (['comment', IPT_TAG] if have is not None else []))
+            (done if r.returncode == 0 else fail).append(label)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            fail.append(label)
+    for spec, comment in (have or {}).items():
+        if comment == IPT_TAG and spec not in want:
+            try:
+                run(['ufw', 'delete', 'allow', spec])
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+
+
+def _firewalld_open(s, done, fail):
+    """Our ports live in a firewalld service of their own, so a port we stop using is removed from it and the
+    uninstaller removes the service. Where the service cannot be made (a firewalld too old), ports are added to
+    the zone as before."""
+    fc = lambda *a: run(['firewall-cmd', '--permanent'] + list(a))
+    try:
+        svc = fc('--info-service=' + FW_SERVICE).returncode == 0 or fc('--new-service=' + FW_SERVICE).returncode == 0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        svc = False
+    want = ['%s/%s' % (port, proto) for proto, port in needed_ports(s)]
+    have = []
+    if svc:
+        try:
+            r = fc('--service=' + FW_SERVICE, '--get-ports')
+            have = (r.stdout or '').split() if r.returncode == 0 else []
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    for spec in want:
+        label = 'firewalld ' + spec
+        if spec in have:
+            done.append(label)
+            continue
+        try:
+            r = fc('--service=' + FW_SERVICE, '--add-port=' + spec) if svc else fc('--add-port=' + spec)
+            (done if r.returncode == 0 else fail).append(label)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            fail.append(label)
+    for spec in have:
+        if spec not in want:
+            try:
+                fc('--service=' + FW_SERVICE, '--remove-port=' + spec)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+    if svc:
+        try:
+            if fc('--query-service=' + FW_SERVICE).returncode != 0 and fc('--add-service=' + FW_SERVICE).returncode != 0:
+                fail.append('firewalld service')
+        except (OSError, ValueError, subprocess.SubprocessError):
+            fail.append('firewalld service')
+    try:
+        if run(['firewall-cmd', '--reload']).returncode != 0:
+            fail.append('firewalld reload')
+    except (OSError, ValueError, subprocess.SubprocessError):
+        fail.append('firewalld reload')
 
 
 def _iptables_blocks(listing):
