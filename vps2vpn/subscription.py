@@ -8,7 +8,7 @@ import re
 import time
 import urllib.parse
 
-from . import certs, db, rules, system
+from . import certs, clock, db, rules, system
 
 GROUP_NAMES = {
     'zh': {'proxy': '节点选择', 'auto': '自动选择', 'ai': 'AI服务', 'cn': '国内服务', 'final': '漏网之鱼'},
@@ -253,7 +253,7 @@ def warning_text(u, quota_gb=None, now=None):
     exp = int(u.get('expire_at') or 0)
     if exp and now < exp <= now + WARN_DAYS * 86400:
         days = max(1, int(-(-(exp - now) // 86400)))          # 1.2 days left reads "2 days"
-        date = time.strftime('%Y-%m-%d', time.localtime(exp))
+        date = clock.date_of(exp)          # the panel's time zone, as the member page and the panel show it
         parts.append(('%d 天后到期（%s）' % (days, date), 'expires in %d day(s) on %s' % (days, date)))
     quota = u.get('quota_gb') if quota_gb is None else quota_gb
     if u.get('throttled') and u.get('throttle_mbps'):

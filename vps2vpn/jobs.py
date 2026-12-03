@@ -238,6 +238,12 @@ def _enforce_current(now, main_slow, defer):
                         switch(u, enabled=1, disabled_reason=''):
                     defer(log, 're-enabled %s' % u['name'])
                     pass_changed = True
+                elif not u['enabled'] and u['disabled_reason'] in ('quota', 'expired') and reason and \
+                        reason != u['disabled_reason'] and switch(u, enabled=0, disabled_reason=reason):
+                    # Still paused, but for the other reason now: moved the end date of an account that is also out
+                    # of quota, or a quota-paused one that expired and then had its monthly reset. The old reason
+                    # would tell the member to ask for data (or the owner to move a date) that cannot help.
+                    defer(log, '%s still paused, now: %s' % (u['name'], reason))
             if pass_changed:
                 changed = True
             else:
@@ -330,12 +336,13 @@ def renew_days_left(s, now=None):
     if not s.get('vps_renew_at'):
         return None
     try:
-        due = time.mktime(time.strptime(s['vps_renew_at'], '%Y-%m-%d'))
-    except ValueError:
+        due = datetime.datetime.strptime(s['vps_renew_at'], '%Y-%m-%d').date()
+    except (TypeError, ValueError):
         return None
-    today = time.localtime(now or time.time())
-    start = time.mktime((today.tm_year, today.tm_mon, today.tm_mday, 0, 0, 0, 0, 0, -1))
-    return int(round((due - start) / 86400))
+    # Calendar days in the panel's time zone (Settings), like every other date the owner types in: on a server
+    # running on UTC, "today" otherwise turned over at 08:00 in China and the reminder came a day late or early.
+    today = clock.local(now or time.time())
+    return (due - datetime.date(today.tm_year, today.tm_mon, today.tm_mday)).days
 
 
 def renew_reminder(s, now=None):

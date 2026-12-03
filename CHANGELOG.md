@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- An account paused by the quota pass now shows why it is paused *now*: an expired account given a new date while out of quota says "quota used up" (it used to keep saying "expired"), and a quota-paused account that expires says "expired" after its monthly reset (it used to keep saying "quota used up", so the member asked for data that could not help).
+  自动暂停的账号显示当前的原因：到期后改了日期但流量已用完，显示「流量已用完」（以前一直显示「已到期」）；流量用完后又到期的账号，月重置后显示「已到期」（以前一直显示「流量已用完」，成员会去申请流量，批了也没用）。
+- The "expires on" notice in the apps and the VPS renewal reminders use the panel's time zone (Settings), like the rest of the panel.
+  客户端里的「X 天后到期（日期）」提示和服务器续费提醒按面板设置的时区算日期，和面板其他地方一致。
+- A negative quota (account form, bulk "set quota") is refused instead of being stored as 0, which means unlimited.
+  负数流量上限（账号表单、批量设置额度）直接拒绝，不再被存成 0（不限量）。
+- An account registered with a member's invite code takes the member's device limit, as it already took the member's servers and speed limits.
+  用成员邀请码注册的账号继承邀请人的同时在线设备上限（和已经继承的服务器、限速一样）。
+
 ## 0.2.55
 
 - The cores can no longer open connections to private or special addresses (kernel rule `inet vps2vpn_egress`, loaded at boot, shown in `vps2vpn doctor`), so a camouflage domain that later resolves to an internal address cannot be used to reach it (#313).

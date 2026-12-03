@@ -1701,6 +1701,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json({'error': 'unknown action'}, 400)
         if action in ('extend', 'add_gb') and value <= 0:
             return self.json({'error': 'invalid number'}, 400)
+        if action == 'set_quota' and value < 0:          # max(0, -5) would make every chosen account unlimited
+            return self.json({'error': 'invalid number'}, 400)
         reset_ids = []
         with db.transaction():
             now = int(time.time())
@@ -1766,7 +1768,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if u['quota_gb']:      # unlimited stays unlimited
                         db.update_user(uid, quota_gb=u['quota_gb'] + value)
                 elif action == 'set_quota':
-                    db.update_user(uid, quota_gb=max(0.0, value))
+                    db.update_user(uid, quota_gb=value)
         # Alert receipts include an in-memory cache: change them only after commit.
         for uid in reset_ids:
             jobs.forget_quota_alerts(uid)
@@ -2588,7 +2590,9 @@ def user_fields(d):
             q = number(d['quota_gb'])
             if not math.isfinite(q) or q > 1e6:     # max(0, nan) would quietly mean "unlimited"
                 return 'invalid number'
-            out['quota_gb'] = max(0.0, q)
+            if q < 0:                                # -5 typed for 5 would be 0 = unlimited, not 5 GB
+                return 'quota must be 0 (unlimited) or more'
+            out['quota_gb'] = q
         if 'expire_at' in d:
             expiry = number(d['expire_at'], True)
             if expiry > MAX_ACCOUNT_EXPIRE_AT:
