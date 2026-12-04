@@ -520,9 +520,10 @@ def user_by_name(name):
 
 
 def local_day(now=None):
-    """Host-local YYYY-MM-DD, matching the daily bucket keys written by add_traffic_many."""
-    ts = time.time() if now is None else now
-    return time.strftime('%Y-%m-%d', time.localtime(ts))
+    """YYYY-MM-DD in the panel's time zone (the server's clock when none is set), matching the daily bucket keys
+    written by add_traffic_many: "today" and the charts turn over at the owner's midnight, like every other date."""
+    from . import clock
+    return clock.strftime('%Y-%m-%d', time.time() if now is None else now)
 
 
 def user_traffic(uid, days=30):
@@ -531,7 +532,7 @@ def user_traffic(uid, days=30):
 
 
 def traffic_by_user(days=30):
-    since = time.strftime('%Y-%m-%d', time.localtime(time.time() - days * 86400))
+    since = local_day(time.time() - days * 86400)
     return {r['user_id']: (r['up'], r['down']) for r in
             q('SELECT user_id, SUM(up) up, SUM(down) down FROM traffic WHERE day>=? GROUP BY user_id', (since,))}
 

@@ -71,7 +71,7 @@ const ERR_ZH=[
  [/^name: 2-32/,'用户名 2–32 位，只能用字母、数字、汉字和 . _ -'],[/^that name is taken/,'这个名字已经有人用了，换一个吧'],[/^name already used/,'这个名字已经有人用了'],
  [/^name required/,'请填写名字'],[/^password: (\d+) to 128/,(m,a)=>'密码 '+a+'–128 位'],[/^password must be at least 8/,'密码至少 8 位'],
  [/^invite code is wrong, used up or expired/,'邀请码不对、已用完或已过期'],[/^the person who invited you can no longer invite/,'邀请你的人现在不能再邀请了，这个邀请码作废'],
- [/^the inviter's quota has run short/,'邀请人的额度不够了，这个邀请码作废'],[/^no such account/,'账号不存在'],[/^no such user/,'没有这个用户'],
+ [/^the inviter's quota has run short/,'邀请人的额度不够了，这个邀请码作废'],[/^member invite codes are switched off/,'管理员已关闭会员邀请，这个邀请码作废'],[/^no such account/,'账号不存在'],[/^no such user/,'没有这个用户'],
  [/^no such server/,'没有这台服务器'],[/^unknown line/,'不支持的协议'],[/^already set up/,'已经完成初始化'],[/^bad setup link/,'设置链接无效或已过期'],
  [/^date must look like/,'日期格式不对，请填类似 2026-12-31'],[/^version must look like/,'版本号格式不对，请填类似 1.2.3'],
  [/^download link must start with/,'下载链接必须以 http:// 或 https:// 开头'],[/^masquerade must be/,'伪装地址必须是公开的 https:// 链接'],

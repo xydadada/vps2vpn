@@ -103,3 +103,55 @@ class MonitorUnmeasured(tu.Base):
         with mock.patch.object(monitor, 'history', return_value=hist):
             row = monitor.summary(now)['sites'][0]['v4']
         self.assertEqual((row['uptime'], row['spark']), (1.0, [100]))
+
+
+class Hy2RotationKicks(tu.Base):
+    def test_new_password_gives_a_new_stats_id_and_old_one_is_a_stray(self):
+        from vps2vpn import cores, hy2auth
+        uid = db.add_user('leaky')
+        before = cores.hy2_stat_id(db.user(uid))
+        db.rotate_user(uid)
+        after = cores.hy2_stat_id(db.user(uid))
+        self.assertNotEqual(before, after)
+        self.assertEqual((cores._stat_uid(before), cores._stat_uid(after)), (uid, uid))
+        self.assertIsNone(cores._stat_uid('u%d.zz' % uid))
+        online = {before: 1, after: 1, 'u%d' % uid: 1, 'u999': 1}
+        with mock.patch.object(hy2auth, 'accounts', return_value={'x': after}), \
+                mock.patch.object(cores.urllib.request, 'urlopen') as op:
+            op.return_value.__enter__.return_value.read.return_value = __import__('json').dumps(online).encode()
+            kicked = cores.hy2_kick_strays(db.settings())
+        # the old password's id is kicked; a bare pre-upgrade id of a still-allowed account stays
+        self.assertEqual(kicked, sorted([before, 'u999']))
+
+
+class AdminRotate(tu.Base):
+    def test_admin_new_link_ends_a_password_set_through_the_old_link(self):
+        uid = db.add_user('victim')
+        db.update_user(uid, login_hash='x', login_by_link=1)
+        self.assertTrue(db.rotate_user(uid, by_link=True))
+        self.assertEqual(db.user(uid)['login_hash'], '')
+        src = open(os.path.join(os.path.dirname(db.__file__), 'web.py'), encoding='utf-8').read()
+        self.assertNotIn('db.rotate_user(uid)\n', src)        # both admin paths pass by_link=True
+
+
+class InvitesSwitchedOff(tu.Base):
+    def test_member_code_is_void_while_member_invites_are_off(self):
+        from vps2vpn import members
+        inviter = db.add_user('host', 100)
+        inv = {'kind': 'member', 'inviter': inviter, 'status': 'unused', 'valid_until': time.time() + 3600,
+               'uses': 0, 'max_uses': 1, 'quota_gb': 10}
+        with mock.patch.object(members, '_live', return_value=True), \
+                mock.patch.object(members, '_room', return_value=50.0):
+            self.assertFalse(members.void_code(inv))
+            db.set_settings(member_invites=False)
+            self.assertTrue(members.void_code(inv))
+
+
+class TrafficDayZone(tu.Base):
+    def test_local_day_uses_the_panel_time_zone(self):
+        from vps2vpn import clock
+        db.set_settings(time_zone='UTC+8')
+        clock.forget()
+        self.addCleanup(clock.forget)
+        ts = 1767225600 - 3600            # 2025-12-31 23:00 UTC = 2026-01-01 07:00 in UTC+8
+        self.assertEqual(db.local_day(ts), '2026-01-01')

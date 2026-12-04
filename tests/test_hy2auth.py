@@ -36,7 +36,7 @@ class Hy2Accounts(tu.Base):
         changed = cores.write_configs()
         self.assertNotIn(paths.HY2_CONFIG, changed)              # a new account: no Hysteria restart
         self.assertIn(paths.HY2_ACCOUNTS, changed)
-        self.assertEqual(hy2auth.check('u%d:%s' % (b, db.user(b)['hy2_pass'])), 'u%d' % b)
+        self.assertEqual(hy2auth.check('u%d:%s' % (b, db.user(b)['hy2_pass'])), cores.hy2_stat_id(db.user(b)))
         db.update_user(b, enabled=0, disabled_reason='quota')
         changed = cores.write_configs()
         self.assertEqual(changed, [paths.HY2_ACCOUNTS])
@@ -57,7 +57,7 @@ class Hy2Accounts(tu.Base):
         auth = 'u%d:%s' % (self.a['id'], self.a['hy2_pass'])
         self.assertIsNone(hy2auth.check(auth))
         cores.write_configs()
-        self.assertEqual(hy2auth.check(auth), 'u%d' % self.a['id'])
+        self.assertEqual(hy2auth.check(auth), cores.hy2_stat_id(db.user(self.a['id'])))
         paths.write_atomic(paths.HY2_ACCOUNTS, '{"accounts": [1, 2]}')
         self.assertIsNone(hy2auth.check(auth))
         self.assertIsNone(hy2auth.check(''))
@@ -83,7 +83,7 @@ class Hy2Accounts(tu.Base):
         good = json.dumps({'addr': '198.51.100.9:4433', 'auth': 'u%d:%s' % (self.a['id'], self.a['hy2_pass']),
                            'tx': 0})
         code, body = post(path, good)
-        self.assertEqual((code, json.loads(body)), (200, {'ok': True, 'id': 'u%d' % self.a['id']}))
+        self.assertEqual((code, json.loads(body)), (200, {'ok': True, 'id': cores.hy2_stat_id(db.user(self.a['id']))}))
         code, body = post(path, json.dumps({'addr': '198.51.100.9:4433', 'auth': 'u1:wrong', 'tx': 0}))
         self.assertEqual((code, json.loads(body)), (200, {'ok': False, 'id': ''}))
         self.assertEqual(post('/auth/not-the-secret', good)[0], 404)
