@@ -10,6 +10,7 @@ By default, measurements use public test endpoints over HTTPS:
 import base64
 import http.client
 import os
+import socket
 import statistics
 import threading
 import time
@@ -155,7 +156,8 @@ def download(proxy=None, streams=1, seconds=10, size=50 << 20, timeout=15, diagn
                                 measured[0] += len(b)
             except (OSError, http.client.HTTPException) as exc:
                 reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-                if time.perf_counter() >= stop and isinstance(reason, TimeoutError):
+                # socket.timeout is TimeoutError only from Python 3.10 on (Ubuntu 20.04 runs 3.8)
+                if time.perf_counter() >= stop and isinstance(reason, (TimeoutError, socket.timeout)):
                     return
                 if retries and time.perf_counter() < stop:
                     retries -= 1
