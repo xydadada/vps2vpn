@@ -873,12 +873,15 @@ class Abuse(tu.Base):
             {'auth': 'u' + '9' * 5000, 'req_addr': 'wrong.example:443'},
             {'auth': 'u2', 'req_addr': 'wrong.example:' + '8' * 5000},
             {'auth': 'u7', 'req_addr': 'valid.example:443'},
+            {'auth': 'u7.0123abcd', 'req_addr': 'valid.example:443'},     # tagged id (cores.hy2_stat_id)
+            {'auth': 'u3.nothex!', 'req_addr': 'wrong.example:443'},
         ]
         with unittest.mock.patch.object(abuse, '_hy2_streams', return_value=records), \
              unittest.mock.patch.object(abuse.cores, 'online_detail', return_value={}):
             report = abuse.scan(s)
-        self.assertEqual(report[7]['streams'], 1)
+        self.assertEqual(report[7]['streams'], 2)
         self.assertEqual(report[7]['targets'], 1)
+        self.assertNotIn(3, report)
         self.assertEqual(abuse.latest()['coverage'], ['hy2'])
 
     def test_invalid_tuic_container_does_not_drop_valid_hysteria(self):
@@ -1532,9 +1535,24 @@ class Shadowrocket(tu.Base):
         self.assertIn(',no-resolve', conf)
         self.assertTrue(conf.rstrip().splitlines()[-1].startswith('FINAL,'))
         self.assertIn('update-url = https://example.org:8443/s/x?format=shadowrocket', conf)
-        db.set_settings(hy2_obfs='secret')
+        db.set_settings(hy2_obfs='se=cr+et')
         conf = subscription.shadowrocket(db.settings(), u, 'https://e.org')
-        self.assertNotIn('hysteria2,', conf)                      # salamander is not expressible there
+        hy = [l for l in conf.splitlines() if ' = hysteria2,' in l]
+        self.assertEqual(len(hy), 1)                              # salamander kept, not the node dropped (#283)
+        self.assertIn(', obfsParam=se=cr+et, ', hy[0])
+        self.assertIn('auth=', hy[0])
+
+    def test_hysteria_only_salamander_server_still_has_a_node(self):
+        db.set_settings(hy2_obfs='k3y-Ok', reality_enabled=False, tuic_enabled=False)
+        conf = subscription.shadowrocket(db.settings(), mk('hy', 10), 'https://e.org')
+        self.assertIn('obfsParam=k3y-Ok', conf)
+        self.assertNotIn('FINAL,REJECT', conf)
+
+    def test_unsafe_obfs_from_a_backup_drops_only_that_node(self):
+        n = {'type': 'hy2', 'name': 'H', 'server': '192.0.2.10', 'port': 443, 'password': 'u1:p', 'sni': 'e.org',
+             'pin': '', 'obfs': 'a,b\n[Proxy]', 'group': 'g'}
+        self.assertIsNone(subscription.shadowrocket_proxy(n))
+        self.assertIn('obfsParam=ok', subscription.shadowrocket_proxy(dict(n, obfs='ok')))
         self.assertEqual(subscription.detect_format('', 'shadowrocket'), 'shadowrocket')
 
     def test_restored_username_cannot_inject_shadowrocket_sections(self):
@@ -2368,8 +2386,8 @@ class AirportFeatures(tu.Base):
         self.assertEqual(out['streamSettings']['sockopt']['mark'], 0x56000000 | slow['id'])
         self.assertIn({'user': ['u%d' % slow['id']], 'outboundTag': 'lim%d' % slow['id'], 'ruleTag': 'lim%d' % slow['id']},
                       x['routing']['rules'])
-        self.assertNotIn('u%d' % slow['id'], hy)
-        self.assertIn('u%d' % fast['id'], hy)
+        self.assertNotIn(cores.hy2_stat_id(slow), hy)
+        self.assertIn(cores.hy2_stat_id(fast), hy)
         marks = {o['tag']: o.get('routing_mark') for o in tuic['outbounds']}
         self.assertEqual(marks['u%d' % slow['id']], 0x56000000 | slow['id'])
         # every account is marked where limits work (#355): taking one on or off a limit then leaves the TUIC
@@ -2378,7 +2396,7 @@ class AirportFeatures(tu.Base):
         # where limits cannot be enforced nothing changes (no marks, Hysteria for everyone)
         with mock.patch.object(cores.shaper, 'active', return_value=False):
             self.assertEqual(cores.limits(users), {})
-            self.assertIn('u%d' % slow['id'], cores.hysteria_accounts(s, users).values())
+            self.assertIn(cores.hy2_stat_id(db.user(slow['id'])), cores.hysteria_accounts(s, users).values())
             self.assertFalse(any(o['tag'].startswith('lim') for o in cores.xray_config(s, users)['outbounds']))
             self.assertFalse(any('routing_mark' in o for o in cores.tuic_config(s, users)['outbounds']))
         with mock.patch('vps2vpn.shaper.active', return_value=True):
@@ -2755,7 +2773,7 @@ class AirportFeaturesAudit6(tu.Base):
         db.set_settings(reality_enabled=False, tuic_enabled=False, hy2_enabled=True)
         s = db.settings()
         users = cores.active_users()
-        self.assertIn('u%d' % slow['id'], cores.hysteria_accounts(s, users).values())
+        self.assertIn(cores.hy2_stat_id(db.user(slow['id'])), cores.hysteria_accounts(s, users).values())
         self.assertIn('hy2', {n['type'] for n in subscription.nodes(s, db.user(slow['id']))})
         # slowing down cannot hold here: the account stops for its quota as on a server without limits
         with mock.patch.object(jobs.notify, 'send'):

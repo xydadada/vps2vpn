@@ -165,7 +165,7 @@ class LinkSetPassword(tu.Base):
         self.assertTrue(d2.get('replayed'))
         self.assertNotIn('login_cleared', d2)
 
-    def test_member_centre_and_admin_rotations_keep_it(self):
+    def test_member_centre_rotation_keeps_it_admin_rotation_ends_it(self):
         self.set_by_link('link-pass1')
         st, cookie = self.sign_in('link-pass1')
         st, d, _ = self.j('POST', '/mem/api/rotate', {}, cookie=cookie)
@@ -175,10 +175,10 @@ class LinkSetPassword(tu.Base):
         st, _, admin = self.j('POST', '/adm/api/login', {'username': 'admin', 'password': 'adminpassword'})
         st, d, _ = self.j('POST', '/adm/api/users/%d/rotate' % self.uid, {}, cookie=admin)
         self.assertEqual(st, 200, d)
-        # members find the new link by signing in; the admin clears a password with the "login" action
-        self.assertEqual(self.sign_in('link-pass1')[0], 200)
-        self.assertFalse(db.rotate_user(self.uid))            # the default is not by link
-        self.assertNotEqual(db.user(self.uid)['login_hash'], '')
+        # 2026-12-04: the admin's new link (given because the old one leaked) ends a password set through the
+        # old link too: whoever held it could have set it and would read the new link by signing in
+        self.assertNotEqual(self.sign_in('link-pass1')[0], 200)
+        self.assertEqual(db.user(self.uid)['login_hash'], '')
 
 
 class Backup(tu.Base):

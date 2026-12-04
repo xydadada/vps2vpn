@@ -87,11 +87,21 @@ def email(u):
     return 'u%d' % u['id']
 
 
+def hy2_stat_id(u):
+    """Hysteria's stats id of an account: u<id> plus a tag of its password. A new password (a new link, "sign
+    out other devices") gives a new id, so the connections opened with the old one become strays that
+    hy2_kick_strays closes; with the bare u<id> they stayed open until the app dropped them."""
+    return '%s.%s' % (email(u), hashlib.sha256(u['hy2_pass'].encode()).hexdigest()[:8])
+
+
 def _stat_uid(label):
-    """Parse a core's u<id> marker without Unicode-digit or bigint surprises."""
+    """Parse a core's u<id> marker (Hysteria's may end in .<password tag>, see hy2_stat_id) without Unicode-digit
+    or bigint surprises."""
     if not isinstance(label, str) or not label.startswith('u'):
         return None
-    digits = label[1:]
+    digits, _, tag = label[1:].partition('.')
+    if _ and not re.fullmatch(r'[0-9a-f]{8}', tag):
+        return None
     if not digits or len(digits) > 19 or not digits.isascii() or not digits.isdecimal():
         return None
     uid = int(digits)
@@ -214,7 +224,7 @@ def hysteria_accounts(s, users):
     Only where Reality or TUIC can carry them: on a Hysteria-only server they keep Hysteria (unlimited), as the
     subscription assumes (subscription.server_nodes). The app sends "u<id>:<password>" (subscription.nodes)."""
     held = limits(users) if (s['reality_enabled'] or s.get('tuic_enabled')) else {}
-    return {'%s:%s' % (email(u), u['hy2_pass']): email(u) for u in users if u['id'] not in held and u['hy2_pass']}
+    return {'%s:%s' % (email(u), u['hy2_pass']): hy2_stat_id(u) for u in users if u['id'] not in held and u['hy2_pass']}
 
 
 def hy2_kick_strays(s, timeout=2):
@@ -231,7 +241,11 @@ def hy2_kick_strays(s, timeout=2):
             online = json.loads(r.read(1 << 20))
         if not isinstance(online, dict):
             return []
-        strays = sorted(k for k in online if isinstance(k, str) and k not in allowed)
+        # A bare u<id> was logged in before ids carried a password tag (an upgrade): kept while that account
+        # still may log in, so upgrading does not drop every Hysteria connection once.
+        bare = {a.partition('.')[0] for a in allowed}
+        strays = sorted(k for k in online if isinstance(k, str) and k not in allowed
+                        and not ('.' not in k and k in bare))
         if strays:
             req = urllib.request.Request(base + '/kick', data=json.dumps(strays).encode(), method='POST',
                                          headers=dict(hdr, **{'Content-Type': 'application/json'}))

@@ -74,6 +74,13 @@ def public_info(s):
     from . import shaper
     info['shaping'] = shaper.active()       # limited accounts get no Hysteria entry for this server then
     info['tls'] = tls_info(s)
+    try:
+        # The certificate this panel falls back to when its Let's Encrypt one lapses (a renewal failing for
+        # days): the main server keeps accepting it (_request), instead of a sync that stops until the server
+        # is removed and added again while it keeps serving accounts switched off there.
+        info['self_pin'] = certs.fingerprint(paths.SELF_CRT)
+    except (OSError, ValueError):
+        pass
     from . import aicheck
     res = aicheck.latest()      # lets the main server send AI traffic to the server that suits it best
     info['ai'], info['ai_score'] = aicheck.summary(res), aicheck.score(res)
@@ -533,8 +540,12 @@ def _request(server, body, timeout=15):
     # DNS can rebind after the node was added. Re-check on every live sync.
     targets = _resolve_public_node_targets(url.hostname, port) if paths.LIVE else None
     pin = (server.get('pin') or '').strip().lower()
+    pins = {pin} - {''}
+    self_pin = (server.get('info') or {}).get('self_pin')
+    if isinstance(self_pin, str) and re.fullmatch(r'[0-9a-f]{64}', self_pin):
+        pins.add(self_pin)           # its own fallback, reported over this pinned channel (see public_info)
     payload = json.dumps(body).encode()
-    attempts = ('pin', 'public') if pin else ('public',)
+    attempts = ('pin', 'public') if pins else ('public',)
     for attempt in attempts:
         if attempt == 'pin':
             ctx = ssl.create_default_context()
@@ -556,7 +567,7 @@ def _request(server, body, timeout=15):
                 conn.connect()
                 der = conn.sock.getpeercert(True)
                 got = hashlib.sha256(der).hexdigest()
-                if attempt == 'pin' and got != pin:
+                if attempt == 'pin' and got not in pins:
                     conn.close()
                     continue                             # maybe it renewed to a trusted certificate: try that
                 conn.request('POST', url.path + '/api/node/sync', body=payload,
@@ -774,7 +785,10 @@ def _record_sync_error(server, e):
     """Returns the alert to send (or None). The caller sends it after releasing its locks: a slow Telegram
     must not hold the database write transaction or block panel edits."""
     server.update(error=str(e)[:200], fail_count=server.get('fail_count', 0) + 1)
-    if server['fail_count'] == 5:
+    # From the 5th failure on, not only at it: a send that failed then (Telegram down, or this server's own
+    # network, the usual reason every server looks down) would otherwise never be tried again. notify.send's
+    # key keeps it to one message per 6 hours while the server stays down.
+    if server['fail_count'] >= 5:
         return ('server %s unreachable: %s / 子服务器 %s 连不上了' % (server['name'], e, server['name']),
                 'node-down-' + server['id'])
     return None
@@ -1036,11 +1050,15 @@ def add_server(code, name=''):
             gen = _generation[0]
         if any(x['url'] == j['url'] for x in s['servers']):
             raise ValueError('that server is already added')
+        same = next((x for x in s['servers'] if x.get('key') == j['key']), None)
+        if same is not None:
+            return _move_server(same, j, gen)
         server = {'id': secrets.token_hex(4), 'name': unique_name(name or j['name'], s), 'url': j['url'], 'key': j['key'],
                   'pin': j['pin'], 'enabled': True, 'info': {}, 'idmap': {}, 'seen': {}, 'added_at': int(time.time())}
         # #290: added again while it still waits to be told it was removed: it still has the accounts it got from
         # here, so their counts go on from the old baselines (and rate) instead of starting again unbilled.
-        old = next((x for x in s['servers_leaving'] if x['url'] == j['url']), None)
+        # (by its node key too: removed after its address changed, then added with its new join code)
+        old = next((x for x in s['servers_leaving'] if x['url'] == j['url'] or x.get('key') == j['key']), None)
         if old:
             server.update({k: old[k] for k in ('idmap', 'seen', 'settled', 'billed', 'rate') if k in old})
         if not sync_one(server, s):
@@ -1053,8 +1071,39 @@ def add_server(code, name=''):
                 raise ValueError('that server is already added')
             server['name'] = unique_name(name or j['name'], s2)
             db.set_settings(servers=s2['servers'] + [server],
-                            servers_leaving=[x for x in s2['servers_leaving'] if x['url'] != j['url']])
+                            servers_leaving=[x for x in s2['servers_leaving']
+                                             if x['url'] != j['url'] and x.get('key') != j['key']])
         return server
+
+
+def _move_server(same, j, gen, log=print):
+    """The join code of a server already added, at a new address (no domain, and its provider gave it a new IP;
+    or a new domain): the same server, since only it has that node key. Its address and certificate are
+    updated in place; its accounts, their counts and baselines stay, so nothing it carried goes unbilled and
+    it is not listed twice. Caller holds _round_lock."""
+    moved = dict(same, url=j['url'], pin=j['pin'])
+    with _lock:
+        s = db.settings()
+        payload = {'master': s['node_name'] or 'main', 'master_id': s['install_id'], 'users': _pushed(moved),
+                   'settled_ack': list(moved.get('settled') or [])}
+        sent = [x['id'] for x in payload['users']]
+    try:
+        ans, got_pin = _request(moved, payload)
+    except (SyncError, OverflowError) as e:
+        raise ValueError('cannot reach that server: %s' % e)
+    with _lock:
+        if _generation[0] != gen:
+            raise ValueError('data was restored while adding the server; please try again')
+        cur = db.settings()['servers']
+        target = next((x for x in cur if x['id'] == same['id'] and x.get('key') == same.get('key')), None)
+        if target is None:
+            raise ValueError('that server was removed meanwhile; please try again')
+        target.update(url=j['url'], pin=j['pin'])
+        with db.transaction():          # its counts and its new address in one commit
+            _apply_sync_answer(target, ans, got_pin, log, sent)
+            db.set_settings(servers=cur)
+    log('server %s: address updated to %s' % (target['name'], urllib.parse.urlsplit(j['url']).hostname))
+    return target
 
 
 def remove_server(sid, log=print):

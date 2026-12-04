@@ -439,6 +439,9 @@ def _register(code, name, password, now=None, make_session=False):
                 raise Refused('that name is taken, pick another')
             fields = {'login_hash': login_hash}
             if inv['kind'] == 'member':
+                if not db.settings().get('member_invites', True):
+                    # switched off: members can no longer see or revoke their codes, so none may still be used
+                    raise Refused('member invite codes are switched off; the code is void')
                 inviter = db.user(inv['inviter'])
                 if not inviter or not _can_honour(inviter, t):
                     raise Refused('the person who invited you can no longer invite; the code is void')
@@ -495,6 +498,8 @@ def void_code(inv, now=None):
     now = time.time() if now is None else now
     if inv['kind'] != 'member' or not _live(inv, now):
         return False
+    if not db.settings().get('member_invites', True):
+        return True
     inviter = db.user(inv['inviter'])
     if not inviter or not _can_honour(inviter, now):
         return True

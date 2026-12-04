@@ -465,12 +465,19 @@ def history():
         return list(_load())
 
 
+UNMEASURED = ('Busy:', 'WorkerError:')
+
+
 def _median(values):
     n = len(values)
     if not n:
         return None
     mid = n // 2
     return values[mid] if n % 2 else (values[mid - 1] + values[mid]) / 2
+
+
+def _unmeasured(x):
+    return not x['ok'] and str(x.get('error', '')).startswith(UNMEASURED)
 
 
 def summary(now=None):
@@ -488,7 +495,9 @@ def summary(now=None):
     for tid, label, host, _ in TARGETS:
         row = {'id': tid, 'label': label, 'host': host}
         for tag in ('4', '6'):
-            seq = [e['sites'].get(tid + '/' + tag) for e in h if e['sites'].get(tid + '/' + tag)]
+            # A probe that never ran (its worker still busy, or failed to start) says nothing about the site:
+            # not counted as an outage, not drawn as a gap.
+            seq = [x for e in h if (x := e['sites'].get(tid + '/' + tag)) and not _unmeasured(x)]
             if not seq:
                 continue
             ok = [x for x in seq if x['ok']]
@@ -514,7 +523,7 @@ def run_in_background(log=print, with_speed=False):
         try:
             e = run_once(force_speed=with_speed)
             unmeasured = [k for k, v in e['sites'].items() if not v['ok'] and k.endswith('/4')
-                          and str(v.get('error', '')).startswith(('Busy:', 'WorkerError:'))]
+                          and _unmeasured(v)]
             down = [k for k, v in e['sites'].items() if not v['ok'] and k.endswith('/4') and k not in unmeasured]
             if down:
                 log('monitor: cannot reach %s' % ', '.join(k.split('/')[0] for k in down))

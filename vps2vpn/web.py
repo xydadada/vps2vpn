@@ -74,6 +74,17 @@ _render_slots = threading.BoundedSemaphore(RENDER_SLOTS)
 _BUSY = {'Retry-After': '5', 'Cache-Control': 'no-store'}
 
 
+
+def online_all(s):
+    """Who is online, with the joined servers' reports added: the same count the device limit uses (#351), so the
+    member page does not show 1 device under a limit of 2 while the account is paused for 3."""
+    online = cores.online_detail(s)
+    try:
+        elsewhere = cluster.online_elsewhere()
+    except Exception:
+        elsewhere = {}
+    return jobs.online_everywhere(online, elsewhere) if elsewhere else online
+
 class _BadRequest(ValueError):
     """Malformed HTTP request framing, JSON body, or query parameter (answered with 400)."""
 
@@ -1502,7 +1513,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         all_users = db.users()
         names = {u['id']: u['name'] for u in all_users}
         invitees = members.invitee_index(all_users)
-        online = cores.online_detail(s)
+        online = online_all(s)
         for u in all_users:
             sub = '%s/s/%s' % (base, u['sub_token'])
             row = {k: u[k] for k in ('id', 'name', 'quota_gb', 'expire_at', 'reset_day', 'used_up', 'used_down',
@@ -1763,7 +1774,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if u['disabled_reason'] == 'quota':
                         db.update_user(uid, enabled=1, disabled_reason='')
                 elif action == 'rotate':
-                    db.rotate_user(uid)
+                    db.rotate_user(uid, by_link=True)   # a password set through the leaked link ends too
                     devices.forget_others(uid)      # as the single-account rotate: in this transaction
                 elif action == 'delete':
                     db.delete_user(uid)
@@ -1827,7 +1838,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if action == 'delete':
             db.delete_user(uid)
         elif action == 'rotate':
-            db.rotate_user(uid)
+            # by_link: whoever holds the old link may have set a member-centre password through it; it ends
+            # too, or they would sign in by name and read the new link
+            db.rotate_user(uid, by_link=True)
             devices.forget_others(uid)          # every device imports the new link: the list starts again
         elif action == 'reset':
             # #279: read and write in one transaction, so a manual disable in between is not undone
@@ -2329,7 +2342,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if api == 'devices':
             if method != 'GET':
                 return self.json({'error': 'GET only', 'code': 'bad_request'}, 405)
-            online = (cores.online_detail(s) or {}).get(u['id']) or {}
+            online = (online_all(s) or {}).get(u['id']) or {}
             return self.json({'devices': devices.listing(u['id'], this),
                               'online_ips': online.get('devices', len(online.get('ips', []))) if online else 0,
                               'max_ips': u['max_ips']})
@@ -2416,7 +2429,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         invitees = members.invitee_index(db.invite_tree(u['id']))    # this account's invite chain only
         nxt = clock.next_reset(u['reset_day'])
         reg = '%s/%s/' % (base, s['member_path'])
-        online = (cores.online_detail(s) or {}).get(u['id'])
+        online = (online_all(s) or {}).get(u['id'])
         if online:
             # The member side never sees whole addresses (devices list, feedback): whoever holds the link would
             # otherwise learn where every other device of the account is, the owner's included.

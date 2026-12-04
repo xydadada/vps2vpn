@@ -700,14 +700,20 @@ def shadowrocket_proxy(n):
                   ('xtls', '2'), ('fingerprint', 'chrome'), ('udp', '1')]
         head = 'vless, %s, %d' % (host, n['port'])
     elif n['type'] in ('hy2', 'tuic'):
-        if n['type'] == 'hy2' and n.get('obfs'):
-            return None                       # salamander is Clash/sing-box only here
+        obfs = n.get('obfs') if n['type'] == 'hy2' else ''
+        # Salamander goes in Shadowrocket's obfsParam (its published Hysteria2 line: auth=, obfsParam=). Dropping
+        # the node instead left a Hysteria-only server with no node at all; if an app build ignored the field,
+        # the node only fails its group's URL test and Reality/TUIC take over (#283). The panel only stores
+        # [A-Za-z0-9._~@%+=^-]; anything else (an old backup, a joined server) is not written into the line.
+        if obfs and not re.fullmatch(r'[A-Za-z0-9._~@%+=^-]{1,64}', obfs):
+            return None
         common = [('udp', '1'), ('peer', n['sni']), ('alpn', 'h3')]
         if n.get('pin'):
             common.append(('hpkp', _sr_pin(n['pin'])))
         if n['type'] == 'hy2':
             # No port hopping: its "443,20000-40000" form collides with the comma-separated line.
-            head, params = 'hysteria2, %s, %d' % (host, n['port']), [('auth', n['password'])] + common
+            head, params = 'hysteria2, %s, %d' % (host, n['port']), [('auth', n['password'])] + \
+                ([('obfsParam', obfs)] if obfs else []) + common
         else:
             head = 'tuic, %s, %d' % (host, n['port'])
             params = [('password', n['password']), ('user', n['uuid'])] + common + \
@@ -717,7 +723,7 @@ def shadowrocket_proxy(n):
     # Credentials bypass _sr_safe for comma escaping; never emit record separators.
     if any(re.search(r'[\x00-\x1f\x7f\u0085\u2028\u2029]', str(v)) for _, v in params):
         return None
-    return '%s = %s, %s' % (_sr_name(n), head, ', '.join('%s=%s' % (k, _sr_safe(v) if k != 'auth' and k != 'password'
+    return '%s = %s, %s' % (_sr_name(n), head, ', '.join('%s=%s' % (k, _sr_safe(v) if k not in ('auth', 'password', 'obfsParam')
                                                                        else str(v).replace(',', '%2C'))
                                                           for k, v in params))
 
