@@ -130,6 +130,17 @@ class ResolverFollows(tu.Base):
         self.assertEqual(self.cores._resolver_in_use(db.settings()), {'8.8.8.8'})
         self.assertFalse(self.cores.dns_drift())
 
+    def test_first_resolver_back_does_not_switch_a_working_one(self):
+        """2026-12-04: 1.1.1.1 missed one check, 8.8.8.8 took over; 1.1.1.1 answering again the next day must not
+        rewrite both configs (and restart Hysteria and TUIC) while 8.8.8.8 still works."""
+        self.alive.discard('1.1.1.1')
+        self.assertTrue(self.cores.dns_drift())
+        self.write()
+        self.alive.add('1.1.1.1')
+        self.assertFalse(self.cores.dns_drift())
+        self.write()                                    # an unrelated apply writes the same resolver
+        self.assertEqual(self.cores._resolver_in_use(db.settings()), {'8.8.8.8'})
+
     def test_system_resolver_until_doh_answers_again(self):
         self.alive.clear()
         self.assertTrue(self.cores.dns_drift())

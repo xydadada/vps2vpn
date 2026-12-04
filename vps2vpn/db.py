@@ -1262,6 +1262,15 @@ def import_all(data):
         keep['panel_port'] = here['panel_port']
     if here.get('public_host') and not keep.get('domain') and _is_ip(keep.get('public_host', '')):
         keep['public_host'] = here['public_host']
+    # This machine's own: its IPv6 address (the old one would put the old server in every "IPv6" entry) and its
+    # network counter (counts of the old machine's interfaces, and its boot id, would be added to this one's).
+    # On the same machine both are as current as the backup's, or more.
+    keep['public_ipv6'] = here.get('public_ipv6', '')
+    keep['server_month'] = here.get('server_month') or {}
+    # The panel port stays this server's (above): a backup whose Reality port is that port would leave Xray
+    # unable to start and every later settings save refused for the clash. Reality moves, as on a first install.
+    if keep.get('panel_port') and keep.get('reality_port', DEFAULTS['reality_port']) == keep['panel_port']:
+        keep['reality_port'] = next(p for p in (8443, 2053, 2083, 2087, 2096, 9443) if p != keep['panel_port'])
     # The 2FA codes this install already took stay used (a backup's value is old, or from another install).
     step = here.get('admin_totp_step')
     keep['admin_totp_step'] = step if type(step) is int and step > 0 else 0
