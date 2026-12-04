@@ -1,7 +1,7 @@
 # vps2vpn protocol lab — instructions for the session on the user's PC
 
-Goal: measure server #210 #211 #222 and client #203 #205 #224 on the TEST server only (13.210.127.225, user ubuntu,
-SSH key path is in the user's CLAUDE.md — never print, copy or move the key). Production services on it stay untouched:
+Goal: measure server #210 #211 #222 and client #203 #205 #224 on the TEST server only (its address, user and
+SSH key path are in the user's CLAUDE.md — never print, copy or move the key). Production services on it stay untouched:
 the lab runs its own copies of the cores on 10.200.0.1:244xx inside a private netns setup.
 
 `mihomo-linux-*.xz` (unpack with `xz -d`) = the client's pinned core (core/Clash.Meta 5b453f8 + tool/patches), built CGO_ENABLED=0. Check SHA256SUMS.
