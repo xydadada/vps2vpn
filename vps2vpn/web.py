@@ -75,6 +75,19 @@ _BUSY = {'Retry-After': '5', 'Cache-Control': 'no-store'}
 
 
 
+def relabel_server_month(current, changes):
+    """A new server reset day keeps this period's server traffic: the record is relabelled to the period the new
+    day gives now, so it runs on until that day comes (like an account's, clock.label_after_change). Without
+    this the next look saw an unknown label and started the month again from zero, and the 80% / 100% alerts
+    of the provider's cap came late or never."""
+    if 'server_reset_day' not in changes or changes['server_reset_day'] == current.get('server_reset_day'):
+        return
+    rec = current.get('server_month')
+    if isinstance(rec, dict) and rec.get('period'):
+        day = max(1, min(31, int(changes['server_reset_day'] or 1)))
+        db.set_settings(server_month=dict(rec, period=jobs.period_of(time.time(), day)))
+
+
 def online_all(s):
     """Who is online, with the joined servers' reports added: the same count the device limit uses (#351), so the
     member page does not show 1 device under a limit of 2 while the account is paused for 3."""
@@ -1607,6 +1620,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not conflict:
                     before = {k: v for k, v in current.items() if k in changes}
                     db.set_settings(**changes)
+                    relabel_server_month(current, changes)
                     s2 = db.settings()
             if not conflict and ('public_host' in changes or 'domain' in changes):
                 try:
@@ -2602,6 +2616,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # Restoring is how an owner moves to a new server: the backup's line ports (a moved Reality / TUIC port,
         # the hop range) must be let through this server's firewall too, not only at the next settings save
         system.open_firewall(db.settings())
+        # the restored "tune network" setting, applied: otherwise the panel shows it on (or off) while the
+        # server's sysctl/BBR stay as they were until it is switched twice
+        tune = system.tune_network(db.settings()['tune_network'])
+        if tune and tune.startswith('partial'):
+            jobs.log('network tuning %s' % tune)
         apply_async(force=True)
         return self.json({'ok': True}, headers={'Set-Cookie': self.session_cookie(db.new_session())})
 

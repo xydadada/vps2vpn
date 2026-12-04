@@ -155,3 +155,30 @@ class TrafficDayZone(tu.Base):
         self.addCleanup(clock.forget)
         ts = 1767225600 - 3600            # 2025-12-31 23:00 UTC = 2026-01-01 07:00 in UTC+8
         self.assertEqual(db.local_day(ts), '2026-01-01')
+
+
+class RestoreOntoNewServer(tu.Base):
+    def test_ipv6_counter_and_port_clash(self):
+        db.set_settings(public_ipv6='2001:db8::new', panel_port=8443,
+                        server_month={'period': '2026-12-01', 'rx': 5, 'tx': 6, 'last_boot': 'here'})
+        data = db.export_all()
+        data['settings'].update(public_ipv6='2001:db8::old', reality_port=8443, panel_port=9999,
+                                server_month={'period': '2026-12-01', 'rx': 1 << 40, 'tx': 0, 'last_boot': 'old'})
+        db.import_all(data)
+        s = db.settings()
+        self.assertEqual(s['public_ipv6'], '2001:db8::new')
+        self.assertEqual(s['server_month']['last_boot'], 'here')
+        self.assertEqual(s['panel_port'], 8443)
+        self.assertNotEqual(s['reality_port'], 8443)
+
+
+class ServerResetDayChange(tu.Base):
+    def test_new_reset_day_keeps_the_period_counts(self):
+        from vps2vpn import web
+        rec = {'period': '2026-03-01', 'rx': 500, 'tx': 1}
+        db.set_settings(server_reset_day=1, server_month=rec)
+        with mock.patch.object(web.time, 'time', return_value=1773100800):   # 2026-03-10 UTC
+            web.relabel_server_month(db.settings(), {'server_reset_day': 5})
+        got = db.settings()['server_month']
+        self.assertEqual((got['rx'], got['tx']), (500, 1))
+        self.assertEqual(got['period'], jobs.period_of(1773100800, 5))
