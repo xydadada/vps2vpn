@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Invite codes are honoured first come, first served: a member with several unused codes who used a little more than the 1 GB they kept had *every* code turned void at once, even one their quota still had room for. Now the first friend to sign up gets their share while the quota holds it, and only the codes left over become void (#373).
+  邀请码先到先得：成员手上有几张没用的邀请码、自己用掉的流量超过了保留的 1 GB 时，以前所有邀请码会一起失效，哪怕额度还够其中一张。现在先来注册的朋友只要额度还装得下就能拿到，只有剩下装不下的才失效（#373）。
+- An inviter paused for a few minutes for too many devices no longer makes their invite codes void: a friend signing up in those minutes is accepted (#374).
+  邀请人因为设备超限被暂停几分钟时，他的邀请码不再显示失效，朋友这时注册也能成功（#374）。
+- Settings refuse a Reality port that the panel's own helpers use on the server (10085–10088 by default, which stopped Xray or Hysteria from starting), and TCP 80 while certificates come from Let's Encrypt (every renewal needs that port for a few seconds; an IP certificate ran out within a week). With self-signed certificates TCP 80 is allowed (#375).
+  设置里不再接受 Reality 用服务器内部程序占用的端口（默认 10085–10088，以前会让 Xray 或 Hysteria 起不来），证书用 Let's Encrypt 时也不接受 TCP 80（每次续期都要用几秒这个端口，IP 证书一周内就会过期）。证书改成自签名时可以用 80（#375）。
+
 - The daily backup is written once a day: a panel restart later that day (an upgrade, a reboot) used to overwrite it with what came after and send Telegram another copy. `vps2vpn backup` now writes a file of its own (`vps2vpn-YYYYMMDD-HHMMSS.json`) that no daily run replaces; the last 14 of each kind are kept.
   每天的自动备份每天只写一次：以前同一天面板一重启（升级、重启服务器）就会用重启后的数据覆盖当天的备份，还会再往 Telegram 发一份。`vps2vpn backup` 现在单独写一个文件（`vps2vpn-日期-时间.json`），不会被自动备份覆盖；两种各保留最近 14 份。
 - `vps2vpn disable-2fa` turns two-step sign-in off for a lost authenticator phone (and signs every browser out), instead of a hand-typed Python line.

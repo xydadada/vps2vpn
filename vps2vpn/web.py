@@ -2886,7 +2886,31 @@ def validate_settings(d, s):
             # Hysteria 2 proxies every visitor without the password to this URL.
             return 'masquerade must be a public website, not this machine or a private network'
         out['hy2_masquerade'] = v
-    return _settings_conflict(dict(s, **out)) or out
+    merged = dict(s, **out)
+    if any(k in out for k in ('reality_port', 'reality_enabled', 'cert_mode')):
+        # only when one of these is saved: an install already on such a port can still save other settings
+        clash = _reality_port_clash(merged)
+        if clash:
+            return clash
+    return _settings_conflict(merged) or out
+
+
+def _reality_port_clash(merged):
+    """Reality listens on every address of its TCP port. The panel's own helpers listen on 127.0.0.1 ports of their
+    own (Xray's API, Hysteria's counters, TUIC's API, Hysteria's sign-in check): Reality on one of them and one of
+    the two does not start. TCP 80 is where Let's Encrypt checks the server for a few seconds at each renewal (every
+    few days for an IP certificate): Reality on it and every renewal fails (#375). (jobs.change_port avoids them too.)"""
+    if not merged['reality_enabled']:
+        return None
+    port = merged['reality_port']
+    inside = {merged.get(k) or d for k, d in (('traffic_api_port', 10085), ('hy2_stats_port', 10086),
+                                               ('tuic_api_port', 10087), ('hy2_auth_port', 10088))}
+    if port in inside:
+        return 'TCP %d is used inside the server (the proxies\' local API); pick another port for Reality' % port
+    if port == 80 and merged['cert_mode'] == 'auto':
+        return ("TCP 80 is needed for free Let's Encrypt certificates; pick another port for Reality, "
+                'or switch certificates to self-signed')
+    return None
 
 
 def _settings_conflict(merged):
