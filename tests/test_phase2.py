@@ -247,6 +247,10 @@ class OverHttps(tu.Base):
         st, body, _ = self.req(*a)
         return st, json.loads(body or b'{}')
 
+
+class NodesOverHttps(OverHttps):
+    """OverHttps holds no tests itself, so the classes built on it don't run these again."""
+
     def test_off_by_default_no_nodes(self):
         self.assertIs(db.settings()['client_node_status'], False)
         st, d = self.j('GET', self.me)
@@ -891,11 +895,6 @@ class AsTheMemberSeesIt(OverHttps):
         self.assertTrue(0 < int(r.getheader('Retry-After')) <= feedback.GAP)
         self.assertEqual(self.req('GET', self.me)[0], 200)                     # nothing else is held back
         self.assertEqual(web._fails, {})                                       # and no sign-in budget was spent
-
-
-for _name in dir(OverHttps):          # run only the tests above, not the base class's a second time
-    if _name.startswith('test') and _name not in vars(AsTheMemberSeesIt):
-        setattr(AsTheMemberSeesIt, _name, None)
 
 
 RID = 'Zq3xV9-kP2_mN7bR4tY8wL'          # 22 base64url characters: what a 128-bit random id looks like
