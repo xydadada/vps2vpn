@@ -83,6 +83,14 @@ def _active(u, now):
     return bool(u['enabled']) and not (u['expire_at'] and u['expire_at'] <= now)
 
 
+def _can_honour(u, now):
+    """Can this inviter's codes still be used? A short pause for too many devices ends by itself: the friend's
+    sign-up must not be refused as "void" for those minutes (#374). Switched off, expired or out of quota: no."""
+    if u['expire_at'] and u['expire_at'] <= now:
+        return False
+    return bool(u['enabled']) or u.get('disabled_reason') == 'devices'
+
+
 def deducting(u, now=None):
     """Is this account currently charged to the person who invited it?"""
     now = time.time() if now is None else now
@@ -176,12 +184,9 @@ def reserved(uid, now=None):
 
 
 def _room(u, now, keep=MIN_KEEP_GB):
-    """GB left after shares, live reservations, traffic already used and `keep` GB of headroom.
-
-    New grants use keep=MIN_KEEP_GB (the inviter keeps 1 GB usable on top of what they used).
-    Redeeming an already-reserved code uses keep=0: spending the kept 1 GB must not void it;
-    only an inviter who is actually over quota (or whose quota was lowered) voids codes.
-    """
+    """GB left for new codes after shares, live reservations, traffic already used and `keep` GB of headroom
+    (the inviter keeps 1 GB usable on top of what they used). Redeeming a code asks _redeem_room instead:
+    spending the kept 1 GB must not void it, nor must another code's reservation."""
     if not u['quota_gb']:
         return None
     used_gb = (u.get('used_up', 0) + u.get('used_down', 0)) / (1 << 30)
@@ -189,6 +194,18 @@ def _room(u, now, keep=MIN_KEEP_GB):
     # The top-up itself is never room to share: it ends at the next reset, a share would outlive it.
     used_from_base = max(0.0, used_gb - extra(u))
     return u['quota_gb'] - given_away(u['id'], None, now) - reserved(u['id'], now) - used_from_base - keep
+
+
+def _redeem_room(inviter, grant, now):
+    """GB the inviter has left after handing `grant` GB to one more account, or None when it cannot share at all
+    (unlimited). Counts what it already shares and what it used, not its other unused codes: a code redeemed first
+    is honoured while the quota still holds it, and the codes left over are the ones that cannot be (#373).
+    Requiring every reservation to fit voided all of them at once, even one the quota still had room for."""
+    if not inviter['quota_gb']:
+        return None
+    used_gb = (inviter.get('used_up', 0) + inviter.get('used_down', 0)) / (1 << 30)
+    used_from_base = max(0.0, used_gb - extra(inviter))
+    return inviter['quota_gb'] - given_away(inviter['id'], None, now) - used_from_base - grant
 
 
 def capacity(u, now=None):
@@ -423,14 +440,15 @@ def _register(code, name, password, now=None, make_session=False):
             fields = {'login_hash': login_hash}
             if inv['kind'] == 'member':
                 inviter = db.user(inv['inviter'])
-                if not inviter or not _active(inviter, t):
+                if not inviter or not _can_honour(inviter, t):
                     raise Refused('the person who invited you can no longer invite; the code is void')
                 if not inv['quota_gb'] > 0:
                     # 0 GB would be an unlimited account charged to nobody (#319): only a damaged row has it
                     raise Refused('this invite code is damaged; ask for a new one')
-                # This use is already counted in `reserved`; turning it into a deduction is neutral, so the books
-                # still balance unless the inviter's quota was lowered or burned past their kept allowance.
-                room = _room(inviter, t, keep=0.0)
+                # This use was promised when the code was made. It is honoured while the inviter's quota still
+                # holds it after what is shared and used: the quota may have been lowered, or burned past the
+                # kept allowance, since.
+                room = _redeem_room(inviter, inv['quota_gb'], t)
                 if room is None or room < -1e-9:
                     raise Refused("the inviter's quota has run short; the code is void")
                 fields.update(invited_by=inviter['id'], invite_deduct=inv['quota_gb'])
@@ -478,9 +496,9 @@ def void_code(inv, now=None):
     if inv['kind'] != 'member' or not _live(inv, now):
         return False
     inviter = db.user(inv['inviter'])
-    if not inviter or not _active(inviter, now):
+    if not inviter or not _can_honour(inviter, now):
         return True
-    room = _room(inviter, now, keep=0.0)
+    room = _redeem_room(inviter, inv['quota_gb'], now)
     # The same test as _register: an inviter made unlimited since cannot carve a share, so the code is refused.
     return room is None or room < -1e-9
 
