@@ -12,6 +12,7 @@ IMAGE="${1:?usage: bash tests/container_install.sh <image, e.g. debian:12>}"
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 NAME="v2v-$(printf '%s' "$IMAGE" | tr -c 'a-zA-Z0-9' '-')"
 TAG="v2v-test:$(printf '%s' "$IMAGE" | tr -c 'a-zA-Z0-9.' '-')"
+T=$(mktemp -d "${TMPDIR:-/tmp}/$NAME.XXXXXX")   # this run's files: CI runs several distros side by side
 APP=/usr/local/lib/vps2vpn/app
 pass=0; fail=0
 ok()  { echo "PASS $*"; pass=$((pass + 1)); }
@@ -45,13 +46,13 @@ cleanup() {
     echo "== journal (last 80 lines of vps2vpn units)"
     in_c journalctl -u vps2vpn -u vps2vpn-xray -u vps2vpn-hysteria -u vps2vpn-tuic -n 80 --no-pager 2>/dev/null | mask || true
   fi
-  [ "${KEEP:-}" = 1 ] || docker rm -f "$NAME" >/dev/null 2>&1 || true
+  [ "${KEEP:-}" = 1 ] || { docker rm -f "$NAME" >/dev/null 2>&1; rm -rf "$T"; } || true
 }
 trap cleanup EXIT
 
 step "build $IMAGE with systemd"
 printf 'FROM %s\nRUN %s\nSTOPSIGNAL SIGRTMIN+3\nCMD ["%s"]\n' "$IMAGE" "$PREP" "$INIT" \
-  | docker build --progress=plain -t "$TAG" - > /tmp/v2v-build.txt 2>&1   || { tail -n 40 /tmp/v2v-build.txt; exit 1; }
+  | docker build --progress=plain -t "$TAG" - > "$T/build.txt" 2>&1   || { tail -n 40 "$T/build.txt"; exit 1; }
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
   "$TAG" >/dev/null
@@ -65,8 +66,8 @@ in_c sh -c '. /etc/os-release; echo "$PRETTY_NAME"'
 endstep
 
 # the panel code exactly as a release tarball would carry it; install.sh alone, like the one-line download
-tar -czf /tmp/v2v-src.tgz -C "$HERE" --exclude=__pycache__ vps2vpn
-docker cp /tmp/v2v-src.tgz "$NAME:/root/v.tgz"
+tar -czf "$T/src.tgz" -C "$HERE" --exclude=__pycache__ vps2vpn
+docker cp "$T/src.tgz" "$NAME:/root/v.tgz"
 docker cp "$HERE/install.sh" "$NAME:/root/install.sh"
 
 panel_code() {  # [setup] -> HTTP status of the panel page over TLS, asked from the runner like a browser would
@@ -83,18 +84,18 @@ wait_panel() {  # -> 0 once the panel answers 200
 
 run_install() {  # what -> runs install.sh from the checkout's tarball, shows its output, and on failure where it stopped
   local rc=0
-  in_c env V2V_SRC=/root/v.tgz PS4='+ ${LINENO}: ' bash -x /root/install.sh install > /tmp/v2v-trace.txt 2>&1 || rc=$?
-  grep -v '^+' /tmp/v2v-trace.txt > /tmp/v2v-out.txt || true
-  mask < /tmp/v2v-out.txt
+  in_c env V2V_SRC=/root/v.tgz PS4='+ ${LINENO}: ' bash -x /root/install.sh install > "$T/trace.txt" 2>&1 || rc=$?
+  grep -v '^+' "$T/trace.txt" > "$T/out.txt" || true
+  mask < "$T/out.txt"
   if [ "$rc" = 0 ]; then ok "$1 exits 0"; else
     bad "$1 exits 0 (exit $rc); the installer's last steps:"
-    grep '^+' /tmp/v2v-trace.txt | tail -n 15 | cut -c1-200 | mask
+    grep '^+' "$T/trace.txt" | tail -n 15 | cut -c1-200 | mask
   fi
 }
 
 step "fresh install"
 run_install "install.sh install"
-grep -q 'vps2vpn is installed' /tmp/v2v-out.txt && ok "installer prints the setup link" || bad "installer prints the setup link"
+grep -q 'vps2vpn is installed' "$T/out.txt" && ok "installer prints the setup link" || bad "installer prints the setup link"
 endstep
 
 step "after the first install"
@@ -127,12 +128,12 @@ wait_panel && ok "panel answers after setup" || bad "panel answers after setup"
 # what an upgrade must keep: the admin login and the users (compared inside the container, never printed)
 py 'import hashlib; from vps2vpn import db; s = db.settings()
 print(hashlib.sha256((s["admin_hash"] + "|" + ",".join(sorted(u["sub_token"] for u in db.users()))).encode()).hexdigest())' \
-  > /tmp/v2v-before.txt || true
+  > "$T/before.txt" || true
 endstep
 
 step "second run: upgrade over the running install"
 run_install "second install.sh run"
-grep -q 'up to date' /tmp/v2v-out.txt && ok "reports an upgrade, not a new install" || bad "reports an upgrade, not a new install"
+grep -q 'up to date' "$T/out.txt" && ok "reports an upgrade, not a new install" || bad "reports an upgrade, not a new install"
 snap=$(in_c sh -c 'ls -d /var/lib/vps2vpn/upgrade-snapshots/*/ 2>/dev/null | tail -1' || true)
 if [ -n "$snap" ] && in_c test -s "${snap}vps2vpn.db" && in_c test -s "${snap}app.tar.gz" && in_c test -f "${snap}restore.sh"; then
   ok "snapshot taken (database, code, restore.sh)"
@@ -141,8 +142,8 @@ else
 fi
 py 'import hashlib; from vps2vpn import db; s = db.settings()
 print(hashlib.sha256((s["admin_hash"] + "|" + ",".join(sorted(u["sub_token"] for u in db.users()))).encode()).hexdigest())' \
-  > /tmp/v2v-after.txt || true
-[ -s /tmp/v2v-after.txt ] && cmp -s /tmp/v2v-before.txt /tmp/v2v-after.txt && ok "admin login and users kept" || bad "admin login and users kept"
+  > "$T/after.txt" || true
+[ -s "$T/after.txt" ] && cmp -s "$T/before.txt" "$T/after.txt" && ok "admin login and users kept" || bad "admin login and users kept"
 [ "$(setting setup_done)" = True ] && ok "setup stays done" || bad "setup stays done"
 wait_panel && ok "panel answers after the upgrade" || bad "panel answers after the upgrade"
 for u in vps2vpn-xray vps2vpn-hysteria vps2vpn-tuic; do
@@ -177,7 +178,7 @@ in_c bash /root/install.sh uninstall >/dev/null 2>&1 && ok "uninstall" || bad "u
 in_c sh -c '! systemctl is-active --quiet vps2vpn && [ ! -e /etc/systemd/system/vps2vpn.service ]' && ok "services removed" || bad "services removed"
 in_c test -s /var/lib/vps2vpn/vps2vpn.db && ok "database kept" || bad "database kept"
 run_install "reinstall"
-grep -q 'up to date' /tmp/v2v-out.txt && ok "reinstall finds the old setup" || bad "reinstall finds the old setup"
+grep -q 'up to date' "$T/out.txt" && ok "reinstall finds the old setup" || bad "reinstall finds the old setup"
 wait_panel && ok "panel answers after reinstall" || bad "panel answers after reinstall"
 endstep
 

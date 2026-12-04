@@ -37,7 +37,11 @@
 ## 测试
 
 ```
-python -m unittest discover -s tests -t . -v
+python tools/run_tests.py                      # 每个测试文件一个进程，同时跑 2×CPU 个，约 1 分钟（CI 用这个）
+python tools/run_tests.py test_admin -v        # 只跑某几个文件
+python -m unittest discover -s tests -t . -v   # 单进程跑全部，约 5 分钟，结果相同
 ```
+
+子类继承一个带测试的类（比如 `ta.AdminWeb`）时，要在类后面把父类的测试关掉（见 `tests/test_logic_hunt_1203.py` 结尾），不然父类的测试会再跑一遍。
 
 在 Windows 上要先设 `PYTHONIOENCODING=utf-8` 和 `V2V_TEST_BASH=<Git 自带的 bash.exe>`。各发行版容器里的安装、卸载只在 CI 里跑。

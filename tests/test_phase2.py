@@ -247,6 +247,10 @@ class OverHttps(tu.Base):
         st, body, _ = self.req(*a)
         return st, json.loads(body or b'{}')
 
+
+class NodesOverHttps(OverHttps):
+    """OverHttps holds no tests itself, so the classes built on it don't run these again."""
+
     def test_off_by_default_no_nodes(self):
         self.assertIs(db.settings()['client_node_status'], False)
         st, d = self.j('GET', self.me)

@@ -427,5 +427,10 @@ class OpsWeb(tf.MemberWeb):
         self.assertEqual(self.req('GET', base + 'download/vps2vpn-rs-1.11.0-windows-amd64-setup.exe.bak')[0], 404)
 
 
+for _name in dir(tf.MemberWeb):          # run only the tests above, not the base class's a second time
+    if _name.startswith('test') and _name not in vars(OpsWeb):
+        setattr(OpsWeb, _name, None)
+
+
 if __name__ == '__main__':
     unittest.main()
