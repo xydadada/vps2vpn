@@ -267,6 +267,7 @@ DEFAULTS = {
     'client_notes': '',         # {'hy2': {'<user id>': [time, host]}} lines the apps say they cannot reach         # {'period': 'YYYY-MM', 'rx': bytes, 'tx': bytes, 'last_rx':..., 'last_tx':...}
     # Watching
     'monitor_enabled': True,    # probe GitHub/YouTube/ChatGPT/Google/X from the server every 5 minutes
+    'auto_upgrade': False,      # install new vps2vpn releases by itself, in the day's quietest hour (upgrade.py)
     'abuse_guard': True,        # flag (never ban) accounts that fan out to hundreds of targets and ports
     # Several servers, one subscription. On a node: the key the main server uses. On the main server: the node list.
     'node_key': '',

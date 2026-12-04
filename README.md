@@ -196,7 +196,11 @@ App 认错了格式？在订阅链接后面加 `?format=clash`、`?format=singbo
 
 ## 升级与回滚
 
-**升级**：在服务器上（root）重新运行安装命令就行，用户和设置都保留：
+**升级**：最简单的是在面板里点。有新版本时总览页会提示（连了 Telegram 也会发消息），到「体检与维护」→「版本与升级」点「一键升级」，大约 1–2 分钟，页面自己刷新。也可以在 Telegram 里发 `/upgrade`。勾上「自动升级」的话，有新版本时会在每天最空闲的那个小时自动装（按最近一天的流量算出来，不是写死的时间；同一个版本失败过就不再自动重试，等你处理）。
+
+面板升级和下面的命令做的是同一件事：下载最新正式版、核对 SHA256、先备份再装，新版本起不来就自动退回旧版本。
+
+不想用面板的话，在服务器上（root）重新运行安装命令也行，用户和设置都保留：
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/xydadada/vps2vpn/main/install.sh)
@@ -261,6 +265,8 @@ bash "$(ls -d /var/lib/vps2vpn/upgrade-snapshots/*-v*/ | tail -1)restore.sh"   #
 | `/user 名字` | 某个人的详情 |
 | `/expiring` | 7 天内到期或流量用了 80% 的账号 |
 | `/doctor` | 一键体检，只列出有问题的项 |
+| `/fix` | 自动修复体检发现的问题（不包括重装和换伪装网站，这两项在面板里确认） |
+| `/upgrade` | 升级到最新版，装完会告诉你结果 |
 | `/ai` | AI 可用性检测 |
 | `/backup` | 立即发一份备份 |
 
@@ -278,7 +284,7 @@ bash "$(ls -d /var/lib/vps2vpn/upgrade-snapshots/*-v*/ | tail -1)restore.sh"   #
 
 按顺序排查：
 
-1. 面板「体检与维护」→「开始体检」，或在服务器上运行 `vps2vpn doctor`。每一项不正常都会写怎么修。
+1. 面板「体检与维护」→「开始体检」，或在服务器上运行 `vps2vpn doctor`。能自动修的项旁边有「自动修复」按钮（重启服务、重写端口跳跃规则、换伪装网站、重新申请证书、打开网络调优、校准时间、更新分流规则、清理磁盘、重装一次），也可以点上面的「一键修复」全部修；Telegram 里发 `/fix`、服务器上运行 `vps2vpn fix` 也一样。修不了的（比如云厂商防火墙）会写清楚该去哪里点。
 2. 核对云厂商防火墙：`vps2vpn info` 列出的每个端口都要放行，注意 TCP 和 UDP 是分开的。
 3. 在 App 里换个协议试试。UDP 不通或被限速时，可试 VLESS + REALITY（TCP）；TCP 较慢且 UDP 可达时，可对比 Hysteria 2 / TUIC。速度和稳定性以同一线路上的实际表现为准。
 4. 某个端口被运营商封了：在「协议与设置」或总览页的提醒里点「换一个端口」，换到新的随机端口。然后在云厂商防火墙放行新端口，让大家更新一下订阅。
@@ -352,7 +358,8 @@ bash "$(ls -d /var/lib/vps2vpn/upgrade-snapshots/*-v*/ | tail -1)restore.sh"   #
 - **免费受信任证书**：自动向 Let's Encrypt 申请，没有域名也行（Let's Encrypt 从 2026 年 1 月起正式支持纯 IP 证书，有效期约 6 天，面板自动续期）。申请失败自动退回自签名证书。
 - 只有系统已开着 ufw / firewalld 时才去放行端口；不会擅自打开防火墙把你锁在外面。
 - **端口被占用自动避让**：443 已经被 nginx / 其它面板占着，就自动换到别的空闲端口，并告诉你是谁占的。
-- 小内存机器（< 1 GB）自动加 1 GB swap，自动开启时间同步（时间不准会导致连不上）。
+- 小内存机器（< 1 GB）自动加 1 GB swap，自动开启时间同步（时间不准会导致连不上）。之后每 6 小时实测一次和标准时间差多少（不只看 NTP 开没开），差 10 秒以上自动校准；NTP 被云厂商挡住时直接按实测时间拨正。
+- **面板里一键升级**：有新版本会提醒，点一下就升级；可选自动升级（在每天最空闲的时段）。
 - 升级前自动快照，升级失败自动回滚到上一个版本。
 
 **网络调优（自动，不用填带宽）**
@@ -447,6 +454,8 @@ vps2vpn cert              # 立即申请 / 续期证书
 vps2vpn rules             # 立即更新分流规则镜像
 vps2vpn sysctl            # 看本机会被设成什么内核参数
 vps2vpn doctor            # 一键体检（和面板里的一样），--json 输出机器可读结果
+vps2vpn fix               # 自动修复体检发现的问题（--all 连重装、换伪装网站也做）
+vps2vpn upgrade           # 升级到最新正式版（和面板里的「一键升级」一样；--reinstall 重装当前版本）
 vps2vpn bench             # 测服务器本身的网速（--quick 测得短一些）
 vps2vpn backup            # 立即备份一次，单独一个文件，不会被每天的自动备份覆盖（都在 /var/lib/vps2vpn/backups）
 vps2vpn disable-2fa       # 丢了验证器手机时关掉两步验证
@@ -538,7 +547,7 @@ Force a format with `?format=clash|singbox|shadowrocket|links`. Apps refresh eve
 
 ### Upgrade and roll back
 
-Re-run the one-line installer as root. It installs the latest tagged release, checks its SHA256, never downgrades silently (`V2V_ALLOW_DOWNGRADE=1` to force), snapshots the database and code to `/var/lib/vps2vpn/upgrade-snapshots/` (last 3 kept) and puts the old version back if the new one fails to start. Roll back: `bash /var/lib/vps2vpn/upgrade-snapshots/<snapshot>/restore.sh` (the database goes back too). Moving servers: download a backup in the panel and restore it on the new one (to keep everyone's subscription links, use a domain and install the new server with the old panel port, `V2V_PANEL_PORT=<port>`; see docs/move-main-server.md); daily backups are in `/var/lib/vps2vpn/backups` (14 days) and, with Telegram, sent to you.
+Easiest: in the panel. A new release shows on the overview (and on Telegram); Health & upkeep → Version & upgrades → Upgrade, about 1–2 minutes, or send `/upgrade` to the bot, or run `vps2vpn upgrade`. With "Automatic upgrades" on, new releases install themselves in the day's quietest hour, measured from the last day's traffic (a version that failed once is not retried by itself). It does the same as the installer below. Or re-run the one-line installer as root. It installs the latest tagged release, checks its SHA256, never downgrades silently (`V2V_ALLOW_DOWNGRADE=1` to force), snapshots the database and code to `/var/lib/vps2vpn/upgrade-snapshots/` (last 3 kept) and puts the old version back if the new one fails to start. Roll back: `bash /var/lib/vps2vpn/upgrade-snapshots/<snapshot>/restore.sh` (the database goes back too). Moving servers: download a backup in the panel and restore it on the new one (to keep everyone's subscription links, use a domain and install the new server with the old panel port, `V2V_PANEL_PORT=<port>`; see docs/move-main-server.md); daily backups are in `/var/lib/vps2vpn/backups` (14 days) and, with Telegram, sent to you.
 
 ### Several servers
 
@@ -546,11 +555,11 @@ Deployer (Chinese UI): under 这台服务器怎么用 pick 加到 <first server>
 
 ### Telegram bot
 
-Health & upkeep → Telegram alerts: create a bot with @BotFather, paste the token, send the shown `/bind <code>` line to the bot in a private chat, press Connect. Alerts: 80% quota, accounts ending in 3 days and tomorrow, paused accounts, services down, IP change, certificate renewal failing, server monthly cap, VPS renewal, AI availability changes, line reports, abuse signals. Commands: `/status`, `/users`, `/user NAME`, `/expiring`, `/doctor`, `/ai`, `/backup`. Bindings from before 0.2.5 or from a restored backup need one fresh `/bind`.
+Health & upkeep → Telegram alerts: create a bot with @BotFather, paste the token, send the shown `/bind <code>` line to the bot in a private chat, press Connect. Alerts: 80% quota, accounts ending in 3 days and tomorrow, paused accounts, services down, IP change, certificate renewal failing, server monthly cap, VPS renewal, AI availability changes, line reports, abuse signals. Commands: `/status`, `/users`, `/user NAME`, `/expiring`, `/doctor`, `/fix` (repair what the check found), `/upgrade`, `/ai`, `/backup`. Bindings from before 0.2.5 or from a restored backup need one fresh `/bind`.
 
 ### Troubleshooting
 
-- *Cannot connect*: run the health check (panel or `vps2vpn doctor`), check every port in the cloud firewall (TCP and UDP separately), try the other protocol in the app, or use "Use another port" for a blocked port (then open it in the cloud firewall and refresh subscriptions). When UDP still works but QUIC / HTTP/3 is filtered, Hysteria 2 obfuscation may help; refresh subscriptions so the client and server use the same password. Obfuscation still uses UDP and cannot bypass a blanket UDP block: try VLESS + REALITY (TCP) in that case. See the [official Hysteria obfuscation guidance](https://v2.hysteria.network/docs/advanced/Full-Server-Config/#obfuscation).
+- *Cannot connect*: run the health check (panel or `vps2vpn doctor`); rows it can repair by itself have a Fix button, and "Fix all" (or `/fix`, `vps2vpn fix`) does them all: restart services, rewrite port hopping, pick a new camouflage site, retry the certificate, network tuning, set the clock, refresh rules, clean the disk, reinstall. Otherwise check every port in the cloud firewall (TCP and UDP separately), try the other protocol in the app, or use "Use another port" for a blocked port (then open it in the cloud firewall and refresh subscriptions). When UDP still works but QUIC / HTTP/3 is filtered, Hysteria 2 obfuscation may help; refresh subscriptions so the client and server use the same password. Obfuscation still uses UDP and cannot bypass a blanket UDP block: try VLESS + REALITY (TCP) in that case. See the [official Hysteria obfuscation guidance](https://v2.hysteria.network/docs/advanced/Full-Server-Config/#obfuscation).
 - *Certificate*: Let's Encrypt works without a domain (IP certificates, ~6 days, renewed automatically) once TCP 80 is open; retry with `vps2vpn cert`. With the self-signed fallback the browser warns and generic subscription links use plain HTTP, exposing the links and account credentials to interception or modification. Open TCP 80 and retry obtaining a trusted certificate.
 - *Traffic*: upload + download per user, counted by the proxy cores every 20 s; joined servers report into the same quota. The server's monthly figure is the network card total and is closer to the provider's bill.
 - *AI check*: tests claude.ai, the Claude API, ChatGPT and Gemini from the server (panel, Telegram `/ai`, daily). A hint, not a promise about account bans.

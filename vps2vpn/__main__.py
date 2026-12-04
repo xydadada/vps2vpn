@@ -263,6 +263,51 @@ def cmd_doctor(a):
     sys.exit(1 if any(r['ok'] is False for r in res) else 0)
 
 
+def cmd_fix(a):
+    """The health check's automatic repairs (what the panel's "Fix all" does), then the check again."""
+    acts = sorted({r['repair'] for r in doctor.run_all() if r.get('repair')})
+    if not a.all:
+        acts = [x for x in acts if x not in ('reinstall', 'camouflage')]
+    if not acts:
+        print('nothing to fix automatically')
+        return
+    done, failed = doctor.carry_out([x for x in acts if x != 'clock'], db.settings(), jobs.log,
+                                    lambda force=False: cores.apply(force=force), _cert_now)
+    if 'clock' in acts:
+        doctor.fix_clock(print)           # the panel does this in the background; here wait for it
+        done.append('clock')
+    print('fixed: %s' % (', '.join(done) or '-'))
+    for k, why in failed.items():
+        print('not fixed: %s (%s)' % (k, why))
+    print('run  vps2vpn doctor  to see the result')
+
+
+def _cert_now(s):
+    try:
+        certs.issue(s['domain'] or s['public_host'], s['acme_email'])
+        db.set_settings(cert_status='ok')
+    except Exception as e:
+        db.set_settings(cert_status='failed: %s' % str(e)[:200])
+        print("Let's Encrypt: %s" % e)
+    return True
+
+
+def cmd_upgrade(a):
+    """The panel's "Upgrade" from the command line: newest release, verified, in its own systemd unit."""
+    from . import upgrade
+    try:
+        st = upgrade.check(print)
+    except (OSError, ValueError) as e:
+        sys.exit('GitHub cannot be reached: %s' % e)
+    if not upgrade.newer(st['latest']) and not a.reinstall:
+        print('vps2vpn %s is the newest version' % VERSION)
+        return
+    ok, why = upgrade.start(db.settings(), print, reinstall=a.reinstall, why='command line')
+    if not ok:
+        sys.exit('upgrade did not start: %s' % why)
+    print('follow it with:  tail -f %s' % upgrade.LOG)
+
+
 def cmd_bench(a):
     from . import bench
     print('server: %s' % bench.server_info())
@@ -306,6 +351,12 @@ def main(argv=None):
     x = sub.add_parser('doctor', help='check everything and say how to fix problems')
     x.add_argument('--json', action='store_true')
     x.set_defaults(fn=cmd_doctor)
+    x = sub.add_parser('fix', help='repair what the health check found (as the panel\'s "Fix all")')
+    x.add_argument('--all', action='store_true', help='also reinstall / pick a new camouflage site when needed')
+    x.set_defaults(fn=cmd_fix)
+    x = sub.add_parser('upgrade', help='install the newest release (verified), as the panel\'s Upgrade button')
+    x.add_argument('--reinstall', action='store_true', help='also when this is the newest version')
+    x.set_defaults(fn=cmd_upgrade)
     x = sub.add_parser('bench', help='measure this server\'s own speed to the internet')
     x.add_argument('--quick', action='store_true')
     x.set_defaults(fn=cmd_bench)

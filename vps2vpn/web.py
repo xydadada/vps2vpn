@@ -32,7 +32,7 @@ import urllib.error
 import urllib.parse
 
 from . import (VERSION, abuse, aicheck, certs, clock, cluster, cores, db, devices, doctor, feedback, jobs, members,
-               monitor, nodestatus, notify, paths, qr, rules, secure, shaper, subscription, system)
+               monitor, nodestatus, notify, paths, qr, rules, secure, shaper, subscription, system, upgrade)
 
 SETUP_TOKEN_FILE = paths.ETC + '/setup-token'
 _fails = {}                    # rate-limit bucket -> [monotonic timestamps] of failed attempts
@@ -1161,6 +1161,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'restart': (('POST',), self.api_restart),
             'rules-refresh': (('POST',), self.api_rules_refresh),
             'doctor': (('POST',), self.api_doctor),
+            'doctor-fix': (('POST',), self.api_doctor_fix),
+            'upgrade': (('GET', 'POST'), self.api_upgrade),
             'telegram': (('POST',), self.api_telegram),
             'backup': (('GET',), self.api_backup),
             'restore': (('POST',), self.api_restore),
@@ -1552,7 +1554,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'server_month': {k: v for k, v in (s['server_month'] or {}).items() if not k.startswith('last_')},
             'renew_days': jobs.renew_days_left(s), 'line_trouble': self.trouble_view(s),
             'client': {'found': client_files(), 'dir': paths.CLIENT},
-            'shaper': shaper.status(),
+            'shaper': shaper.status(), 'upgrade': upgrade.status(s),
         })
 
     def trouble_view(self, s):
@@ -2498,22 +2500,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def api_cert(self, method, s):
         if method != 'POST':
             return self.json({'error': 'POST only'}, 405)
-        host = s['domain'] or s['public_host']
-        if not _cert_lock.acquire(blocking=False):
+        if not self._start_cert(s):
             return self.json({'error': 'certificate renewal already in progress'}, 409)
-
-        def go():
-            try:
-                certs.issue(host, s['acme_email'], log=jobs.log)
-                db.set_settings(cert_status='ok')
-                apply_async(force=True)
-            except Exception as e:
-                db.set_settings(cert_status='failed: %s' % str(e)[:200])
-                jobs.log('certificate failed: %s' % e)
-            finally:
-                _cert_lock.release()
-        threading.Thread(target=go, daemon=True).start()
-        return self.json({'ok': True, 'started': host})
+        return self.json({'ok': True, 'started': s['domain'] or s['public_host']})
 
     def api_qr(self, method, s):
         text = self.query.get('text', '')
@@ -2549,6 +2538,55 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if method != 'POST':
             return self.json({'error': 'POST only'}, 405)
         return self.json({'results': doctor.localized(doctor.run_all(), s['language'])})
+
+    def api_doctor_fix(self, method, s):
+        """POST {actions: [...]}: carry out the repairs the health check offered (doctor.REPAIRS). Quick ones are
+        done before answering; restarts, certificates, the clock and a reinstall go on in the background."""
+        acts = self.body_json().get('actions')
+        if not isinstance(acts, list) or not acts or not all(isinstance(a, str) for a in acts):
+            return self.json({'error': 'actions: a list of repairs'}, 400)
+        acts = list(dict.fromkeys(acts))
+        bad = [a for a in acts if a not in doctor.ACTIONS]
+        if bad:
+            return self.json({'error': 'unknown repair: %s' % bad[0][:40]}, 400)
+        done, failed = doctor.carry_out(acts, s, jobs.log, apply_async, self._start_cert)
+        return self.json({'ok': not failed, 'done': done, 'failed': failed})
+
+    def _start_cert(self, s):
+        host = s['domain'] or s['public_host']
+        if not _cert_lock.acquire(blocking=False):
+            return False
+
+        def go():
+            try:
+                certs.issue(host, s['acme_email'], log=jobs.log)
+                db.set_settings(cert_status='ok')
+                apply_async(force=True)
+            except Exception as e:
+                db.set_settings(cert_status='failed: %s' % str(e)[:200])
+                jobs.log('certificate failed: %s' % e)
+            finally:
+                _cert_lock.release()
+        threading.Thread(target=go, daemon=True).start()
+        return True
+
+    def api_upgrade(self, method, s):
+        """GET: versions and the last upgrade. POST {action: 'check'}: ask GitHub now; {action: 'start'}: upgrade."""
+        if method == 'GET':
+            return self.json(upgrade.status(s))
+        action = self.body_json().get('action')
+        if action == 'check':
+            try:
+                upgrade.check(jobs.log)
+            except (OSError, ValueError) as e:
+                return self.json(dict(upgrade.status(s), error='check_failed', detail=str(e)[:200]), 502)
+            return self.json(upgrade.status(s))
+        if action == 'start':
+            ok, why = upgrade.start(s, jobs.log, why='panel')
+            if not ok:
+                return self.json(dict(upgrade.status(s), error=why), 409 if why in ('busy', 'up_to_date') else 500)
+            return self.json(dict(upgrade.status(s), ok=True))
+        return self.json({'error': 'action: check or start'}, 400)
 
     def api_telegram(self, method, s):
         """POST {token?, challenge} -> verify a private chat pairing code before saving."""
@@ -2733,7 +2771,7 @@ def validate_settings(d, s):
     out = {}
     bools = ('reality_enabled', 'hy2_enabled', 'tuic_enabled', 'hy2_hop', 'block_ads', 'block_bt', 'ai_group',
              'tune_network', 'ipv6_nodes', 'tcp_first', 'member_enabled', 'member_invites', 'member_requests', 'monitor_enabled',
-             'abuse_guard', 'tg_backup', 'tg_bot', 'ip_limit_pause', 'client_auto_update',
+             'abuse_guard', 'tg_backup', 'tg_bot', 'ip_limit_pause', 'client_auto_update', 'auto_upgrade',
              'client_traffic_rank', 'client_node_status', 'client_feedback', 'client_devices')
     for k in bools:
         if k in d:
