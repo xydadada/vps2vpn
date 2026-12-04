@@ -18,6 +18,7 @@ const T = {
     import: '导入到 App', import_tip: '手机上直接点击按钮；电脑上复制链接，在 App 中选择「从 URL 导入」。订阅会自动更新。', copy: '复制订阅链接',
     sr_full: '小火箭', sr_full_tip: '「小火箭」导入完整配置：节点 + 分流 + DNS。', sr_nodes: '小火箭（只导入节点）', scan: '手机扫码导入',
     apps: '装哪个 App', open_app: '在 vps2vpn 客户端中打开', get_app: '还没有安装 vps2vpn 客户端？点击此处免费下载',
+    opening: 'vps2vpn 客户端打开中…浏览器询问时请点击「打开」，勾选「始终允许」后，以后会直接跳转。如果没有反应，请先下载并安装客户端，再点击上面的按钮。',
     apps_list: [['Windows', 'vps2vpn 客户端（免费，推荐），或 Clash Verge Rev、FlClash'], ['macOS', 'Clash Verge Rev 或 FlClash（免费）'], ['Android', 'FlClash 或 Hiddify（免费）'], ['iPhone / iPad', 'Shadowrocket 小火箭或 Stash（都要付费），免费的用 Karing']],
     apps_tip: '导入后，在 App 中打开「系统代理」或「VPN / TUN 模式」开关即可。',
     history: '每日用量', history_sub: '近 30 天', more: '申请增加流量', more_tip: '流量不够用时，向管理员说明需要多少以及原因。批准后立即生效，仅在本期有效，下次重置时自动取消。', more_tip_nr: '流量不够用时，向管理员说明需要多少以及原因。批准后立即生效；这个账号不按月重置，增加的流量会一直保留，直到管理员清零。',
@@ -61,6 +62,7 @@ const T = {
     import: 'Import into an app', import_tip: 'On a phone, tap a button; on a computer, copy the link and choose "Import from URL" in the app. The subscription updates itself.', copy: 'Copy subscription link',
     sr_full: 'Shadowrocket', sr_full_tip: '"Shadowrocket" imports the full config: nodes + routing + DNS.', sr_nodes: 'Shadowrocket (nodes only)', scan: 'Scan with your phone',
     apps: 'Which app', open_app: 'Open in the vps2vpn app', get_app: 'No vps2vpn app yet? Download it here (free)',
+    opening: 'Opening the vps2vpn app… When the browser asks, click "Open" (tick "Always allow" and later links open the app directly). Nothing happened? Install the app first, then click the button above.',
     apps_list: [['Windows', 'the vps2vpn app (free, recommended), or Clash Verge Rev / FlClash'], ['macOS', 'Clash Verge Rev or FlClash (free)'], ['Android', 'FlClash or Hiddify (free)'], ['iPhone / iPad', 'Shadowrocket or Stash (both paid), or Karing (free)']],
     apps_tip: 'After importing, switch on "System proxy" or "VPN / TUN mode" in the app.',
     history: 'Daily usage', history_sub: 'last 30 days', more: 'Ask for more data', more_tip: 'Running low? Tell the admin how much you need and why; it applies as soon as it is approved, for this period only (until the next reset).', more_tip_nr: 'Running low? Tell the admin how much you need and why; it applies as soon as it is approved. This account has no monthly reset: the extra stays until the admin resets the usage.',
@@ -156,6 +158,32 @@ const dateStr = v => {
 // WeChat and QQ open links in their own browser, which cannot hand clash:// etc. to an app
 const inChatApp = () => /MicroMessenger|QQ\//i.test(navigator.userAgent || '');
 const onWindows = () => /Windows/i.test(navigator.userAgent || '') && !inChatApp();
+// Opened on Windows, the page hands the subscription to the vps2vpn app by itself, once per browser and
+// subscription (the browser asks first). It is remembered only when something took the focus, the browser's
+// question or the app: with no app installed nothing happens, and the next visit tries again.
+const OPENED_KEY = 'v2v-app-opened';
+let autoOpenTried = false;
+const linkTag = v => { let x = 2166136261; for (let i = 0; i < v.length; i++) { x ^= v.charCodeAt(i); x = Math.imul(x, 16777619); } return (x >>> 0).toString(36); };
+function autoOpenApp(link, sub) {
+  if (autoOpenTried || !link || !sub) return false;
+  autoOpenTried = true;
+  const tag = linkTag(sub);
+  let seen;
+  try { seen = JSON.parse(localStorage.getItem(OPENED_KEY) || '[]'); } catch { seen = []; }
+  if (!Array.isArray(seen)) seen = [];
+  if (seen.includes(tag)) return false;
+  let timer = 0;
+  const vis = () => { if (document.hidden) took(); };
+  const stop = () => { clearTimeout(timer); removeEventListener('blur', took); document.removeEventListener('visibilitychange', vis); };
+  function took() { stop(); try { localStorage.setItem(OPENED_KEY, JSON.stringify([...seen, tag].slice(-20))); } catch {} }
+  // after the page is drawn, so it shows behind the browser's question; a custom scheme leaves the page as it is
+  setTimeout(() => {
+    addEventListener('blur', took); document.addEventListener('visibilitychange', vis);
+    timer = setTimeout(stop, 5000);
+    location.href = link;
+  }, 300);
+  return true;
+}
 const chatBanner = () => inChatApp() ? h('div', {class: 'alert warn', id: 'chat-app'}, icon('alert'), t('wx')) : null;
 
 // the page could not load: the brand, one plain sentence (never the server's raw words) and a retry button
@@ -263,12 +291,15 @@ async function renderHome() {
       me.shared_gb ? stat(t('shared'), me.shared_gb + ' GB') : me.invited_by ? stat(t('invited_by'), me.invited_by) : null))));
   const days = h('div', {class: 'chart h160'});
   const im = me.import;
+  // the first visit from this browser opens the app and offers to import (see autoOpenApp)
+  const autoOpen = onWindows() && im.vps2vpn ? autoOpenApp(im.vps2vpn, me.sub_url) : false;
   const importP = panel(t('import'), null, null, h('div', {class: 'm-import'},
     h('div', null, h('p', {class: 'muted m-tip'}, t('import_tip')),
       h('div', {class: 'creds'}, me.sub_url),
       // on Windows the big button opens our own app and imports in one click
       onWindows() && im.vps2vpn ? h('div', {class: 'stack', style: 'margin:10px 0 0;gap:6px'},
         h('a', {class: 'btn primary', href: im.vps2vpn}, icon('bolt'), t('open_app')),
+        autoOpen ? h('p', {class: 'muted', role: 'status', style: 'font-size:12px;margin:0'}, t('opening')) : null,
         h('a', {class: 'muted', style: 'font-size:12px', href: (me.client && ((me.client.files || {}).windows || me.client.url)) || 'https://github.com/xydadada/vps2vpn-client/releases/latest', target: '_blank', rel: 'noopener noreferrer'}, t('get_app'))) : null,
       h('div', {class: 'act-grid', style: 'margin:10px 0'}, h('button', {class: onWindows() && im.vps2vpn ? 'btn' : 'btn primary', onclick: () => copyMemberText(me.sub_url, t('copy'), owner)}, icon('copy'), t('copy')),
         h('a', {class: 'btn', href: im.clash}, 'Clash / FlClash')),

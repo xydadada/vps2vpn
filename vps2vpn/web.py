@@ -11,6 +11,7 @@ URL map (paths are secret random prefixes chosen at install time):
   /<member_path>/            member centre: sign in with name + password, or register with an invite code
   /<panel_path>/             admin panel (and /api/node/sync for a main server, authorised by the node key)
 """
+import hashlib
 import hmac
 import html
 import http.server
@@ -3030,6 +3031,12 @@ LANDING = {
 }
 
 
+def _js_str(v):
+    """`v` as a JavaScript string literal that is safe inside an inline <script>."""
+    return (json.dumps(str(v)).replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
+            .replace('\u2028', '\\u2028').replace('\u2029', '\\u2029'))
+
+
 def landing_page(s, u, sub_url):
     t = LANDING.get(s['language'], LANDING['zh'])
     e = html.escape
@@ -3068,12 +3075,22 @@ ul{padding-left:18px;margin:0}code{word-break:break-all;font-size:12px;color:var
 <script>document.getElementById('cp').onclick=function(){var t=document.getElementById('u').textContent;
 (navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).catch(function(){var r=document.createRange();
 r.selectNode(document.getElementById('u'));getSelection().removeAllRanges();getSelection().addRange(r);document.execCommand('copy')});
-this.textContent='%(copied)s'}</script></body></html>''' % {
+this.textContent='%(copied)s'};
+(function(){var ua=navigator.userAgent||'',k='v2v-app-opened',tag=%(tag)s,seen=[];
+if(!/Windows/i.test(ua)||/MicroMessenger|QQ\\//i.test(ua))return;
+try{seen=JSON.parse(localStorage.getItem(k)||'[]')}catch(e){}if(!Array.isArray(seen))seen=[];if(seen.indexOf(tag)>=0)return;
+function took(){stop();try{localStorage.setItem(k,JSON.stringify(seen.concat([tag]).slice(-20)))}catch(e){}}
+function vis(){if(document.hidden)took()}var timer=0;
+function stop(){clearTimeout(timer);removeEventListener('blur',took);document.removeEventListener('visibilitychange',vis)}
+setTimeout(function(){addEventListener('blur',took);document.addEventListener('visibilitychange',vis);timer=setTimeout(stop,5000);
+location.href=%(app)s},300)})()</script></body></html>''' % {
         'lang': 'zh-CN' if s['language'] == 'zh' else 'en', 'title': e(t['title']), 'name': e(u['name']),
         'node': e(s['node_name']), 'warn': warn, 'used_l': e(t['used']), 'used': fmt_bytes(used), 'of': e(t['of']),
         'quota': e(quota), 'pct': pct, 'exp_l': e(t['expires']), 'exp': e(exp), 'step1': e(t['step1']),
         'apps': apps, 'step2': e(t['step2']), 'buttons': buttons, 'copy': e(t['copy']), 'sub': e(sub_url),
-        'scan': e(t['scan']), 'qr': e('/s/%s/qr.svg' % u['sub_token']), 'tip': e(t['tip']), 'copied': e(t['copied'])}
+        'scan': e(t['scan']), 'qr': e('/s/%s/qr.svg' % u['sub_token']), 'tip': e(t['tip']), 'copied': e(t['copied']),
+        # opened on Windows, the page hands the subscription to the vps2vpn app once per browser (as member.js)
+        'app': _js_str(links['vps2vpn']), 'tag': _js_str(hashlib.sha256(sub_url.encode()).hexdigest()[:12])}
 
 
 def serve(port=None, host='::'):

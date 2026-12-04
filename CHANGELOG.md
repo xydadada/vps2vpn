@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **The subscription link opens the vps2vpn app by itself.** On Windows, opening the subscription link or the member center in a browser hands the subscription to the vps2vpn app without a click: the browser asks "Open vps2vpn?" (tick "Always allow" and later links go straight in), and the app offers to import it. Once per browser and subscription, remembered only when the browser's question or the app took the focus, so a PC without the app tries again next time; the "Open in the vps2vpn app" button and the download link stay. Not in WeChat/QQ's own browser. vps2vpn app 1.0.38 and later no longer import a subscription it already has a second time.
+  **订阅链接自动打开 vps2vpn 客户端。** 在 Windows 上用浏览器打开订阅链接或会员中心，不用点击按钮就会自动把订阅交给 vps2vpn 客户端：浏览器先问「要打开 vps2vpn 吗」（勾选「始终允许」以后就直接跳转），客户端再问要不要导入。同一个浏览器、同一个订阅只自动跳一次；只有浏览器弹了询问或客户端真的打开了才记下来，没装客户端的电脑下次打开还会再试。「在 vps2vpn 客户端中打开」按钮和下载链接都还在。微信 / QQ 内置浏览器不跳。客户端 1.0.38 起，已经有的订阅不会再重复导入一份。
+
 ## 0.2.56
 
 - **Upgrade from the panel.** The panel checks GitHub twice a day for a new release, shows it on the overview and tells you on Telegram once per version. Health & upkeep → Version & upgrades → "Upgrade to X": the release tarball is checked against its SHA256 like the one-line installer does, a backup is made, and install.sh runs in its own systemd unit (so it outlives the panel it restarts); a new version that does not start is rolled back by install.sh as before. The result (with the installer's log when it failed) shows on the page and on Telegram. Optional "Automatic upgrades" install new releases in the day's quietest hour, measured from the last day's traffic; a version that failed once is not retried by itself. Also `/upgrade` on Telegram and `vps2vpn upgrade`.
