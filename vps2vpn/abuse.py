@@ -113,13 +113,8 @@ def scan(s=None):
                     continue
                 auth = st.get('auth')
                 hp = split_addr(st.get('req_addr'))
-                if not isinstance(auth, str) or not auth.startswith('u') or not hp:
-                    continue
-                digits = auth[1:]
-                if not digits or len(digits) > 19 or not digits.isascii() or not digits.isdecimal():
-                    continue
-                uid = int(digits)
-                if 0 < uid <= 9223372036854775807:
+                uid = cores._stat_uid(auth)          # u<id> or u<id>.<password tag> (cores.hy2_stat_id)
+                if uid is not None and hp:
                     flows.append((uid, hp[0], hp[1]))
             coverage.append('hy2')
         except (OSError, ValueError):

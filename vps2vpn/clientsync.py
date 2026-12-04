@@ -206,21 +206,6 @@ def _cached_ok(folder, name):
     return bool(size) and signature_ok(name, digest.hexdigest(), size, sig_raw.decode('ascii', 'replace'))
 
 
-def held_version(folder):
-    """Newest version among the self-updating installers in `folder` that carry a signature."""
-    best = None
-    try:
-        names = os.listdir(folder)
-    except OSError:
-        return None
-    for n in names:
-        m = SELF_UPDATING.fullmatch(n)
-        if m and os.path.isfile(os.path.join(folder, n + '.sig')):
-            v = _version(m.group(1))
-            best = v if best is None or v > best else best
-    return best
-
-
 def _prune(folder, verified, log):
     """Remove what an earlier sync brought in and a newer verified panel-managed build of the same platform/arch
     slot supersedes: updating windows-amd64 must not delete an older windows-arm64 (or android-arm64) build, and
@@ -270,9 +255,8 @@ def sync(s, log=print, folder=None, api=RELEASE_API):
         if not wanted:
             return None
         newest = max(wanted.values())
-        held = held_version(folder)
-        if held is not None and held > newest:
-            return None
+        # No early stop when the folder holds something newer: a hand-placed newer Windows build must not
+        # keep the Android one at an old version. Each slot below is compared on its own.
         # One platform's installer at newest does not mean its siblings arrived. Each build (the name after its
         # version) counts as here when this folder holds it signed at that version, however it is written
         # (1.0 = 1.0.0).

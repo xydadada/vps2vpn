@@ -989,10 +989,13 @@ class IpWatch:
         cores.apply(force=True)         # after the lock: the cores' lock is never taken inside it
         log('public IP changed %s -> %s; subscriptions now use the new address' % (host, now))
         if s['node_master']:
-            # a joined server: people use the main server's links, which pick up the new address at its next sync
-            text = ('IP changed %s -> %s. The main server picks it up within a minute; apps get it at their next '
-                    'subscription update. / 服务器 IP 变了（%s → %s）。主服务器一分钟内会拿到新地址，大家的软件下次更新订阅时'
-                    '就会用新地址。' % (host, now, host, now))
+            # a joined server: the main server reaches it at the address in its join code, the old IP, and this
+            # server cannot reach the main one. Pasting the new join code there updates it in place (accounts and
+            # counts stay, see cluster._move_server); until then it stops syncing.
+            text = ('IP changed %s -> %s. The main server still uses the old address: copy this server\'s join code '
+                    '(Servers page here) and add it on the main server; it updates the address and keeps the '
+                    'accounts. / 服务器 IP 变了（%s → %s）。主服务器还在连旧地址：在这台面板「服务器」页复制加入码，'
+                    '到主服务器上再添加一次即可，会直接改成新地址，账号和流量都保留。' % (host, now, host, now))
         else:
             # the subscription links themselves name the old IP: apps cannot fetch the new subscription at all
             text = ('IP changed %s -> %s. Subscriptions now use it, but every subscription link and member page link '
@@ -1213,7 +1216,11 @@ class Scheduler:
             # Tell the admin while there is still time to fix it (port 80 blocked, DNS moved): a week ahead for
             # a 90-day domain certificate, 36 hours for a 6-day IP certificate (renewal starts at 72 hours).
             warn_hours = 36 if certs.is_ip(cert_host) else 7 * 24
-            if certs.trusted(cert_host) and not certs.acme_valid(warn_hours):
+            # Also once it has already lapsed or no longer covers the host (a new domain, IpWatch's new IP):
+            # apps that relied on it then see the self-signed one. A server that never had a trusted
+            # certificate (port 80 closed from the start) stays quiet: the panel shows that.
+            trusted = certs.trusted(cert_host)
+            if (not certs.acme_valid(warn_hours) if trusted else os.path.exists(paths.ACME_CRT)):
                 notify.send('certificate renewal failing: %s / 证书续期失败' % res[:200], key='cert', every=86400)
         elif res == 'ok':
             db.set_settings(cert_status='ok')

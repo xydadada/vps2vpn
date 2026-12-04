@@ -218,8 +218,8 @@ class IpChangeNotice(tu.Base):
         self.assertIn('新链接重新发给每个人', text)
         self.assertNotIn('next subscription update', text)
 
-    def test_a_joined_server_says_the_main_server_handles_it(self):
-        self.assertIn('主服务器一分钟内', self._notice(node_master='main', node_master_id='m1'))
+    def test_a_joined_server_says_to_add_its_join_code_on_the_main_server(self):
+        self.assertIn('到主服务器上再添加一次', self._notice(node_master='main', node_master_id='m1'))
 
 
 class PastedValues(tu.Base):
