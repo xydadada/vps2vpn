@@ -1532,9 +1532,24 @@ class Shadowrocket(tu.Base):
         self.assertIn(',no-resolve', conf)
         self.assertTrue(conf.rstrip().splitlines()[-1].startswith('FINAL,'))
         self.assertIn('update-url = https://example.org:8443/s/x?format=shadowrocket', conf)
-        db.set_settings(hy2_obfs='secret')
+        db.set_settings(hy2_obfs='se=cr+et')
         conf = subscription.shadowrocket(db.settings(), u, 'https://e.org')
-        self.assertNotIn('hysteria2,', conf)                      # salamander is not expressible there
+        hy = [l for l in conf.splitlines() if ' = hysteria2,' in l]
+        self.assertEqual(len(hy), 1)                              # salamander kept, not the node dropped (#283)
+        self.assertIn(', obfsParam=se=cr+et, ', hy[0])
+        self.assertIn('auth=', hy[0])
+
+    def test_hysteria_only_salamander_server_still_has_a_node(self):
+        db.set_settings(hy2_obfs='k3y-Ok', reality_enabled=False, tuic_enabled=False)
+        conf = subscription.shadowrocket(db.settings(), mk('hy', 10), 'https://e.org')
+        self.assertIn('obfsParam=k3y-Ok', conf)
+        self.assertNotIn('FINAL,REJECT', conf)
+
+    def test_unsafe_obfs_from_a_backup_drops_only_that_node(self):
+        n = {'type': 'hy2', 'name': 'H', 'server': '192.0.2.10', 'port': 443, 'password': 'u1:p', 'sni': 'e.org',
+             'pin': '', 'obfs': 'a,b\n[Proxy]', 'group': 'g'}
+        self.assertIsNone(subscription.shadowrocket_proxy(n))
+        self.assertIn('obfsParam=ok', subscription.shadowrocket_proxy(dict(n, obfs='ok')))
         self.assertEqual(subscription.detect_format('', 'shadowrocket'), 'shadowrocket')
 
     def test_restored_username_cannot_inject_shadowrocket_sections(self):
