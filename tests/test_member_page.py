@@ -161,6 +161,22 @@ class OpenOurClient(unittest.TestCase):
         self.assertIn('vps2vpn-client/releases/latest', src)
         self.assertIn('vps2vpn 客户端', dict(web.LANDING['zh']['apps'])['Windows'])
 
+    def test_windows_opens_the_app_by_itself_once(self):
+        # opening the page on Windows hands the link to the app without a click, once per browser and
+        # subscription, and only remembers it when the browser's question or the app took the focus
+        src = member_js()
+        self.assertIn("const autoOpen = onWindows() && im.vps2vpn ? autoOpenApp(im.vps2vpn, me.sub_url) : false;", src)
+        body = src[src.index('function autoOpenApp('):src.index('const chatBanner')]
+        self.assertIn('if (autoOpenTried || !link || !sub) return false;', body)
+        self.assertIn('if (seen.includes(tag)) return false;', body)
+        self.assertIn("addEventListener('blur', took)", body)
+        self.assertIn('location.href = link;', body)
+        self.assertNotIn('localStorage.setItem', body[:body.index('function took()')])   # not before it worked
+        self.assertNotIn('sub)', body[body.index('JSON.stringify'):])                     # the link itself is never stored
+        self.assertIn("autoOpen ? h('p', {class: 'muted', role: 'status'", src)
+        self.assertIn('勾选「始终允许」', src)
+        self.assertIn('Always allow', src)
+
 
 class Landing(tu.Base):
     def test_uses_effective_quota(self):
@@ -171,6 +187,16 @@ class Landing(tu.Base):
         self.assertIn('6.0 GB', page.replace('6.00', '6.0'))
         self.assertIn('Stash', page)
         self.assertTrue(b)
+
+    def test_windows_opens_the_app_by_itself(self):
+        a = db.add_user('amy', 10)
+        page = web.landing_page(db.settings(), db.user(a), 'https://h:1/s/x</script>')
+        script = page[page.rindex('<script>'):]
+        self.assertIn('if(!/Windows/i.test(ua)||/MicroMessenger|QQ\\//i.test(ua))return;', script)
+        self.assertIn('location.href="vps2vpn://install-config?url=https%3A%2F%2Fh%3A1%2Fs%2Fx%3C%2Fscript%3E', script)
+        self.assertEqual(script.count('</script>'), 1)
+        self.assertNotIn('/s/x', script)          # only a hash of the link is kept in the browser
+        self.assertEqual(web._js_str('a</b>&'), '"a\\u003c/b\\u003e\\u0026"')
 
 
 class TrafficRankSwitch(Server):
