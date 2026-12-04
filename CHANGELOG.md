@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.56
 
 - **Upgrade from the panel.** The panel checks GitHub twice a day for a new release, shows it on the overview and tells you on Telegram once per version. Health & upkeep → Version & upgrades → "Upgrade to X": the release tarball is checked against its SHA256 like the one-line installer does, a backup is made, and install.sh runs in its own systemd unit (so it outlives the panel it restarts); a new version that does not start is rolled back by install.sh as before. The result (with the installer's log when it failed) shows on the page and on Telegram. Optional "Automatic upgrades" install new releases in the day's quietest hour, measured from the last day's traffic; a version that failed once is not retried by itself. Also `/upgrade` on Telegram and `vps2vpn upgrade`.
   **面板里一键升级。** 面板每天两次查 GitHub 有没有新版本，有就在总览页提示，Telegram 每个版本提醒一次。「体检与维护」→「版本与升级」→「一键升级到 X」：和一键安装命令一样核对 SHA256、先备份，再在单独的 systemd 服务里运行安装脚本（面板重启时它不会被一起停掉）；新版本起不来照旧自动退回旧版本。结果显示在页面上（失败时带安装日志），也发到 Telegram。可选「自动升级」：在每天最空闲的那个小时自动装（按最近一天的流量实测，不是写死的时间），同一个版本失败过就不再自动重试。Telegram 里也可以发 `/upgrade`，服务器上可以运行 `vps2vpn upgrade`。

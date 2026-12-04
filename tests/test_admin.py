@@ -80,7 +80,8 @@ class Limits(tu.Base):
         db.update_user(uid, enabled=0, disabled_reason='')            # the admin turns it off by hand
         now = time.time()
         with mock.patch.object(db, 'users', return_value=stale):
-            self.assertFalse(jobs.device_limits(db.settings(), {uid: {'ips': ['1.1.1.1', '2.2.2.2'], 'devices': 2}}, now))
+            for t in (now - 60, now):                                 # over on two checks in a row
+                self.assertFalse(jobs.device_limits(db.settings(), {uid: {'ips': ['1.1.1.1', '2.2.2.2'], 'devices': 2}}, t))
         jobs.enforce(now + jobs.DEVICE_PAUSE + 1)
         u = db.user(uid)
         self.assertEqual((u['enabled'], u['disabled_reason'], u['paused_until']), (0, '', 0))   # stays off
@@ -88,7 +89,8 @@ class Limits(tu.Base):
     def test_device_limit_warn_only(self):
         db.set_settings(ip_limit_pause=False)
         uid = db.add_user('warned', 0, max_ips=1)
-        self.assertFalse(jobs.device_limits(db.settings(), {uid: {'ips': ['1.1.1.1', '2.2.2.2'], 'devices': 2}}))
+        for _ in range(2):                                            # over on two checks in a row
+            self.assertFalse(jobs.device_limits(db.settings(), {uid: {'ips': ['1.1.1.1', '2.2.2.2'], 'devices': 2}}))
         self.assertTrue(db.user(uid)['enabled'])
         self.assertEqual(len(db.events('devices')), 1)
         now = time.time()
