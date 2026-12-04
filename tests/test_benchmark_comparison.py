@@ -15,6 +15,10 @@ from unittest import mock
 
 from vps2vpn import bench, bench_compare
 
+# tools/run_tests.py runs this file on its own after the others: it measures real throughput in 0.1 s windows,
+# which time out while other test processes keep the CPU busy.
+RUN_ALONE = True
+
 SPEC = importlib.util.spec_from_file_location(
     'vps2vpn_comparison_tool', os.path.join(os.path.dirname(__file__), '..', 'tools', 'bench.py'))
 bench_tool = importlib.util.module_from_spec(SPEC)
