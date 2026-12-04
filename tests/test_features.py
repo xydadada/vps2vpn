@@ -873,12 +873,15 @@ class Abuse(tu.Base):
             {'auth': 'u' + '9' * 5000, 'req_addr': 'wrong.example:443'},
             {'auth': 'u2', 'req_addr': 'wrong.example:' + '8' * 5000},
             {'auth': 'u7', 'req_addr': 'valid.example:443'},
+            {'auth': 'u7.0123abcd', 'req_addr': 'valid.example:443'},     # tagged id (cores.hy2_stat_id)
+            {'auth': 'u3.nothex!', 'req_addr': 'wrong.example:443'},
         ]
         with unittest.mock.patch.object(abuse, '_hy2_streams', return_value=records), \
              unittest.mock.patch.object(abuse.cores, 'online_detail', return_value={}):
             report = abuse.scan(s)
-        self.assertEqual(report[7]['streams'], 1)
+        self.assertEqual(report[7]['streams'], 2)
         self.assertEqual(report[7]['targets'], 1)
+        self.assertNotIn(3, report)
         self.assertEqual(abuse.latest()['coverage'], ['hy2'])
 
     def test_invalid_tuic_container_does_not_drop_valid_hysteria(self):
