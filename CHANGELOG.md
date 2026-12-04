@@ -67,6 +67,9 @@
 - A paused account's subscription asks apps to refresh it every hour instead of every 12 hours, so after a top-up, the monthly reset or a new date the member's apps get their lines back within an hour without a manual refresh. A device pause tells the member it ends by itself instead of "contact the admin" (#366).
   停用中的账号，订阅里让客户端每小时更新一次（以前和正常账号一样 12 小时），批准加流量、月重置或延期后，成员的软件一小时内就能恢复线路，不用手动更新订阅。设备超限暂停时提示「几分钟后自动恢复」，不再写「请联系管理员」（#366）。
 
+- The speed test on Python 3.8 (Ubuntu 20.04) no longer reports the download's last request, timed out right at the end of the measurement, as an error.
+  测速：在 Python 3.8（Ubuntu 20.04）上，下载测速最后一个请求正好在结束时超时，不再被当成测速出错。
+
 ## 0.2.55
 
 - The cores can no longer open connections to private or special addresses (kernel rule `inet vps2vpn_egress`, loaded at boot, shown in `vps2vpn doctor`), so a camouflage domain that later resolves to an internal address cannot be used to reach it (#313).

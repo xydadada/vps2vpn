@@ -149,6 +149,20 @@ class BenchSources(unittest.TestCase):
         self.assertGreater(mbps, 0)
         self.assertEqual((errors, diag['retries']), ([], 1))
 
+    def test_a_timeout_at_the_end_of_the_test_is_not_an_error(self):
+        # Python 3.8 (Ubuntu 20.04): socket.timeout is not yet TimeoutError, and the last request's timeout
+        # is cut to the time left, so it often fires right at the end
+        import socket
+
+        class Opener:
+            def open(self, req, timeout):
+                time.sleep(timeout + 0.01)
+                raise socket.timeout('timed out')
+        diag, errors = {}, []
+        with mock.patch.object(self.bench, '_opener', lambda *a: Opener()):
+            self.saved[1](None, 1, 0.2, timeout=5, diagnostics=diag, errors=errors, url='http://192.0.2.1/')
+        self.assertEqual(errors, [])
+
     def test_explicit_origin_is_never_replaced(self):
         b = self.bench
         b.working_download_url = lambda *a, **k: self.fail('public sources probed for a fixture origin')
