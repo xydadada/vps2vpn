@@ -212,6 +212,14 @@ def unread(uid):
     return db.q('SELECT COUNT(*) FROM feedback WHERE user_id=? AND seen=0', (uid,))[0][0]
 
 
+def unread_replies(uid):
+    """The unread replies as "id:answered_at", newest first: a count alone cannot tell one reply read and another
+    written between two polls from no change (client #313)."""
+    rows = db.q('SELECT id, answered_at FROM feedback WHERE user_id=? AND seen=0 AND answered_at IS NOT NULL '
+                'ORDER BY answered_at DESC, id DESC LIMIT 20', (uid,))
+    return ['%d:%d' % (r['id'], r['answered_at']) for r in rows]
+
+
 # --- the admin's side --------------------------------------------------------------------------------------------
 def open_count():
     return db.q("SELECT COUNT(*) FROM feedback WHERE status='open'")[0][0]
