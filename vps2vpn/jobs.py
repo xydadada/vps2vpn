@@ -673,6 +673,7 @@ def watchdog(s):
 DEVICE_PAUSE = 600
 DEVICE_EVENT_EVERY = 3600
 _device_events = {}       # user id -> when its last "too many devices" event was recorded
+_devices_over = set()   # accounts over their device limit at the last check (device_limits)
 
 
 def online_everywhere(online, elsewhere):
@@ -699,6 +700,8 @@ def device_limits(s, online=None, now=None, elsewhere=None):
             log('device count of the joined servers unavailable: %s' % e)
             elsewhere = {}
     online = online_everywhere(online, elsewhere)
+    over_before = set(_devices_over)
+    _devices_over.clear()
     if not online:
         return False
     now = now or time.time()
@@ -709,6 +712,11 @@ def device_limits(s, online=None, now=None, elsewhere=None):
             continue
         n = d.get('devices', len(d.get('ips', [])))
         if n <= u['max_ips']:
+            continue
+        # Over on two checks in a row, not one reading: a phone moving from Wi-Fi to 4G leaves its old address
+        # listed until that connection times out, and was counted as a second device for that minute.
+        _devices_over.add(u['id'])
+        if u['id'] not in over_before:
             continue
         # With warnings only, an account stays over its limit check after check; one event an hour is
         # enough, and the event log keeps only the latest 1000 rows (registrations and requests included).

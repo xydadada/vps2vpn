@@ -120,8 +120,8 @@ class Hy2RotationKicks(tu.Base):
                 mock.patch.object(cores.urllib.request, 'urlopen') as op:
             op.return_value.__enter__.return_value.read.return_value = __import__('json').dumps(online).encode()
             kicked = cores.hy2_kick_strays(db.settings())
-        # the old password's id is kicked; a bare pre-upgrade id of a still-allowed account stays
-        self.assertEqual(kicked, sorted([before, 'u999']))
+        # the old password's id is kicked, and a bare pre-upgrade id (its password unknown) too
+        self.assertEqual(kicked, sorted([before, 'u%d' % uid, 'u999']))
 
 
 class AdminRotate(tu.Base):
@@ -182,3 +182,37 @@ class ServerResetDayChange(tu.Base):
         got = db.settings()['server_month']
         self.assertEqual((got['rx'], got['tx']), (500, 1))
         self.assertEqual(got['period'], jobs.period_of(1773100800, 5))
+
+
+class TuicRemainder(tu.Base):
+    def test_old_remainder_is_not_dumped_on_the_next_busy_account(self):
+        from vps2vpn import cores
+        m = cores.TuicMeter()
+        clock_now = [1000.0]
+        with mock.patch.object(cores.time, 'monotonic', lambda: clock_now[0]):
+            m.sample({}, data={'uploadTotal': 0, 'downloadTotal': 0, 'connections': []}, users={1, 2})
+            # 10 GB through short connections nobody could be credited with, for longer than the limit
+            for i in range(1, 12):
+                clock_now[0] += 60
+                m.sample({}, data={'uploadTotal': i * GB, 'downloadTotal': i * GB, 'connections': []}, users={1, 2})
+            clock_now[0] += 2
+            conn = {'id': 'c', 'chains': ['u2'], 'upload': 1000, 'download': 1000}
+            m.sample({}, data={'uploadTotal': 11 * GB + 1000, 'downloadTotal': 11 * GB + 1000,
+                               'connections': [conn]}, users={1, 2})
+        up, down = m.acc.get(2, (0, 0))
+        self.assertLess(up, 6 * GB)            # at most the last few minutes, not the 11 GB backlog
+
+
+class DeviceCountIpv6Lines(tu.Base):
+    def test_one_phone_on_both_hysteria_lines_is_one_device(self):
+        from vps2vpn import cores
+        s = dict(db.settings(), ipv6_nodes=True, public_ipv6='2001:db8::1', public_host='192.0.2.1',
+                 reality_enabled=False, hy2_enabled=True, tuic_enabled=False)
+        resp = mock.MagicMock()
+        resp.__enter__.return_value.read.return_value = b'{"u7.0123abcd": 2}'
+        with mock.patch.object(cores.urllib.request, 'urlopen', return_value=resp):
+            out, _ = cores._online_probe(s)
+        self.assertEqual(out[7]['devices'], 1)
+        with mock.patch.object(cores.urllib.request, 'urlopen', return_value=resp):
+            out, _ = cores._online_probe(dict(s, ipv6_nodes=False))
+        self.assertEqual(out[7]['devices'], 2)

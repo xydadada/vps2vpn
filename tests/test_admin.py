@@ -60,6 +60,8 @@ class Limits(tu.Base):
         online = {uid: {'ips': ['1.1.1.1', '2.2.2.2'], 'devices': 3, 'protocols': ['hy2', 'reality']},
                   other: {'ips': ['3.3.3.3'], 'devices': 1, 'protocols': ['reality']}}
         now = time.time()
+        self.assertFalse(jobs.device_limits(db.settings(), online, now - 60))     # one reading is not enough
+        self.assertTrue(db.user(uid)['enabled'])
         self.assertTrue(jobs.device_limits(db.settings(), online, now))
         u = db.user(uid)
         self.assertEqual((u['enabled'], u['disabled_reason']), (0, 'devices'))

@@ -142,7 +142,7 @@ def xray_config(s, users):
         # outbound (UseIP) each look the name up again, so with a TTL-0 record a name could answer public to the
         # geoip:private rule and private to the dial. Filtered at the resolver, no lookup can return one.
         'dns': {'servers': [{'address': a, 'unexpectedIPs': ['geoip:private']}
-                            for a in ['https+local://%s/dns-query' % ip for ip, _ in system.doh_servers()[:2]]
+                            for a in ['https+local://%s/dns-query' % ip for ip, _ in doh_choice(s)[:2]]
                             + ['localhost']],
                 'queryStrategy': 'UseIP'},
         'inbounds': [{
@@ -205,7 +205,7 @@ def hysteria_config(s, users):
     if s['hy2_obfs']:
         conf['obfs'] = {'type': 'salamander', 'salamander': {'password': s['hy2_obfs']}}
         del conf['masquerade']   # salamander traffic is not HTTP/3, so there is nothing to masquerade as
-    doh = system.doh_servers()
+    doh = doh_choice(s)
     if doh:                      # otherwise Hysteria uses the system resolver
         conf['resolver'] = {'type': 'https', 'https': {'addr': doh[0][0] + ':443', 'timeout': '4s', 'sni': doh[0][1]}}
     return conf
@@ -241,11 +241,10 @@ def hy2_kick_strays(s, timeout=2):
             online = json.loads(r.read(1 << 20))
         if not isinstance(online, dict):
             return []
-        # A bare u<id> was logged in before ids carried a password tag (an upgrade): kept while that account
-        # still may log in, so upgrading does not drop every Hysteria connection once.
-        bare = {a.partition('.')[0] for a in allowed}
-        strays = sorted(k for k in online if isinstance(k, str) and k not in allowed
-                        and not ('.' not in k and k in bare))
+        # A bare u<id> logged in before ids carried a password tag, with whatever password was current then:
+        # closed too (once, after the upgrade; the apps reconnect at once), or a leaked link that was already
+        # connected would outlive the new link.
+        strays = sorted(k for k in online if isinstance(k, str) and k not in allowed)
         if strays:
             req = urllib.request.Request(base + '/kick', data=json.dumps(strays).encode(), method='POST',
                                          headers=dict(hdr, **{'Content-Type': 'application/json'}))
@@ -287,7 +286,7 @@ def tuic_config(s, users):
                   + [{'auth_user': [email(u)], 'outbound': email(u)} for u in users],
                   'final': 'direct'},
     }
-    doh = system.doh_servers()
+    doh = doh_choice(s)
     if doh:                      # encrypted DNS when reachable from this server, the system resolver otherwise
         conf['dns'] = {'servers': [{'type': 'https', 'tag': 'doh', 'server': doh[0][0], 'tls': {'server_name': doh[0][1]}},
                                    {'type': 'local', 'tag': 'local'}], 'final': 'doh'}
@@ -396,6 +395,17 @@ def _resolver_in_use(s):
     return used
 
 
+def doh_choice(s):
+    """The DoH resolvers that answer, the one the configs already use first while it still answers. Probing
+    again (daily, or after one missed health check) can reorder them; switching back to the first of the list
+    when the one in use still works would rewrite Hysteria's and TUIC's configs and restart both for nothing
+    (a Hysteria restart costs its users ~30 s, #222)."""
+    ok = system.doh_servers()
+    used = _resolver_in_use(s)
+    keep = [x for x in ok if x[0] in used]
+    return keep[:1] + [x for x in ok if x not in keep[:1]]
+
+
 def dns_drift(s=None):
     """True when Hysteria or TUIC should get another resolver (#357). Neither falls back by itself (Hysteria takes
     one resolver; sing-box's DNS final is the DoH server), and the choice used to be made only when a config was
@@ -407,13 +417,13 @@ def dns_drift(s=None):
     used = _resolver_in_use(s)
     if not used:
         return False
-    ok = system.doh_servers()
+    ok = doh_choice(s)
     want = ok[0][0] if ok else ''
     if used != {want}:
         return True
     if want and not system.doh_answers(*ok[0]):
         system.forget_doh()
-        ok = system.doh_servers()
+        ok = doh_choice(s)
         return (ok[0][0] if ok else '') != want
     return False
 
@@ -1205,6 +1215,9 @@ def collect_traffic(s=None):
     return out
 
 
+TUIC_PENDING_MAX_AGE = 300     # seconds TUIC traffic nobody can be credited with is kept (TuicMeter)
+
+
 class TuicMeter:
     """Per-user TUIC traffic from sing-box's Clash API (official builds have no per-user counters).
 
@@ -1223,6 +1236,7 @@ class TuicMeter:
         self.share = {}            # uid -> recent bytes (decaying): how to split the remainder
         self.acc = {}              # uid -> (up, down) not yet handed to collect_traffic
         self.pending = [0, 0]      # remainder nobody could be credited with yet
+        self.pending_since = None  # monotonic time the remainder has waited for someone to credit it to
 
     @staticmethod
     def poll(s, timeout=3):
@@ -1329,6 +1343,17 @@ class TuicMeter:
                 self._add(uid, a, b)
                 given[0], given[1] = given[0] + a, given[1] + b
             self.pending = [self.pending[0] - given[0], self.pending[1] - given[1]]   # rounding is carried, not lost
+            self.pending_since = None
+        elif self.pending[0] > 0 or self.pending[1] > 0:
+            # Nobody to credit it to (only short connections, or the account that made it was switched off). It
+            # waits a little for a busy account to show up, then is dropped: a backlog of hours landing on the
+            # first account that opens one long connection would bill that person for everybody's traffic.
+            now = time.monotonic()
+            if self.pending_since is None:
+                self.pending_since = now
+            elif now - self.pending_since > TUIC_PENDING_MAX_AGE:
+                self.pending = [min(0, self.pending[0]), min(0, self.pending[1])]
+                self.pending_since = None
         return True
 
     def sample(self, s, data=None, users=None):
@@ -1506,8 +1531,15 @@ def _online_probe(s):
             pass
     if not known:
         return None, False
-    return {uid: {'protocols': sorted(d['protocols']), 'ips': sorted(d['ips']), 'conns': d['conns'], 'hy2': d['hy2'],
-                  'devices': device_estimate(d['ips'], d['hy2'])} for uid, d in out.items()}, reality_ok
+    # With IPv6 entries every server has two Hysteria 2 lines ("X Hysteria2" and "X Hysteria2 IPv6"); a group
+    # that tests both keeps one connection on each, so one phone counted as two Hysteria clients and an account
+    # limited to one device was paused for using one phone.
+    copies = 2 if s.get('ipv6_nodes') and s.get('public_ipv6') and ':' not in str(s.get('public_host', '')) else 1
+
+    def hy2(d):
+        return -(-d['hy2'] // copies)
+    return {uid: {'protocols': sorted(d['protocols']), 'ips': sorted(d['ips']), 'conns': d['conns'], 'hy2': hy2(d),
+                  'devices': device_estimate(d['ips'], hy2(d))} for uid, d in out.items()}, reality_ok
 
 
 def device_estimate(ips, hy2_clients=0):

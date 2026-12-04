@@ -666,7 +666,8 @@ class DeviceValues(tu.Base):
         devices.report(self.u, PIXEL, '', int(time.time()))
         sent = []
         with mock.patch.object(notify, 'send', lambda text, **k: sent.append(text)):
-            jobs.device_limits(db.settings(), {self.uid: {'ips': ['198.51.100.1', '198.51.100.2']}})
+            for _ in range(2):                                     # over on two checks in a row
+                jobs.device_limits(db.settings(), {self.uid: {'ips': ['198.51.100.1', '198.51.100.2']}})
         self.assertIn('vps2vpn: 小明的 Pixel 8', sent[0])
         self.assertIn('小明的 Pixel 8', db.events('devices')[0]['detail'] if hasattr(db, 'events') else sent[0])
 
