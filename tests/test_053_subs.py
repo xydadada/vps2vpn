@@ -213,6 +213,17 @@ class ClientSyncIntegrity(_SyncBase):
         self.assertIsNone(self._sync())
         self.assertFalse(os.path.exists(os.path.join(self.dir, 'vps2vpn-1.2.3-windows-amd64-setup.exe')))
 
+    def test_manual_newer_build_of_one_platform_does_not_hold_back_another(self):
+        with open(os.path.join(self.dir, 'vps2vpn-9.0.0-windows-amd64-setup.exe'), 'wb') as f:
+            f.write(b'manual')
+        with open(os.path.join(self.dir, 'vps2vpn-9.0.0-windows-amd64-setup.exe.sig'), 'wb') as f:
+            f.write(b'manual-sig\n')
+        self._release('1.2.3', {'vps2vpn-1.2.3-windows-amd64-setup.exe': b'older',
+                                'vps2vpn-1.2.3-android-arm64.apk': b'apk'})
+        self.assertEqual(self._sync(), '1.2.3')
+        self.assertTrue(os.path.exists(os.path.join(self.dir, 'vps2vpn-1.2.3-android-arm64.apk')))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'vps2vpn-1.2.3-windows-amd64-setup.exe')))
+
 
 class ClientSyncArchSlots(_SyncBase):
     """#179: cleanup must group by platform/arch slot, not OS alone."""
