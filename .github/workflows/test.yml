@@ -30,7 +30,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m unittest discover -s tests -t . -v
+      # one process per test module, 2 x CPUs at a time: the suite mostly waits on sockets, so this takes
+      # about a minute instead of five (tools/run_tests.py; `unittest discover` still runs the same tests)
+      - run: python tools/run_tests.py
       - run: python -m compileall -q vps2vpn tools deploy
 
   e2e:
@@ -99,8 +101,9 @@ jobs:
   install-distros:
     # the real installer in a container per distro people rent VPSes with, systemd as PID 1:
     # fresh install, panel answers on its port, upgrade snapshot keeps the database, rollback, reinstall.
-    # Each distro takes 1-3 minutes, so a few share one runner: fewer slots to wait for. Every distro runs
-    # even when an earlier one in the group fails.
+    # Each distro takes 1-3 minutes, mostly waiting on package mirrors, so a few share one runner and run
+    # side by side: fewer slots to wait for, and the group takes about as long as its slowest distro. Every
+    # distro runs to the end even when another in the group fails; each one's log prints in turn.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -113,10 +116,18 @@ jobs:
       - name: Install in each distro
         env:
           GH_TOKEN: ${{ github.token }}
+          IMAGES: ${{ matrix.images }}
         run: |
+          read -ra images <<< "$IMAGES"
+          pids=()
+          for image in "${images[@]}"; do
+            bash tests/container_install.sh "$image" > "$RUNNER_TEMP/$(printf '%s' "$image" | tr -c 'a-zA-Z0-9' '-').log" 2>&1 &
+            pids+=("$!")
+          done
           failed=''
-          for image in ${{ matrix.images }}; do
-            echo "::notice::$image"
-            bash tests/container_install.sh "$image" || failed="$failed $image"
+          for i in "${!images[@]}"; do
+            image=${images[$i]}
+            if wait "${pids[$i]}"; then echo "::notice::$image passed"; else failed="$failed $image"; echo "::error::$image failed"; fi
+            cat "$RUNNER_TEMP/$(printf '%s' "$image" | tr -c 'a-zA-Z0-9' '-').log"
           done
           [ -z "$failed" ] || { echo "::error::failed on:$failed"; exit 1; }

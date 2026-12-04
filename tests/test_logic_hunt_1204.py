@@ -112,3 +112,8 @@ class RealityPort(ta.AdminWeb):
             kit = f.read()
         self.assertIn('/^TCP (\\d+) is used inside the server/', kit)
         self.assertIn("/^TCP 80 is needed for free Let's Encrypt/", kit)
+
+
+for _name in dir(ta.AdminWeb):          # run only the tests above, not the base class's a second time
+    if _name.startswith('test') and _name not in vars(RealityPort):
+        setattr(RealityPort, _name, None)

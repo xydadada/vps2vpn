@@ -893,6 +893,11 @@ class AsTheMemberSeesIt(OverHttps):
         self.assertEqual(web._fails, {})                                       # and no sign-in budget was spent
 
 
+for _name in dir(OverHttps):          # run only the tests above, not the base class's a second time
+    if _name.startswith('test') and _name not in vars(AsTheMemberSeesIt):
+        setattr(AsTheMemberSeesIt, _name, None)
+
+
 RID = 'Zq3xV9-kP2_mN7bR4tY8wL'          # 22 base64url characters: what a 128-bit random id looks like
 RID2 = '0123456789abcdef0123456789abcdef'
 

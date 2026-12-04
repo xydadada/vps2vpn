@@ -465,7 +465,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/xydadada/vps2vpn/main/instal
 ## 开发
 
 ```bash
-python -m unittest discover -s tests -t . -v   # 全部离线测试
+python tools/run_tests.py                 # 全部离线测试（多进程，约 1 分钟）
 python tests/dev_server.py 8443           # 本机跑面板（开发模式，不动系统）
 python tests/e2e_local.py ./bins          # 真程序端到端测试
 sudo bash tests/vps_acceptance.sh --full  # 在一台可以随便折腾的真 VPS 上做验收（含重装、卸载再装）
