@@ -238,6 +238,8 @@ bash "$(ls -d /var/lib/vps2vpn/upgrade-snapshots/*-v*/ | tail -1)restore.sh"   #
 
 **流量倍率**：每台服务器可以设倍率（机场常见做法），比如东京 ×2 表示在东京用 1 GB 记 2 GB，×0.5 记一半，0 表示不计。订阅里的节点组名会带上「×2」。主服务器自己的倍率也在这一页设。
 
+**升级其他服务器**：主服务器知道有新版本时，「多服务器」页上版本旧的那台旁边会出现「升级到 X」，点一下那台就自己从 GitHub 下载最新正式版、核对后安装，不用登录那台。（那台要先是带这个功能的版本；更旧的会提示在那台上运行一次安装命令。）
+
 「多服务器」页还能设本机每月流量上限（到 80% / 100% 时 Telegram 提醒，不会自动断网）和 VPS 续费日（到期前 7 天、3 天、1 天和当天提醒）。
 
 ---
@@ -551,7 +553,7 @@ Easiest: in the panel. A new release shows on the overview (and on Telegram); He
 
 ### Several servers
 
-Deployer (Chinese UI): under 这台服务器怎么用 pick 加到 <first server> 下面 (needs the first server deployed from the same computer, so its panel password is saved). By hand: copy the join code from the new server's Servers page and paste it on the main server's Servers page. Users are managed on the main server only; every subscription gets each server's entries and traffic counts against the same quota. Each server can have a traffic rate (x2 counts 1 GB as 2 GB), shown in the group names.
+Deployer (Chinese UI): under 这台服务器怎么用 pick 加到 <first server> 下面 (needs the first server deployed from the same computer, so its panel password is saved). By hand: copy the join code from the new server's Servers page and paste it on the main server's Servers page. Users are managed on the main server only; every subscription gets each server's entries and traffic counts against the same quota. Each server can have a traffic rate (x2 counts 1 GB as 2 GB), shown in the group names. A joined server older than the newest release gets an "Upgrade to X" button on the Servers page: it then installs GitHub's newest release itself (the main server only asks; it never sends code).
 
 ### Telegram bot
 

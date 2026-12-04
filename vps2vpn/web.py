@@ -1128,7 +1128,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 apply_async()
             return self.refused(lambda: members.decide(int(m.group(1)), m.group(2) == 'approve', d.get('add_gb'),
                                                        d.get('answer', '')), after=after)
-        m = re.fullmatch(r'servers/([0-9a-f]{8})/(remove|save|sync|forget)', api)
+        m = re.fullmatch(r'servers/([0-9a-f]{8})/(remove|save|sync|forget|upgrade)', api)
         if m:
             return self.api_server_action(m.group(1), m.group(2)) if method == 'POST' else self.json({'error': 'POST only'}, 405)
         routes = {
@@ -2003,6 +2003,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             released = cluster.remove_server(sid, jobs.log)
             jobs.log('server removed%s' % ('' if released else ' (unreachable: it is told when it answers again)'))
             return self.json({'ok': True, 'released': released, 'servers': cluster.view(db.settings())})
+        elif action == 'upgrade':
+            try:
+                cluster.request_upgrade(sid)
+            except ValueError as e:
+                return self.json({'error': str(e)}, 409)
+            jobs.log('asked server %s to upgrade' % sid)
         elif action == 'save':
             d = self.body_json()
             fields = {k: d[k] for k in ('name', 'enabled', 'rate') if k in d}
