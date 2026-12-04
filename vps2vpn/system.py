@@ -1,6 +1,7 @@
 """Talking to the operating system: services, kernel tuning, port hopping, firewall, health."""
 import ipaddress
 import json
+import math
 import os
 import re
 import shlex
@@ -690,6 +691,83 @@ def public_ip(v6=False):
         except (OSError, AttributeError, ValueError, UnicodeError):
             continue
     return ''
+
+
+def clock_offset():
+    """How far this server's clock is off, in seconds (positive: ahead), or None when it cannot be measured.
+
+    Measured, not taken from the NTP flag: a clock can say "synchronized" through a time source that is itself
+    wrong, or have NTP off and still be right. Cloudflare's trace page gives its own time to the millisecond;
+    the request's round trip bounds the error (half of it), so a slow answer is not used."""
+    ctx = ssl.create_default_context()
+    best = None
+    for url in ('https://1.1.1.1/cdn-cgi/trace', 'https://[2606:4700:4700::1111]/cdn-cgi/trace',
+                'https://one.one.one.one/cdn-cgi/trace'):
+        try:
+            t0 = time.time()
+            m0 = time.monotonic()
+            with netio.urlopen(url, 8, timeout=5, context=ctx) as response:
+                text = response.read(4096).decode()
+            rtt = time.monotonic() - m0
+            ts = next((line[3:].strip() for line in text.splitlines() if line.startswith('ts=')), '')
+            there = float(ts)
+        except (OSError, ValueError, UnicodeError):
+            continue
+        if not math.isfinite(there) or rtt > 4:
+            continue
+        off = t0 + rtt / 2 - there
+        if best is None or rtt < best[1]:
+            best = (off, rtt)
+        if rtt < 1:
+            break
+    return None if best is None else round(best[0], 1)
+
+
+def set_clock(offset, log=print):
+    """Put the clock right: NTP on first; if it stays off by more than CLOCK_TOLERANCE (NTP blocked by the
+    provider, a broken time source), step it once to the measured time through timedated. Returns the new
+    offset (None: could not measure) or raises RuntimeError with what failed."""
+    if not paths.LIVE:
+        return offset
+    if shutil.which('timedatectl'):
+        run(['timedatectl', 'set-ntp', 'true'])
+        for _ in range(3):
+            time.sleep(3)
+            now = clock_offset()
+            if now is not None and abs(now) <= CLOCK_TOLERANCE:
+                return now
+        now = clock_offset()
+        if now is None:
+            return None
+        target = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(time.time() - now + 1))
+        # timedated refuses set-time while NTP is on; it is turned on again right after
+        run(['timedatectl', 'set-ntp', 'false'])
+        r = run(['timedatectl', 'set-time', target])
+        run(['timedatectl', 'set-ntp', 'true'])
+        if r.returncode != 0:
+            raise RuntimeError('timedatectl set-time failed: %s' % (r.stderr or r.stdout).strip()[-200:])
+        log('clock was %+.0f s off; set to the measured time' % now)
+        return clock_offset()
+    raise RuntimeError('timedatectl is not installed')
+
+
+def cleanup_disk(log=print):
+    """The health check's "Fix" for a full disk: things that are safe to drop on any server (old system logs,
+    the package manager's download cache). Never touches the owner's files, backups or snapshots."""
+    if not paths.LIVE:
+        return
+    if shutil.which('journalctl'):
+        run(['journalctl', '--vacuum-size=50M'], timeout=120)
+    for tool, cmd in (('apt-get', ['apt-get', 'clean']), ('dnf', ['dnf', 'clean', 'packages']),
+                      ('yum', ['yum', 'clean', 'packages']), ('zypper', ['zypper', '-n', 'clean']),
+                      ('pacman', ['pacman', '-Sc', '--noconfirm'])):
+        if shutil.which(tool):
+            run(cmd, timeout=120)
+            break
+    log('disk clean-up: old system logs and package downloads removed')
+
+
+CLOCK_TOLERANCE = 10      # seconds: two-step sign-in codes last 30 s, certificates and TLS want much less than that
 
 
 # --- REALITY camouflage site check ------------------------------------------------

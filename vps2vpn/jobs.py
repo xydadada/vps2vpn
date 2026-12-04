@@ -13,7 +13,7 @@ import threading
 import time
 import traceback
 
-from . import abuse, aicheck, certs, clientsync, clock, cluster, cores, db, members, monitor, notify, paths, rules, shaper, system
+from . import abuse, aicheck, certs, clientsync, clock, cluster, cores, db, members, monitor, notify, paths, rules, shaper, system, upgrade
 
 LOG = []          # recent events shown in the panel
 _log_lock = threading.Lock()
@@ -902,13 +902,35 @@ def tg_command(text):
         if not bad and not unk:
             return '✅ 体检全部正常' if zh else '✅ Health check: all good'
         sep = '：' if zh else ': '
-        lines = ['❌ %s%s%s' % (r['name'], sep, r.get('fix') or r.get('detail', '')) for r in bad]
+        # the panel's button is a command here
+        fix = lambda r: (r.get('fix') or r.get('detail', '')).replace('点击「自动修复」', '发送 /fix ').replace('press "Fix"', 'send /fix')
+        lines = ['❌ %s%s%s' % (r['name'], sep, fix(r)) for r in bad]
         lines += ['⚠️ %s%s%s' % (r['name'], sep, r.get('detail') or ('无法判断' if zh else 'unknown')) for r in unk]
         return '\n'.join(lines)
+    if cmd == '/fix':
+        # the health check's repairs, without the panel: everything it can fix by itself, except a reinstall
+        # (that needs a confirmation) and a new camouflage site (every app would have to refresh)
+        from . import doctor
+        acts = sorted({r['repair'] for r in doctor.run_all() if r.get('repair')} - {'reinstall', 'camouflage'})
+        if not acts:
+            return '✅ 没有需要自动修复的问题' if zh else '✅ Nothing to fix automatically'
+        done, failed = doctor.carry_out(acts, s, log, lambda force=False: cores.apply(force=force))
+        return (('🔧 已修复：%s' if zh else '🔧 Fixed: %s') % ', '.join(done or ['-'])
+                + (('\n⚠️ 没修好：%s（详情见面板）' if zh else '\n⚠️ Not fixed: %s (see the panel)')
+                   % ', '.join(failed) if failed else '') + ('\n再发 /doctor 看看结果。' if zh else '\nSend /doctor to see the result.'))
+    if cmd == '/upgrade':
+        st = upgrade.load()
+        if not upgrade.newer(st.get('latest')):
+            return ('✅ 已经是最新版 %s' % upgrade.VERSION) if zh else ('✅ Already the newest version, %s' % upgrade.VERSION)
+        ok, why = upgrade.start(s, log, why='telegram')
+        if ok:
+            return ('⏳ 正在升级到 %s，大约 1–2 分钟，完成后会告诉你。' % st['latest']) if zh else \
+                ('⏳ Upgrading to %s, about 1-2 minutes; you will be told when it is done.' % st['latest'])
+        return ('⚠️ 没能开始升级（%s），请在面板「体检与维护」查看' % why) if zh else ('⚠️ Upgrade did not start (%s); see the panel' % why)
     if cmd == '/ai':
         return ai_text(aicheck.run())
-    return ('可用命令：\n/status 服务器状态\n/users 使用者用量\n/user 名字 某个人的详情\n/expiring 快到期或快用完的账号\n/doctor 一键体检\n/ai AI 可用性检测\n/backup 发送备份' if zh else
-            'Commands:\n/status server status\n/users usage per user\n/user NAME one user\n/expiring accounts ending or running out soon\n/doctor health check\n/ai AI availability\n/backup send a backup')
+    return ('可用命令：\n/status 服务器状态\n/users 使用者用量\n/user 名字 某个人的详情\n/expiring 快到期或快用完的账号\n/doctor 一键体检\n/fix 自动修复体检发现的问题\n/upgrade 升级到最新版\n/ai AI 可用性检测\n/backup 发送备份' if zh else
+            'Commands:\n/status server status\n/users usage per user\n/user NAME one user\n/expiring accounts ending or running out soon\n/doctor health check\n/fix repair what the health check found\n/upgrade install the newest version\n/ai AI availability\n/backup send a backup')
 
 
 def ai_text(res):
@@ -1153,6 +1175,14 @@ class Scheduler:
             # Asks outside servers for our address, which can take several timeouts: beside the quota pass.
             # One at a time, so IpWatch's state has a single writer; cores.apply takes its own lock.
             self.in_background('ipwatch', self.ipwatch.check, s)
+        if paths.LIVE and self.due('upgrade-finish', 10):
+            upgrade.finish(log, notify.send)
+        if paths.LIVE and self.due('upgrade-check', upgrade.CHECK_EVERY):
+            self.in_background('upgrade-check', self.upgrade_check)
+        if paths.LIVE and s.get('auto_upgrade') and self.due('auto-upgrade', 600):
+            self.in_background('auto-upgrade', self.auto_upgrade, s)
+        if paths.LIVE and self.due('clock', 6 * 3600):
+            self.in_background('clock', self.clock_check)
         if paths.LIVE and self.due('aicheck', 86400):
             self.in_background('aicheck', ai_recheck, s, log)
         if self.due('feedback', 86400):
@@ -1199,6 +1229,46 @@ class Scheduler:
                 with self._tg_backup_lock:
                     if self._tg_backup_gen == gen:
                         self._tg_backup_busy = False
+
+    def upgrade_check(self):
+        """Twice a day: is there a newer vps2vpn? Tell the owner once per version (Telegram; the panel shows it)."""
+        try:
+            st = upgrade.check(log)
+        except (OSError, ValueError):
+            return            # GitHub out of reach: tried again in 12 hours, the panel keeps the last answer
+        if upgrade.newer(st.get('latest')) and not db.settings().get('auto_upgrade'):
+            notify.send('vps2vpn %s is available (this server: %s). Panel > Health & maintenance > Upgrade. / '
+                        'vps2vpn 有新版本 %s（这台是 %s）。在面板「体检与维护」点「一键升级」即可。'
+                        % (st['latest'], upgrade.VERSION, st['latest'], upgrade.VERSION),
+                        key='upgrade-available-' + st['latest'], every=30 * 86400)
+
+    def auto_upgrade(self, s):
+        """Automatic upgrades: in the hour of the day with the least traffic (measured from the last day),
+        once per new version (a failed one waits for the owner, it is not tried every night)."""
+        st = upgrade.load()
+        quiet = upgrade.quiet_hour(HISTORY.snapshot(), lambda ts: clock.local(ts).tm_hour)
+        if not upgrade.auto_due(s, st, clock.local().tm_hour, quiet):
+            return
+        ok, why = upgrade.start(s, log, why='automatic')
+        if ok:
+            # remembered only once the installer ran: GitHub out of reach at that hour is tried again
+            upgrade.save(auto_tried=st['latest'])
+
+    def clock_check(self):
+        """A clock that drifted (NTP blocked, a VM restored from a snapshot) breaks sign-in codes and TLS:
+        measure it every 6 hours and put it right."""
+        off = system.clock_offset()
+        if off is None or abs(off) <= system.CLOCK_TOLERANCE:
+            return
+        log('clock is %+.1f s off; correcting it' % off)
+        try:
+            after = system.set_clock(off, log)
+        except RuntimeError as e:
+            log('clock could not be corrected: %s' % e)
+            after = off
+        if after is not None and abs(after) > system.CLOCK_TOLERANCE:
+            notify.send('server clock is %+.0f s off and could not be corrected / 服务器时间差了 %+.0f 秒，'
+                        '没能自动校准，请在面板体检里查看' % (after, after), key='clock', every=86400)
 
     def dns_check(self, s):
         if cores.dns_drift(s):

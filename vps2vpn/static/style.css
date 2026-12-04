@@ -357,6 +357,7 @@ details.more>div{margin-top:10px;color:var(--muted);font-size:12.5px;line-height
 .svc .chip{grid-row:1/span 2;grid-column:2}
 .doc-row{display:grid;grid-template-columns:22px minmax(0,1fr);gap:10px;padding:10px 0;border-bottom:1px dashed var(--line)}
 .doc-row:last-child{border:0}.doc-row .dot{margin:6px 0 0}.doc-row b{font-size:13.5px}.doc-row small{display:block;color:var(--muted);font-size:12px}.doc-row .doc-detail{color:var(--muted);font-size:12px}
+.doc-row.has-fix{grid-template-columns:22px minmax(0,1fr) auto}.doc-row>.btn{align-self:start;white-space:nowrap}
 .doc-row .fix{margin-top:6px;font-size:12.5px;background:var(--warn-soft);color:var(--text);border-radius:10px;padding:8px 10px}
 .proto{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--panel-2)}
 .proto+.proto{margin-top:10px}.proto .check{grid-column:1/-1;font-weight:700}.proto em{grid-column:1/-1;font-style:normal;font-size:12px;color:var(--muted);line-height:1.7}

@@ -145,12 +145,22 @@ def kernel(s):
 
 
 def clock():
-    if not paths.LIVE or not shutil.which('timedatectl'):
+    if not paths.LIVE:
         return []
-    r = system.run(['timedatectl', 'show', '-p', 'NTPSynchronized', '--value'])
-    v = r.stdout.strip()
-    return [_check('clock', v == 'yes', 'NTP synchronized: %s' % (v or '?'), 'timedatectl set-ntp true',
-                   'ntp_yes' if v == 'yes' else 'ntp_no')]
+    ntp = ''
+    if shutil.which('timedatectl'):
+        ntp = system.run(['timedatectl', 'show', '-p', 'NTPSynchronized', '--value']).stdout.strip()
+    off = system.clock_offset()
+    if off is None:
+        # could not reach the time reference: the NTP flag is all there is
+        if not ntp:
+            return []
+        return [_check('clock', ntp == 'yes', 'NTP synchronized: %s' % ntp, 'timedatectl set-ntp true',
+                       'ntp_yes' if ntp == 'yes' else 'ntp_no')]
+    ok = abs(off) <= system.CLOCK_TOLERANCE
+    return [_check('clock', ok, 'off by %+.1f s (NTP synchronized: %s)' % (off, ntp or '?'),
+                   'press "Fix", or run: timedatectl set-ntp true', 'clock_ok' if ok else 'clock_off',
+                   sec='%+.1f' % off)]
 
 
 def public_address(s):
@@ -294,6 +304,91 @@ def speed_limits():
                    'bash install.sh   (re-run once: it lets the cores mark limited accounts)', 'limits_nomark')]
 
 
+# What the panel's "Fix" button does for a failed check: (check id, detail key or None for any) -> action.
+# Actions are carried out by web.Handler.api_doctor_fix. Checks not listed need the owner (a provider firewall,
+# a bigger plan) and keep only their written advice.
+REPAIRS = {
+    'service_xray': 'restart', 'service_hysteria': 'restart', 'service_tuic': 'restart', 'hysteria_api': 'restart',
+    'port_hopping': 'restart', 'core_xray': 'restart', 'core_hysteria': 'restart', 'core_tuic': 'restart',
+    ('hysteria_port', 'udp_nobody'): 'restart', ('tuic_port', 'udp_nobody'): 'restart', ('egress_filter', 'egress'): 'restart',
+    ('speed_limits', 'limits_partial'): 'restart', ('speed_limits', 'limits_err'): 'restart',
+    'reality_camouflage': 'camouflage',
+    ('certificate', 'le'): 'cert', ('certificate', 'self_failed'): 'cert', ('certificate', 'self_pending'): 'cert',
+    'bbr': 'tune', 'udp_buffers': 'tune',
+    'clock': 'clock',
+    'rules': 'rules',
+    'xray_version': 'reinstall', ('speed_limits', 'limits_nomark'): 'reinstall',
+    'disk': 'cleanup',
+}
+ACTIONS = frozenset(REPAIRS.values())
+
+
+def repair_for(r):
+    """The action that fixes this result, or '' (it is fine, or only the owner can fix it)."""
+    if r.get('ok') is True or (r.get('key') or '') in NEUTRAL_KEYS:
+        return ''
+    return REPAIRS.get((r.get('id'), r.get('key') or ''), REPAIRS.get(r.get('id'), ''))
+
+
+def fix_clock(log=print):
+    """The "Fix" for a wrong clock (slow: NTP gets a few seconds before the clock is stepped)."""
+    try:
+        off = system.clock_offset()
+        if off is None:
+            log('clock: could not measure the time difference (no route to the time reference)')
+            return
+        after = system.set_clock(off, log)
+        log('clock: was %+.1f s off, now %s' % (off, 'unknown' if after is None else '%+.1f s' % after))
+    except Exception as e:
+        log('clock fix failed: %s' % e)
+
+
+def carry_out(acts, s, log, apply, start_cert=None):
+    """Do the repairs `acts` (names from ACTIONS). Quick ones are done before returning; restarts (through
+    `apply(force=True)`), certificates (`start_cert(s)` -> False when one is already being issued), the clock and
+    a reinstall go on in the background. Returns (done, {action: why it failed})."""
+    import threading
+    from . import cluster, upgrade
+    done, failed = [], {}
+    restart = 'restart' in acts
+    for a in acts:
+        try:
+            if a == 'camouflage':
+                best, _ = system.best_target()
+                if best and best != s['reality_target']:
+                    db.set_settings(reality_target=best)
+                    log('camouflage site changed by the health check: %s -> %s' % (s['reality_target'], best))
+                    cluster.sync_soon()
+                restart = True
+            elif a == 'tune':
+                db.set_settings(tune_network=True)
+                res = system.tune_network(True)
+                if res and res.startswith('partial'):
+                    log('network tuning %s' % res.replace('\n', ' '))
+            elif a == 'rules':
+                rules.refresh_in_background(log)
+            elif a == 'cert':
+                if start_cert is None or not start_cert(s):
+                    failed[a] = 'busy' if start_cert else 'panel_only'
+                    continue
+            elif a == 'clock':
+                threading.Thread(target=fix_clock, args=(log,), daemon=True, name='clock-fix').start()
+            elif a == 'reinstall':
+                ok, why = upgrade.start(s, log, reinstall=True, why='health check')
+                if not ok:
+                    failed[a] = why
+                    continue
+            elif a == 'cleanup':
+                system.cleanup_disk(log)
+            done.append(a)
+        except Exception as e:             # one repair failing must not stop the others
+            failed[a] = str(e)[:200]
+            log('repair %s failed: %s' % (a, e))
+    if restart and 'reinstall' not in done:      # the installer restarts everything itself
+        apply(force=True)
+    return done, failed
+
+
 def run_all():
     s = db.settings()
     out = []
@@ -312,6 +407,8 @@ def run_all():
         out += public_address(s)
     except Exception as e:
         out.append(_check('address', None, 'check failed: %s' % e, key='check_failed'))
+    for r in out:
+        r['repair'] = repair_for(r)
     return out
 
 
@@ -319,33 +416,33 @@ def run_all():
 # id -> (name, what to do when it fails). Plain words: the person reading this may not run commands.
 ZH_NAMES = {
     'service_panel': ('面板服务', ''),
-    'service_xray': ('REALITY 服务（Xray）', '点击下方「重启代理服务」；仍然不行，就在服务器上运行 vps2vpn doctor 查看详情'),
-    'service_hysteria': ('Hysteria 2 服务', '点击下方「重启代理服务」；仍然不行，可能是 UDP 端口被占用，请在设置中更换端口'),
-    'service_tuic': ('TUIC 服务（sing-box）', '点击下方「重启代理服务」；仍然不行，可能是 UDP 端口被占用，请在设置中更换端口'),
-    'reality_camouflage': ('伪装网站可用', '在「协议与设置」中点击「自动挑选最快的伪装网站」，然后保存'),
-    'hysteria_api': ('Hysteria 2 响应', '点击「重启代理服务」'),
+    'service_xray': ('REALITY 服务（Xray）', '点击「自动修复」重启它；仍然不行，就看下方「最近日志」里的报错'),
+    'service_hysteria': ('Hysteria 2 服务', '点击「自动修复」重启它；仍然不行，可能是 UDP 端口被占用，请在设置中更换端口'),
+    'service_tuic': ('TUIC 服务（sing-box）', '点击「自动修复」重启它；仍然不行，可能是 UDP 端口被占用，请在设置中更换端口'),
+    'reality_camouflage': ('伪装网站可用', '点击「自动修复」，自动换成现在最快的伪装网站；之后大家的 App 要更新一次订阅'),
+    'hysteria_api': ('Hysteria 2 响应', '点击「自动修复」重启它'),
     'hysteria_port': ('UDP 端口归属', '这个 UDP 端口被其他程序占用，请在设置中更换端口'),
     'tuic_port': ('TUIC 端口归属', '这个 UDP 端口被其他程序占用，请在设置中更换 TUIC 端口'),
-    'port_hopping': ('端口跳跃规则', '点击「重启代理服务」重新写入规则'),
-    'egress_filter': ('内网访问保护', '点击「重启代理服务」重新写入规则；没有 nftables 时请先在服务器上安装 nftables'),
-    'certificate': ('证书', '在云服务商防火墙中放行 TCP 80，再到设置中点击「立即申请证书」。在此之前订阅链接使用 HTTP，链接和其中的账号信息可能在传输途中被读取或篡改'),
-    'bbr': ('BBR 加速', '在设置中打开「自动网络调优」；内核太旧时需要升级系统'),
-    'udp_buffers': ('UDP 缓冲区', '在设置中打开「自动网络调优」'),
-    'clock': ('系统时间同步', '时间不准会导致无法连接；在服务器上运行 timedatectl set-ntp true'),
+    'port_hopping': ('端口跳跃规则', '点击「自动修复」重新写入规则'),
+    'egress_filter': ('内网访问保护', '点击「自动修复」重新写入规则；没有 nftables 时请先在服务器上安装 nftables'),
+    'certificate': ('证书', '在云服务商防火墙中放行 TCP 80，再点击「自动修复」重新申请。在此之前订阅链接使用 HTTP，链接和其中的账号信息可能在传输途中被读取或篡改'),
+    'bbr': ('BBR 加速', '点击「自动修复」打开自动网络调优；仍然不行，说明内核太旧，需要升级系统'),
+    'udp_buffers': ('UDP 缓冲区', '点击「自动修复」打开自动网络调优'),
+    'clock': ('系统时间', '时间不准会导致连不上、两步验证码不对；点击「自动修复」校准时间'),
     'internet': ('服务器访问外网', '服务器自己无法访问外网，请检查云服务商的网络和 DNS 设置'),
-    'disk': ('磁盘空间', '清理磁盘空间'),
+    'disk': ('磁盘空间', '点击「自动修复」清理系统日志和安装包缓存；仍然不够，就删掉服务器上不用的大文件或升级套餐'),
     'memory': ('内存', '关闭服务器上其他占用内存的程序，或升级套餐'),
-    'xray_version': ('内核版本', '在服务器上重新运行一次安装命令'),
-    'rules': ('分流规则', '点击「立即更新分流规则」；服务器需要能访问 github.com'),
+    'xray_version': ('内核版本', '点击「自动修复」重新安装一次（约 1–2 分钟，用户和设置都保留）'),
+    'rules': ('分流规则', '点击「自动修复」立即更新；仍然失败，说明服务器访问不了 github.com'),
     'address': ('服务器地址', 'IP 变化后，vps2vpn 会在一天内自动更新；如需立即生效，请在设置中把服务器地址改成新 IP'),
-    'speed_limits': ('按账号限速', '在服务器上重新运行一次安装命令，让内核服务可以标记限速账号；容器 VPS 不支持限速，这些账号按全速使用'),
+    'speed_limits': ('按账号限速', '点击「自动修复」；容器 VPS 不支持限速，这些账号按全速使用'),
     # a check that failed by itself is reported under its function's name
     'services': ('服务', ''), 'reality_handshake': ('伪装网站可用', ''), 'udp_listening': ('UDP 端口归属', ''),
     'kernel': ('内核参数', ''), 'outbound': ('服务器访问外网', ''), 'resources': ('磁盘和内存', ''),
     'versions': ('内核版本', ''), 'rule_mirror': ('分流规则', ''),
-    'core_xray': ('Xray 资源占用', '打开的连接接近上限：先查看日志，再点击「重启代理服务」'),
-    'core_hysteria': ('Hysteria 2 资源占用', '打开的连接接近上限：先查看日志，再点击「重启代理服务」'),
-    'core_tuic': ('TUIC 资源占用', '打开的连接接近上限：先查看日志，再点击「重启代理服务」'),
+    'core_xray': ('Xray 资源占用', '打开的连接接近上限：点击「自动修复」重启它'),
+    'core_hysteria': ('Hysteria 2 资源占用', '打开的连接接近上限：点击「自动修复」重启它'),
+    'core_tuic': ('TUIC 资源占用', '打开的连接接近上限：点击「自动修复」重启它'),
     'core_processes': ('内核资源占用', ''),
 }
 
@@ -377,6 +474,8 @@ ZH_DETAIL = {
     'rmem': '接收缓冲区上限 {mb} MB',
     'ntp_yes': '已与时间服务器同步',
     'ntp_no': '没有与时间服务器同步',
+    'clock_ok': '与标准时间相差 {sec} 秒',
+    'clock_off': '与标准时间相差 {sec} 秒，太多了',
     'addr_unset': '还没有设置服务器地址',
     'dns_fail': '域名 {host} 解析失败',
     'dns_noip': '{host} 解析到 {ips}（查不到本机的公网 IP）',

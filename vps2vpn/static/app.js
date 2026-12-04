@@ -50,6 +50,17 @@ const T = {
     import_to: '一键导入', apps_hint: 'Windows 推荐 vps2vpn 客户端（免费），也可以用 Clash Verge Rev / FlClash；Mac 用 Clash Verge Rev / FlClash，安卓用 FlClash / Hiddify，苹果手机用 Shadowrocket / Stash / Karing。',
     ai: 'AI 可用性', ai_tip: '从这台服务器测试能不能用 Claude、ChatGPT、Gemini。结果只作参考，封号还和支付方式、使用习惯有关。', ai_run: '重新检测', ai_never: '还没有检测过，请点击「重新检测」（约 10 秒）。', ai_where: '位置', ai_net: '网络', ai_kind: 'IP 类型', ai_at: '检测时间', ai_others: '其他服务器', ai_ok: '能用', ai_blocked: '地区不支持', ai_unreachable: '无法连接', ai_unknown: '不确定',
     doctor: '一键体检', doctor_tip: '无法连接或速度变慢时，先点击这里，它会逐项检查并告诉你如何修复。', doctor_run: '开始体检', doctor_ok: '全部正常', doctor_bad: '个问题', doctor_unknown: '项无法判断', doctor_none: '没有检查结果',
+    fix_one: '自动修复', fix_all: '一键修复', fix_running: '修复中，稍后自动重新体检…', fix_done: '修好了', fix_partly: '有几项没修好，看下面的说明',
+    q_fix: '自动修复这些问题？', fix_heavy_camouflage: '会改用另一个伪装网站：之后大家的 App 要更新一次订阅，REALITY 节点才能用。',
+    fix_heavy_reinstall: '会重新安装一次 vps2vpn（大约 1–2 分钟，用户和设置都保留，代理会断开几秒）。', fix_plain: '使用中的连接可能断开几秒，之后自动重连。',
+    upg: '版本与升级', upg_current: '当前版本', upg_latest: '最新版本', upg_checked: '检查于', upg_check: '检查更新', upg_new: v => '有新版本 ' + v,
+    upg_uptodate: '已经是最新版', upg_unknown: '还没检查过', upg_check_failed: '暂时无法连接 GitHub，查不到最新版本，稍后会自动再查',
+    upg_go: v => '一键升级到 ' + v, upg_notes: '更新说明',
+    q_upgrade: v => '升级到 ' + v + '？', upg_tip: '大约 1–2 分钟。升级前自动备份；新版本起不来会自动退回旧版本。期间代理会断开几秒，之后自动重连，用户和设置都保留。',
+    upg_running: v => '升级到 ' + v + ' 中，大约 1–2 分钟，页面会自动刷新…', upg_ok: v => '已升级到 ' + v,
+    upg_failed: v => '上次升级到 ' + v + ' 没成功，已自动退回原来的版本，服务正常。', upg_log: '安装日志',
+    upg_auto: '自动升级：有新版本时，在每天最空闲的时段（按最近一天的流量算）自动安装',
+    upg_busy: '已经在升级了', upg_err: '没能开始升级：',
     fix: '怎么修', tg: 'Telegram 告警', tg_tip: '流量快用完、有用户被停用、服务停止或 IP 变化时给你发消息。① 在 Telegram 找 @BotFather 发送 /newbot 创建一个机器人，把它给的 token 粘贴到下面；② 将下面的配对命令发给你与机器人的私聊；③ 点击「连接」。',
     tg_token: '机器人 token', tg_connect: '连接', tg_off: '关闭告警', tg_on: '告警已开启', tg_no_chat: '找不到匹配的私聊配对消息：发送下面的完整命令后，再点击「连接」。', tg_bad: 'token 不对，请从 @BotFather 重新复制。',
     tg_pair: '请把下面这行命令发送到与机器人的私聊（不要发送到群组）：',
@@ -123,7 +134,7 @@ const T = {
     logins: '最近登录', login_ok: '登录成功', login_fail: '密码错误', login_fail2fa: '验证码错误', sessions: '已登录的设备', logout_others: '退出其他所有设备', no_logins: '还没有记录。',
     routing_custom: '自定义分流', routing_tip: '每行一个域名，自动包含子域名（写 example.com 就包括 www.example.com）。优先级：屏蔽 > 直连 > 走代理，都排在内置规则之前。保存后，App 下次更新订阅时生效。',
     c_direct: '直连（不走代理）', c_proxy: '走代理', c_block: '屏蔽（拒绝连接）', ip_limit_pause: '设备超过上限时暂停 10 分钟（关掉则只提醒）',
-    tg_bot: '接受机器人命令', tg_backup: '每天把备份发到 Telegram', tg_cmds: '在 Telegram 里给机器人发：/status 服务器状态 · /users 每人用量 · /user 名字 · /doctor 体检 · /ai AI 可用性 · /expiring 快到期或流量快用完的人 · /backup 立即要一份备份。只回复你自己的聊天。',
+    tg_bot: '接受机器人命令', tg_backup: '每天把备份发到 Telegram', tg_cmds: '在 Telegram 里给机器人发：/status 服务器状态 · /users 每人用量 · /user 名字 · /doctor 体检 · /fix 自动修复 · /upgrade 升级 · /ai AI 可用性 · /expiring 快到期或流量快用完的人 · /backup 立即要一份备份。只回复你自己的聊天。',
     sys24: '服务器负载', sys24_sub: 'CPU、内存 · 24 小时', net24: '服务器网络', net24_sub: '24 小时 · 每分钟一个点', cpu: 'CPU', no_hist: '每分钟记录一次，稍后再来看。', dev_events: '设备超限记录',
     q_reset: '清零本期流量？', q_rotate: '更换订阅链接？', q_del: n => `删除「${n}」？`, q_bulk_del: n => `删除这 ${n} 个用户？`, q_bulk_rotate: n => `更换这 ${n} 个用户的订阅链接？`,
     q_bulk_extend: n => `给 ${n} 个用户延期`, q_bulk_addgb: n => `提高 ${n} 个用户的流量上限`,
@@ -181,6 +192,17 @@ const T = {
     import_to: 'Import', apps_hint: 'Windows: the vps2vpn app (free, recommended), or Clash Verge Rev / FlClash. Mac: Clash Verge Rev / FlClash. Android: FlClash / Hiddify. iPhone: Shadowrocket / Stash / Karing.',
     ai: 'AI availability', ai_tip: 'Tests from this server whether Claude, ChatGPT and Gemini work. For reference only: bans also depend on payment and usage.', ai_run: 'Check again', ai_never: 'Not checked yet. Click "Check again" (about 10 s).', ai_where: 'Location', ai_net: 'Network', ai_kind: 'IP type', ai_at: 'Checked', ai_others: 'Other servers', ai_ok: 'works', ai_blocked: 'region blocked', ai_unreachable: 'unreachable', ai_unknown: 'unsure',
     doctor: 'Health check', doctor_tip: 'Not connecting or slow? Run this first: it checks everything and tells you how to fix it.', doctor_run: 'Run check', doctor_ok: 'All good', doctor_bad: 'problems', doctor_bad_1: 'problem', doctor_unknown: 'checks unknown', doctor_unknown_1: 'check unknown', doctor_none: 'No checks ran',
+    fix_one: 'Fix', fix_all: 'Fix all', fix_running: 'Fixing; the check runs again in a moment…', fix_done: 'Fixed', fix_partly: 'Some could not be fixed; see below',
+    q_fix: 'Fix these problems?', fix_heavy_camouflage: 'A new camouflage site is picked: everyone\'s app must refresh its subscription once to use the REALITY line.',
+    fix_heavy_reinstall: 'vps2vpn is installed again (about 1–2 minutes; users and settings are kept, the proxy drops for a few seconds).', fix_plain: 'Connections in use may drop for a few seconds, then reconnect by themselves.',
+    upg: 'Version & upgrades', upg_current: 'This version', upg_latest: 'Newest version', upg_checked: 'checked', upg_check: 'Check for updates', upg_new: v => 'New version ' + v,
+    upg_uptodate: 'Up to date', upg_unknown: 'Not checked yet', upg_check_failed: 'GitHub cannot be reached right now; checked again later by itself',
+    upg_go: v => 'Upgrade to ' + v, upg_notes: 'Release notes',
+    q_upgrade: v => 'Upgrade to ' + v + '?', upg_tip: 'About 1–2 minutes. A backup is made first; if the new version does not start, the previous one comes back by itself. The proxy drops for a few seconds; users and settings are kept.',
+    upg_running: v => 'Upgrading to ' + v + ', about 1–2 minutes; this page reloads by itself…', upg_ok: v => 'Upgraded to ' + v,
+    upg_failed: v => 'The last upgrade to ' + v + ' did not work; the previous version was put back and is running.', upg_log: 'Installer log',
+    upg_auto: 'Automatic upgrades: install new versions by themselves in the day\'s quietest hour (measured from the last day\'s traffic)',
+    upg_busy: 'An upgrade is already running', upg_err: 'The upgrade did not start: ',
     fix: 'Fix', tg: 'Telegram alerts', tg_tip: 'Get a message when quota runs low, a user is paused, a service is down or the IP changes. 1) In Telegram, message @BotFather with /newbot and paste the token below. 2) Send the pairing command below to the bot in a private chat. 3) Click "Connect".',
     tg_token: 'Bot token', tg_connect: 'Connect', tg_off: 'Turn off', tg_on: 'Alerts are on', tg_no_chat: 'No matching private-chat pairing message: send the full command below, then click "Connect".', tg_bad: 'That token is not valid; copy it again from @BotFather.',
     tg_pair: 'Send this command to your bot in a private chat (not a group):',
@@ -254,7 +276,7 @@ const T = {
     logins: 'Recent sign-ins', login_ok: 'signed in', login_fail: 'wrong password', login_fail2fa: 'wrong code', sessions: 'Signed-in devices', logout_others: 'Sign out all other devices', no_logins: 'Nothing recorded yet.',
     routing_custom: 'Custom routing', routing_tip: 'One domain per line; subdomains are included (example.com covers www.example.com). Block wins over direct, direct over proxy, and all of them come before the built-in rules. Apps pick changes up on their next subscription update.',
     c_direct: 'Direct (no proxy)', c_proxy: 'Through the proxy', c_block: 'Block', ip_limit_pause: 'Pause for 10 minutes when over the device limit (off = warn only)',
-    tg_bot: 'Answer bot commands', tg_backup: 'Send the daily backup to Telegram', tg_cmds: 'Send your bot: /status server status · /users usage per person · /user NAME · /doctor health check · /ai AI availability · /expiring who ends or runs out soon · /backup a backup now. Only your own chat is answered.',
+    tg_bot: 'Answer bot commands', tg_backup: 'Send the daily backup to Telegram', tg_cmds: 'Send your bot: /status server status · /users usage per person · /user NAME · /doctor health check · /fix repair · /upgrade upgrade · /ai AI availability · /expiring who ends or runs out soon · /backup a backup now. Only your own chat is answered.',
     sys24: 'Server load', sys24_sub: 'CPU, memory · 24 hours', net24: 'Server network', net24_sub: '24 hours · one point a minute', cpu: 'CPU', no_hist: 'Recorded once a minute; check back soon.', dev_events: 'Device limit events',
     q_reset: 'Reset usage?', q_rotate: 'Change the subscription link?', q_del: n => `Delete “${n}”?`, q_bulk_del: n => `Delete ${n} ${n === 1 ? 'user' : 'users'}?`, q_bulk_rotate: n => `Change the links of ${n} ${n === 1 ? 'user' : 'users'}?`,
     q_bulk_extend: n => `Extend ${n} ${n === 1 ? 'user' : 'users'}`, q_bulk_addgb: n => `Raise the quota of ${n} ${n === 1 ? 'user' : 'users'}`,
@@ -754,6 +776,11 @@ function updateHome() {
   if (d.renew_days != null && d.renew_days <= 7)
     al.push(h('div', {class: 'alert' + (d.renew_days <= 1 ? ' bad' : '')}, icon('clock'), t('renew_left')(d.renew_days) + (s.vps_renew_note ? ' · ' + s.vps_renew_note : ''),
       h('button', {class: 'btn sm', onclick: () => go('servers')}, t('nav_servers'))));
+  const up = d.upgrade || {};
+  if (up.newer && !up.running && !s.auto_upgrade)
+    al.push(h('div', {class: 'alert'}, icon('arrowUp'), t('upg_new')(up.latest), h('button', {class: 'btn sm', onclick: () => go('system')}, t('upg_go')(up.latest))));
+  if (up.last && !up.last.ok && !up.running && up.last.at > Date.now() / 1000 - 7 * 86400 && (!up.newer || up.last.to === up.latest))
+    al.push(h('div', {class: 'alert bad'}, icon('alert'), t('upg_failed')(up.last.to), h('button', {class: 'btn sm', onclick: () => go('system')}, t('upg'))));
   $('alerts').replaceChildren(...al);
   loadSys(false);
 }
@@ -1457,6 +1484,7 @@ function clientPanel(s, inp) {
 /* ---------------- health check + maintenance ---------------- */
 const DOCTOR_SKIP_KEYS = new Set(['skip_xray', 'skip_hy2', 'self_chosen', 'limits_unsupported']);
 const isDoctorUnknown = x => x.state ? x.state === 'unknown' : (x.ok !== true && x.ok !== false && !DOCTOR_SKIP_KEYS.has(x.key || ''));
+const HEAVY_FIX = ['camouflage', 'reinstall'];
 async function runDoctor(btn, box) {
   btn.disabled = true; box.replaceChildren(h('div', {class: 'skeleton', style: 'height:120px'}));
   try {
@@ -1466,13 +1494,33 @@ async function runDoctor(btn, box) {
       : (!bad && !unk) ? [chip('ok', t('doctor_ok'))]
       : [bad ? chip('bad', bad + ' ' + tn('doctor_bad', bad)) : null,
          unk ? chip('warn', unk + ' ' + tn('doctor_unknown', unk)) : null].filter(Boolean);
-    box.replaceChildren(h('div', {class: 'chips', style: 'margin-bottom:6px'}, ...chips),
+    const fixable = [...new Set(r.map(x => x.repair).filter(Boolean))];
+    const fixBtn = (acts, label, primary) => {
+      const b = h('button', {class: 'btn sm' + (primary ? ' primary' : '')}, icon('bolt'), label);
+      b.onclick = () => runFix(acts, btn, box, b);
+      return b;
+    };
+    box.replaceChildren(h('div', {class: 'chips', style: 'margin-bottom:6px;align-items:center'}, ...chips,
+        fixable.length ? fixBtn(fixable, t('fix_all') + (fixable.length > 1 ? ' (' + fixable.length + ')' : ''), true) : null),
       // name, detail and fix come in the panel's language; `orig` is the server's English detail (hover / click)
-      ...r.map(x => h('div', {class: 'doc-row'}, h('span', {class: 'dot ' + (x.ok === true ? 'ok' : x.ok === false ? 'bad' : isDoctorUnknown(x) ? 'warn' : '')}),
+      ...r.map(x => h('div', {class: 'doc-row' + (x.repair ? ' has-fix' : '')}, h('span', {class: 'dot ' + (x.ok === true ? 'ok' : x.ok === false ? 'bad' : isDoctorUnknown(x) ? 'warn' : '')}),
         h('div', null, h('b', null, x.name || x.id), x.detail ? xdetail(x.detail, x.orig, 'doc-detail') : null,
-          x.fix ? h('div', {class: 'fix'}, h('b', null, t('fix') + sep), x.fix) : null))));
+          x.fix ? h('div', {class: 'fix'}, h('b', null, t('fix') + sep), x.fix) : null),
+        x.repair ? fixBtn([x.repair], t('fix_one')) : null)));
   } catch (e) { box.replaceChildren(retryBox(e.message, () => runDoctor(btn, box))); }
   btn.disabled = false;
+}
+async function runFix(acts, btn, box, b) {
+  const heavy = acts.filter(a => HEAVY_FIX.includes(a));
+  const text = [...heavy.map(a => t('fix_heavy_' + a)), heavy.length ? '' : t('fix_plain')].filter(Boolean).join(' ');
+  if (!await confirmBox(t('q_fix'), text, {confirm: t('fix_one'), danger: heavy.length > 0})) return;
+  b.disabled = true;
+  let res;
+  try { res = await api('doctor-fix', {actions: acts}); } catch (e) { err(e); b.disabled = false; return; }
+  if (acts.includes('reinstall') && (res.done || []).includes('reinstall')) { toast(t('upg_running')(S.data.version)); return watchUpgrade(); }
+  toast(res.ok ? t('fix_running') : t('fix_partly'), res.ok ? undefined : 'err');
+  // restarts, the clock and certificates finish in the background: look again once they had time
+  setTimeout(() => { if (box.isConnected) runDoctor(btn, box); }, acts.includes('clock') || acts.includes('cert') ? 15000 : 5000);
 }
 const AI_KIND = {hosting: ['机房 IP（数据中心）', 'Data-center IP'], residential: ['家庭宽带 IP', 'Home broadband IP'], mobile: ['手机网络 IP', 'Mobile IP']};
 const AI_SITES = [['claude', 'Claude'], ['claude_api', 'Claude API'], ['chatgpt', 'ChatGPT'], ['gemini', 'Gemini']];
@@ -1568,6 +1616,58 @@ function securityPanel() {
   return h('div', {class: 'grid g-2'}, panel(t('sec'), null, null, h('div', {class: 'stack'}, totpBox, sessBox)), panel(t('logins'), null, null, histBox));
 }
 
+/* ---------------- version + upgrades ---------------- */
+let upgradeWatch = 0;
+async function watchUpgrade() {
+  // The panel restarts during an upgrade: requests fail for a while. Ask every 3 s for up to 5 minutes, then
+  // load the new page (its scripts are the new version's).
+  const me = ++upgradeWatch, until = Date.now() + 5 * 60000;
+  while (me === upgradeWatch && Date.now() < until) {
+    await new Promise(r => setTimeout(r, 3000));
+    let st;
+    try { st = await api('upgrade', undefined, {quiet: true}); } catch (e) { continue; }
+    if (!st.running) { location.reload(); return; }
+  }
+  if (me === upgradeWatch) location.reload();
+}
+function upgradePanel() {
+  const d = S.data, page = pageCurrent('system'), box = h('div', {class: 'stack'});
+  const draw = u => {
+    if (!page() || !u) return;
+    const zh = L === 'zh', last = u.last;
+    const checkBtn = h('button', {class: 'btn sm'}, icon('refresh'), t('upg_check'));
+    checkBtn.onclick = async () => {
+      checkBtn.disabled = true;
+      try { draw(await api('upgrade', {action: 'check'})); }
+      catch (e) { if (page()) toast(t('upg_check_failed'), 'err'); checkBtn.disabled = false; }
+    };
+    const goBtn = u.newer && !u.running ? h('button', {class: 'btn primary'}, icon('arrowUp'), t('upg_go')(u.latest)) : null;
+    if (goBtn) goBtn.onclick = async () => {
+      if (!await confirmBox(t('q_upgrade')(u.latest), t('upg_tip'), {confirm: t('upg_go')(u.latest)})) return;
+      goBtn.disabled = true;
+      try { await api('upgrade', {action: 'start'}); toast(t('upg_running')(u.latest)); draw(Object.assign({}, u, {running: {to: u.latest}})); watchUpgrade(); }
+      catch (e) { if (page()) toast(e.message === 'busy' ? t('upg_busy') : t('upg_err') + e.message, 'err'); goBtn.disabled = false; }
+    };
+    const auto = h('input', {type: 'checkbox', checked: !!d.settings.auto_upgrade});
+    auto.onchange = () => saveSettings({auto_upgrade: auto.checked});
+    const state = u.running ? chip('info', t('upg_running')(u.running.to || ''))
+      : u.newer ? chip('warn', t('upg_new')(u.latest)) : u.latest ? chip('ok', t('upg_uptodate')) : chip('off', t('upg_unknown'));
+    box.replaceChildren(...[
+      h('div', {style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center'}, state,
+        h('span', {class: 'muted num', style: 'font-size:12.5px'}, t('upg_current') + ' ' + u.current
+          + (u.latest ? ' · ' + t('upg_latest') + ' ' + u.latest : '') + (u.checked_at ? ' · ' + t('upg_checked') + ' ' + fmt.time(u.checked_at) : ''))),
+      u.check_error && !u.latest ? h('div', {class: 'muted', style: 'font-size:12.5px'}, t('upg_check_failed')) : null,
+      last && !last.ok && !u.running && (!u.newer || last.to === u.latest) ? h('div', {class: 'alert warn', style: 'overflow-wrap:anywhere'}, icon('alert'), t('upg_failed')(last.to),
+        last.log ? xdetail(t('upg_log'), last.log, 'srv-err warn') : null) : null,
+      h('div', {style: 'display:flex;flex-wrap:wrap;gap:8px'}, goBtn, checkBtn,
+        u.newer && u.notes_url ? h('a', {class: 'btn sm ghost', href: u.notes_url, target: '_blank', rel: 'noopener noreferrer'}, t('upg_notes')) : null),
+      check(t('upg_auto'), auto)].filter(Boolean));
+    if (u.running) watchUpgrade();
+  };
+  draw(d.upgrade || {current: d.version});
+  return panel(t('upg'), null, null, box);
+}
+
 function drawSystem() {
   const current = pageCurrent('system', true);
   if (!current()) return;
@@ -1632,6 +1732,7 @@ function drawSystem() {
         panel(t('ports'), null, null, h('p', {class: 'muted', style: 'margin:0 0 10px;font-size:12.5px'}, t('ports_tip')),
           h('div', {class: 'port-list'}, d.ports.map(([p, n]) => chip('info plain', p.toUpperCase() + ' ' + n)))),
         panel(t('tg'), null, null, tgBody))),
+    upgradePanel(),
     aiPanel(),
     securityPanel(),
     h('div', {class: 'grid g-2'},
