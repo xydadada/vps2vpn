@@ -27,7 +27,7 @@ import threading
 import time
 import urllib.parse
 
-from . import certs, db, notify, paths, secure, system
+from . import certs, db, notify, paths, secure, system, upgrade
 
 SYNC_EVERY = 60
 UUID_RE = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
@@ -40,6 +40,10 @@ _node_lock = threading.Lock()
 _round_lock = threading.Lock()
 _generation = [0]          # bumped by a restore: sync answers asked for before it belong to other data
 LEAVE_DAYS = 30            # a removed server that could not be told is retried this long
+UPGRADE_WAIT = 3600       # a joined server asked to upgrade is asked again in each sync for this long
+UPGRADE_RETRY = 1800      # on the joined server: one start per this long for the same version (a failed one waits)
+VERSION_RE = re.compile(r'\d{1,4}(?:\.\d{1,6}){1,3}')
+_upgrade_asked = {}        # on a joined server: version -> monotonic time an upgrade was started for it
 LEAVE_RETRY = 300          # seconds between tries (each one may wait 8 s for an unreachable server)
 _leave_next = {}           # server id -> monotonic time of its next try
 
@@ -294,12 +298,58 @@ def handle_sync(s, body, base_url=''):
         web.apply_async()
     from . import system
     h = system.health()
-    return {'ok': True, 'info': public_info(db.settings()), 'idmap': idmap, 'traffic': traffic,
+    up = _node_upgrade(body.get('upgrade'))
+    return {'ok': True, 'info': public_info(db.settings()), 'idmap': idmap, 'traffic': traffic, 'upgrade': up,
             'online': _online_here(s, mine),
             'settlements': [{'id': x['id'], 'rid': str(x['rid']), 'up': x['up'], 'down': x['down']}
                             for x in settlements],
             'health': {k: h.get(k) for k in ('load', 'cpus', 'mem_total', 'mem_used', 'uptime', 'rx_rate', 'tx_rate')},
             'version': __import__('vps2vpn').VERSION, 'at': int(time.time())}
+
+
+def _node_upgrade(want):
+    """On a joined server: the main server's owner pressed "Upgrade" for it. Only the newest official release
+    from GitHub is ever installed (upgrade.start checks it), so the main server can ask for an upgrade, never
+    hand over code. One start per version every UPGRADE_RETRY; an installer that failed (and rolled back) for
+    that version is not run again by itself. Returns what the main server shows."""
+    st = upgrade.load()
+    last = st.get('last') if isinstance(st.get('last'), dict) else {}
+    failed = last.get('error', '') if last and not last.get('ok') else ''
+    if isinstance(want, str) and VERSION_RE.fullmatch(want) and upgrade.newer(want) and paths.LIVE \
+            and not upgrade.running(st) and not (failed and last.get('to') == want):
+        now = time.monotonic()
+        if now - _upgrade_asked.get(want, -UPGRADE_RETRY) >= UPGRADE_RETRY:
+            _upgrade_asked[want] = now
+            from . import jobs
+            threading.Thread(target=upgrade.start, args=(db.settings(), jobs.log), kwargs={'why': 'main server'},
+                             daemon=True, name='upgrade').start()
+            return {'can': True, 'running': True, 'error': ''}
+    return {'can': True, 'running': bool(upgrade.running(st)), 'error': str(failed)[:200]}
+
+
+def request_upgrade(sid):
+    """The owner pressed "Upgrade" for a joined server: ask it in the next syncs (for an hour) to install the
+    newest release this server knows of. Raises ValueError when there is nothing to do."""
+    latest = upgrade.load().get('latest') or ''
+    with _lock:
+        servers = db.settings()['servers']
+        x = next((x for x in servers if x['id'] == sid), None)
+        if x is None:
+            raise KeyError(sid)
+        if not (x.get('upgrade') or {}).get('can'):
+            raise ValueError('cannot_remote')
+        if not upgrade.newer(latest, x.get('version') or '0'):
+            raise ValueError('up_to_date')
+        x.update(upgrade_to=latest, upgrade_at=int(time.time()))
+        db.set_settings(servers=servers)
+    sync_soon()
+
+
+def _upgrade_ask(server, now=None):
+    want = server.get('upgrade_to')
+    if want and (now or time.time()) - server.get('upgrade_at', 0) < UPGRADE_WAIT:
+        return {'upgrade': want}
+    return {}
 
 
 def _online_here(s, mine):
@@ -775,6 +825,16 @@ def _apply_sync_answer(server, ans, got_pin, log=print, sent=None):
         _online[server['id']] = (time.monotonic(), _valid_online(ans.get('online'), {int(k) for k in new_idmap}))
     server.update(info=ans.get('info') or {}, idmap=new_idmap, seen=seen, health=ans.get('health') or {},
                   version=ans.get('version', ''), last_ok=int(time.time()), error='', fail_count=0, pin=got_pin)
+    up = ans.get('upgrade')
+    if isinstance(up, dict):
+        server['upgrade'] = {'can': up.get('can') is True, 'running': up.get('running') is True,
+                             'error': up.get('error')[:200] if isinstance(up.get('error'), str) else ''}
+    else:
+        server.pop('upgrade', None)      # a version without remote upgrades
+    if server.get('upgrade_to') and (not upgrade.newer(server['upgrade_to'], server['version'] or '0')
+                                     or time.time() - server.get('upgrade_at', 0) >= UPGRADE_WAIT):
+        server.pop('upgrade_to', None)
+        server.pop('upgrade_at', None)
     if 'rate_next' in server:           # #285: a new rate starts from this answer's counts
         rate_next = server.pop('rate_next')
         if db.valid_rate(rate_next):
@@ -813,8 +873,8 @@ def sync_one(server, s=None, log=print):
     with _lock:
         s = s or db.settings()
         gen = _generation[0]
-        payload = {'master': s['node_name'] or 'main', 'master_id': s['install_id'], 'users': _pushed(server),
-                   'settled_ack': list(server.get('settled') or [])}
+        payload = dict({'master': s['node_name'] or 'main', 'master_id': s['install_id'], 'users': _pushed(server),
+                        'settled_ack': list(server.get('settled') or [])}, **_upgrade_ask(server))
         sent = [x['id'] for x in payload['users']]
     try:
         ans, got_pin = _request(server, payload)
@@ -938,7 +998,8 @@ def _sync_all(log):
     for srv in servers:
         pushed = _pushed(srv, users)
         try:
-            ans, got_pin = _request(srv, dict(payload, users=pushed, settled_ack=list(srv.get('settled') or [])))
+            ans, got_pin = _request(srv, dict(payload, users=pushed, settled_ack=list(srv.get('settled') or []),
+                                              **_upgrade_ask(srv)))
             _validate_sync_answer(ans)
             results.append((srv['id'], srv.get('url'), ans, got_pin, None, [x['id'] for x in pushed]))
         except SyncError as e:
@@ -1222,6 +1283,7 @@ def view(s):
         out.append({'id': x['id'], 'name': x['name'], 'host': info.get('public_host') or urllib.parse.urlsplit(x['url']).hostname,
                     'enabled': x.get('enabled', True), 'last_ok': x.get('last_ok', 0), 'error': x.get('error', ''),
                     'version': x.get('version', ''), 'health': x.get('health') or {},
+                    'upgrade': x.get('upgrade') or {}, 'upgrade_to': x.get('upgrade_to', '') if _upgrade_ask(x) else '',
                     'rate': float(x['rate_next']) if db.valid_rate(x.get('rate_next')) else server_rate(x),
                     'protocols': [p for p, k in (('reality', 'reality_enabled'), ('hy2', 'hy2_enabled'), ('tuic', 'tuic_enabled'))
                                   if info.get(k)], 'users': len(x.get('idmap') or {})})

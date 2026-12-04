@@ -61,6 +61,9 @@ const T = {
     upg_failed: v => '上次升级到 ' + v + ' 没成功，已自动退回原来的版本，服务正常。', upg_log: '安装日志',
     upg_auto: '自动升级：有新版本时，在每天最空闲的时段（按最近一天的流量算）自动安装',
     upg_busy: '已经在升级了', upg_err: '没能开始升级：',
+    srv_upg: v => '升级到 ' + v, srv_upg_run: '升级中', srv_upg_failed: '上次升级没成功，已退回原来的版本：',
+    srv_upg_old: v => '版本 ' + v + ' 较旧：在那台服务器上运行一次安装命令升级（升级后就能在这里一键升级）',
+    q_srv_upgrade: n => '升级「' + n + '」？', srv_upg_tip: '那台服务器会自己从 GitHub 下载最新正式版、核对校验值后安装，大约 1–2 分钟，期间那台的节点断开几秒；新版本起不来会自动退回旧版本。',
     fix: '怎么修', tg: 'Telegram 告警', tg_tip: '流量快用完、有用户被停用、服务停止或 IP 变化时给你发消息。① 在 Telegram 找 @BotFather 发送 /newbot 创建一个机器人，把它给的 token 粘贴到下面；② 将下面的配对命令发给你与机器人的私聊；③ 点击「连接」。',
     tg_token: '机器人 token', tg_connect: '连接', tg_off: '关闭告警', tg_on: '告警已开启', tg_no_chat: '找不到匹配的私聊配对消息：发送下面的完整命令后，再点击「连接」。', tg_bad: 'token 不对，请从 @BotFather 重新复制。',
     tg_pair: '请把下面这行命令发送到与机器人的私聊（不要发送到群组）：',
@@ -203,6 +206,9 @@ const T = {
     upg_failed: v => 'The last upgrade to ' + v + ' did not work; the previous version was put back and is running.', upg_log: 'Installer log',
     upg_auto: 'Automatic upgrades: install new versions by themselves in the day\'s quietest hour (measured from the last day\'s traffic)',
     upg_busy: 'An upgrade is already running', upg_err: 'The upgrade did not start: ',
+    srv_upg: v => 'Upgrade to ' + v, srv_upg_run: 'Upgrading', srv_upg_failed: 'The last upgrade did not work; the previous version was put back: ',
+    srv_upg_old: v => 'Version ' + v + ' is old: run the install command on that server once (after that it can be upgraded from here)',
+    q_srv_upgrade: n => 'Upgrade "' + n + '"?', srv_upg_tip: 'That server downloads the newest release from GitHub, checks it and installs it, about 1–2 minutes; its entries drop for a few seconds. If the new version does not start, the previous one comes back by itself.',
     fix: 'Fix', tg: 'Telegram alerts', tg_tip: 'Get a message when quota runs low, a user is paused, a service is down or the IP changes. 1) In Telegram, message @BotFather with /newbot and paste the token below. 2) Send the pairing command below to the bot in a private chat. 3) Click "Connect".',
     tg_token: 'Bot token', tg_connect: 'Connect', tg_off: 'Turn off', tg_on: 'Alerts are on', tg_no_chat: 'No matching private-chat pairing message: send the full command below, then click "Connect".', tg_bad: 'That token is not valid; copy it again from @BotFather.',
     tg_pair: 'Send this command to your bot in a private chat (not a group):',
@@ -1241,6 +1247,17 @@ async function drawMembers() {
 }
 
 /* ---------------- servers: join code, joined servers, monthly traffic ---------------- */
+// a joined server older than the newest release this server knows of
+const vnum = v => String(v || '').split('.').map(n => parseInt(n, 10) || 0);
+const vnewer = (a, b) => { const x = vnum(a), y = vnum(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+const srvOld = x => { const latest = (S.data.upgrade || {}).latest; return !!(latest && x.version && vnewer(latest, x.version)); };
+function srvUpgrade(x, act) {
+  if (x.upgrade_to || (x.upgrade && x.upgrade.running)) return chip('info', t('srv_upg_run'));
+  if (!srvOld(x) || !(x.upgrade && x.upgrade.can)) return null;
+  const latest = S.data.upgrade.latest;
+  return h('button', {class: 'btn sm', onclick: async e => { const b = e.currentTarget;
+    if (await confirmBox(t('q_srv_upgrade')(x.name), t('srv_upg_tip'), {confirm: t('srv_upg')(latest)})) act(b, x.id, 'upgrade'); }}, icon('arrowUp'), t('srv_upg')(latest));
+}
 async function drawServers() {
   const current = pageCurrent('servers', true);
   if (!current()) return;
@@ -1263,13 +1280,16 @@ async function drawServers() {
       (x.health && x.health.mem_total ? ' · ' + t('mem') + ' ' + Math.round(x.health.mem_used * 100 / x.health.mem_total) + '%' : '') +
       (x.last_ok ? ' · ' + t('last_sync') + ' ' + fmt.ago(x.last_ok) : '') + (x.version ? ' · v' + x.version : '') + ' · ' + t('rate') + ' ×' + x.rate),
     h('span', {class: 'tl-acts'}, x.error ? chip('bad', t('sync_failed')) : x.enabled ? chip('ok', t('running')) : chip('off', t('off')),
+      srvUpgrade(x, act),
       h('button', {class: 'btn sm', title: t('rate_set'), onclick: async e => { const b = e.currentTarget;
         const v = await modal({title: t('rate_set') + ' · ' + x.name, text: t('rate_tip'), input: true, type: 'number', value: String(x.rate), confirm: t('save')});
         if (v != null) act(b, x.id, 'save', {rate: Number(v)}); }}, '×' + x.rate),
       h('button', {class: 'btn sm', title: t('sync_now'), 'aria-label': t('sync_now'), onclick: e => act(e.currentTarget, x.id, 'sync')}, icon('refresh')),
       h('button', {class: 'btn sm', title: t(x.enabled ? 'srv_pause' : 'srv_resume'), 'aria-label': t(x.enabled ? 'srv_pause' : 'srv_resume'), onclick: e => act(e.currentTarget, x.id, 'save', {enabled: !x.enabled})}, icon(x.enabled ? 'pause' : 'play')),
       h('button', {class: 'btn sm danger', onclick: async e => { const b = e.currentTarget; if (await confirmBox(t('q_remove')(x.name), t('remove_tip'), {danger: true, confirm: t('remove')})) act(b, x.id, 'remove'); }}, icon('x'))),
-    x.error ? srvErr(x.error) : null));
+    x.error ? srvErr(x.error) : null,
+    x.upgrade && x.upgrade.error && !x.upgrade_to ? xdetail(t('srv_upg_failed'), x.upgrade.error, 'srv-err warn') : null,
+    srvOld(x) && !(x.upgrade && x.upgrade.can) ? h('div', {class: 'muted', style: 'font-size:12px'}, t('srv_upg_old')(x.version)) : null));
   rows.push(...(sv.leaving || []).map(x => h('div', {class: 'tl-row'},
     h('b', null, x.name), h('span', {class: 'muted'}, x.host + ' · ' + t('leaving_wait').replace('{d}', x.days_left)),
     h('span', {class: 'tl-acts'}, chip('warn', t('leaving')),

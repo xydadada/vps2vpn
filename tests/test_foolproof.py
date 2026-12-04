@@ -302,3 +302,66 @@ class Telegram(tu.Base):
         text = jobs.tg_command('/help')
         self.assertIn('/fix', text)
         self.assertIn('/upgrade', text)
+
+
+class RemoteUpgrade(tu.Base):
+    """The main server's panel upgrades a joined server: it only asks, the joined server installs GitHub's newest."""
+
+    def setUp(self):
+        super().setUp()
+        from vps2vpn import cluster
+        self.cluster = cluster
+        cluster._upgrade_asked.clear()
+        self.srv = {'id': 'abcdef01', 'name': 'Tokyo', 'url': 'https://203.0.113.9:8443/p', 'key': 'k', 'enabled': True,
+                    'version': VERSION, 'upgrade': {'can': True, 'running': False, 'error': ''}}
+        tu.db.set_settings(servers=[self.srv])
+
+    def test_node_starts_once_per_version(self):
+        started = []
+        with mock.patch.object(self.cluster.paths, 'LIVE', True), \
+                mock.patch.object(self.cluster.threading, 'Thread',
+                                  side_effect=lambda **k: mock.Mock(start=lambda: started.append(k['kwargs']))):
+            first = self.cluster._node_upgrade(NEXT)
+            again = self.cluster._node_upgrade(NEXT)
+        self.assertTrue(first['running'])
+        self.assertEqual(len(started), 1)
+        self.assertEqual(started[0], {'why': 'main server'})
+        self.assertTrue(again['can'])
+
+    def test_node_ignores_odd_or_old_versions_and_a_failed_one(self):
+        with mock.patch.object(self.cluster.paths, 'LIVE', True), \
+                mock.patch.object(self.cluster.threading, 'Thread') as th:
+            for want in (None, '', VERSION, 'v9', '1.2.3; rm -rf /', 5):
+                self.cluster._node_upgrade(want)
+            upgrade.save(last={'to': NEXT, 'ok': False, 'error': 'installer exit status 1'})
+            res = self.cluster._node_upgrade(NEXT)
+        th.assert_not_called()
+        self.assertEqual(res['error'], 'installer exit status 1')
+
+    def test_request_and_ask(self):
+        upgrade.save(latest=NEXT, tag='v' + NEXT)
+        self.cluster.request_upgrade('abcdef01')
+        [srv] = tu.db.settings()['servers']
+        self.assertEqual(self.cluster._upgrade_ask(srv), {'upgrade': NEXT})
+        self.assertEqual(self.cluster._upgrade_ask(srv, now=time.time() + self.cluster.UPGRADE_WAIT + 1), {})
+        self.assertEqual(self.cluster.view(tu.db.settings())[0]['upgrade_to'], NEXT)
+
+    def test_request_refused(self):
+        upgrade.save(latest=VERSION, tag='v' + VERSION)
+        with self.assertRaisesRegex(ValueError, 'up_to_date'):
+            self.cluster.request_upgrade('abcdef01')
+        upgrade.save(latest=NEXT, tag='v' + NEXT)
+        tu.db.set_settings(servers=[dict(self.srv, upgrade={})])          # an older joined server
+        with self.assertRaisesRegex(ValueError, 'cannot_remote'):
+            self.cluster.request_upgrade('abcdef01')
+
+    def test_answer_records_state_and_clears_the_ask(self):
+        srv = dict(self.srv, upgrade_to=NEXT, upgrade_at=int(time.time()))
+        ans = {'ok': True, 'info': {}, 'idmap': {}, 'traffic': {}, 'version': VERSION,
+               'upgrade': {'can': True, 'running': True, 'error': ''}}
+        self.cluster._apply_sync_answer(srv, ans, 'aa' * 32, sent=())
+        self.assertEqual((srv['upgrade']['running'], srv['upgrade_to']), (True, NEXT))
+        self.cluster._apply_sync_answer(srv, dict(ans, version=NEXT, upgrade={'can': True}), 'aa' * 32, sent=())
+        self.assertNotIn('upgrade_to', srv)
+        self.cluster._apply_sync_answer(srv, {k: v for k, v in ans.items() if k != 'upgrade'}, 'aa' * 32, sent=())
+        self.assertNotIn('upgrade', srv)                                   # an old version: no remote upgrade
