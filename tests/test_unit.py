@@ -179,6 +179,7 @@ class Base(unittest.TestCase):
         notify._recent.clear()
         notify._unreachable_until[0] = 0.0
         jobs._device_events.clear()
+        jobs._devices_over.clear()          # "over at the last check" left by an earlier test
         cores._restart_owed.clear()          # a core restart owed by an earlier test is not this one's
         cores._pre_restore.clear()
         db.ensure_secrets()
