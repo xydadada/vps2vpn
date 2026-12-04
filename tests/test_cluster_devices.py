@@ -39,9 +39,6 @@ class MainServerCounts(tu.Base):
         super().setUp()
         cluster._online.clear()
         self.addCleanup(cluster._online.clear)
-        # over the limit pauses on the second check in a row (#377): no reading left over from another test
-        jobs._devices_over.clear()
-        self.addCleanup(jobs._devices_over.clear)
         self.uid = db.add_user('traveller', 0)
         db.update_user(self.uid, max_ips=2)
         servers = []
@@ -85,7 +82,7 @@ class MainServerCounts(tu.Base):
         self.answer(self.servers[1], {str(self.uid): {'ips': ['203.0.113.9'], 'hy2': 0}})
         local = {self.uid: {'ips': ['198.51.100.4'], 'hy2': 0, 'devices': 1}}
         with mock.patch.object(jobs.notify, 'send'):
-            self.assertFalse(jobs.device_limits(db.settings(), online=local))     # one reading is not enough
+            self.assertFalse(jobs.device_limits(db.settings(), online=local))   # one reading is not enough
             self.assertTrue(jobs.device_limits(db.settings(), online=local))
         self.assertFalse(db.user(self.uid)['enabled'])
 
@@ -95,12 +92,13 @@ class MainServerCounts(tu.Base):
         local = {self.uid: {'ips': ['198.51.100.4'], 'hy2': 1, 'devices': 1}}
         with mock.patch.object(jobs.notify, 'send'):
             self.assertFalse(jobs.device_limits(db.settings(), online=local))
+            self.assertFalse(jobs.device_limits(db.settings(), online=local))  # not over on the second check either
         self.assertTrue(db.user(self.uid)['enabled'])
 
     def test_an_account_only_on_joined_servers_has_a_limit_too(self):
         self.answer(self.servers[0], {str(self.uid): {'ips': ['203.0.113.8', '203.0.113.9', '198.51.100.1'],
                                                       'hy2': 0}})
         with mock.patch.object(jobs.notify, 'send'):
-            self.assertFalse(jobs.device_limits(db.settings(), online={}))
+            self.assertFalse(jobs.device_limits(db.settings(), online={}))     # one reading is not enough
             self.assertTrue(jobs.device_limits(db.settings(), online={}))
         self.assertFalse(db.user(self.uid)['enabled'])
