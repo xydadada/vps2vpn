@@ -1177,7 +1177,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'doctor-fix': (('POST',), self.api_doctor_fix),
             'upgrade': (('GET', 'POST'), self.api_upgrade),
             'telegram': (('POST',), self.api_telegram),
-            'backup': (('GET',), self.api_backup),
+            'backup': (('POST',), self.api_backup),
             'restore': (('POST',), self.api_restore),
         }
         entry = routes.get(api)
@@ -2657,7 +2657,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         ok = notify.send(notify.say('Alerts are on', '告警已开启'), s=db.settings())
         return self.json({'ok': ok, 'who': who})
 
+    def _password_again(self, s, pw):
+        """The admin password typed again, for what a stolen session alone must not do: a backup holds the
+        password hash, the 2FA secret and every key; a restore replaces the admin's password and 2FA with the
+        backup's (a lasting takeover that skips both). Returns True when it was refused (the answer is sent)."""
+        if self.rate_limited():
+            self.json({'error': 'too many attempts, wait 10 minutes'}, 429)
+            return True
+        if not pw or len(pw) > 128 or not secure.check_password(pw, s['admin_hash']):
+            self._record_fail()
+            self.json({'error': 'current password is wrong', 'password_required': True}, 403)
+            return True
+        return False
+
     def api_backup(self, method, s):
+        if self._password_again(s, str(self.body_json().get('password', ''))):
+            return None
         try:
             data = json.dumps(db.export_all(), ensure_ascii=False, indent=1)
         except ValueError as e:
@@ -2669,6 +2684,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def api_restore(self, method, s):
         if method != 'POST':
             return self.json({'error': 'POST only'}, 405)
+        # In a header, checked before the (up to 32 MB) backup is read: percent-encoded UTF-8, as a header
+        # cannot carry every character of a password as it is.
+        if self._password_again(s, urllib.parse.unquote(self.headers.get('X-V2V-Password', ''), errors='replace')):
+            return None
         try:
             body = self.body_json(limit=db.BACKUP_MAX)
             with cores.replacing_accounts(s), cluster.restoring():
