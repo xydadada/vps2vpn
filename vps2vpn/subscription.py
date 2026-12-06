@@ -174,6 +174,16 @@ def _ordered(s, entries):
 # first, or Reality with "TCP first"). Without IPv6 copies the order stays a plain fallback.
 LINE_TOLERANCE = 80
 
+# Between servers "Auto" and the AI group only fail over (HISTORY R-13): another server means another exit address,
+# and sites that watch the address (Claude, ChatGPT, banks, sign-ins) see it hop whenever the evening's jitter
+# makes another server look a little faster. Clash and Shadowrocket use a fallback group: the first server in the
+# owner's order that answers (one costing more or in maintenance last, see auto_servers). sing-box has no
+# fallback; its urltest keeps the outbound it has until that one fails its test, and with no history yet it
+# takes the first that answers in list order, so a tolerance above any delay a test can report makes it one.
+# A server is tested through the line its own group is on: when that line dies just before the test, the server
+# can look down for one round until its group has moved to another line. That was so before as well.
+STICKY_TOLERANCE = 10000
+
 
 def measures_lines(members):
     return any(name.endswith(' IPv6') for name in members)
@@ -190,8 +200,8 @@ def server_groups(ns):
 
 
 def auto_servers(ns, per):
-    """Server labels "Auto" may switch to. Not one whose traffic counts more than once (x2, x5): "Auto" picks by
-    speed alone, and the member would burn quota several times as fast without ever choosing that server. It
+    """Server labels "Auto" may switch to, in its order. Not one whose traffic counts more than once (x2, x5): "Auto"
+    moves on by itself, and the member would burn quota several times as fast without ever choosing that server. It
     stays in the server list, with its rate in its name. When every server costs more, all of them.
     Not one marked "maintenance" either: it may still answer the speed test right up to the moment it goes away,
     and apps other than ours cannot see the status. It stays in the list to pick by hand; its node names do not
@@ -215,6 +225,16 @@ def ai_servers(ns, per):
         down.setdefault(n['group'], bool(n.get('maintenance')))
     # a server in maintenance last: it is the group's default choice when first
     return sorted((label for label, _ in per), key=lambda label: (down.get(label, False), -score.get(label, -1)))
+
+
+def ai_failover(ns, per):
+    """(servers the AI group may move to by itself, the others): the best server for AI first, as before, then
+    the next best among those "Auto" may use. It moves only when the server it is on stops answering, and never
+    by itself to one costing more or in maintenance; those stay behind "Proxy", to pick by hand."""
+    order = ai_servers(ns, per)
+    allowed = set(auto_servers(ns, per))
+    auto = order[:1] + [label for label in order[1:] if label in allowed]
+    return auto, [label for label in order if label not in auto]
 
 
 def userinfo_header(u, quota_gb=None):
@@ -400,7 +420,7 @@ def clash(s, u, base_url):
     per = server_groups(ns)
     many = len(per) > 1
     if pn:
-        pick = many or measures_lines(pn)
+        pick = not many and measures_lines(pn)
         auto_group = {'name': g['auto'], 'type': 'url-test' if pick else 'fallback',
                       'proxies': pn if not many else auto_servers(ns, per), 'url': 'https://www.gstatic.com/generate_204',
                       'interval': 300, 'lazy': True, **({'tolerance': LINE_TOLERANCE} if pick else {})}
@@ -412,14 +432,19 @@ def clash(s, u, base_url):
         # Hysteria 2 first: it copes best with lossy routes; Reality takes over when UDP is blocked.
         auto_group,
     ]
-    if many:      # one group per server: its protocols in fallback order; "Auto" picks the fastest server
+    if many:      # one group per server: its protocols in fallback order; "Auto" moves on only when one is down
         groups += [dict({'name': label, 'type': 'url-test' if measures_lines(members) else 'fallback', 'proxies': members,
                          'url': 'https://www.gstatic.com/generate_204', 'interval': 300, 'lazy': True},
                         **({'tolerance': LINE_TOLERANCE} if measures_lines(members) else {}))
                    for label, members in per]
     if s.get('ai_group', True):
-        groups.append({'name': g['ai'], 'type': 'select',
-                       'proxies': (ai_servers(ns, per) if many else []) + [g['proxy']] + pn})
+        if many:
+            # stays on the best server for AI; moves to the next only when that one is down (see ai_failover)
+            auto_ai, rest = ai_failover(ns, per)
+            groups.append({'name': g['ai'], 'type': 'fallback', 'proxies': auto_ai + [g['proxy']] + rest,
+                           'url': 'https://www.gstatic.com/generate_204', 'interval': 300, 'lazy': True})
+        else:
+            groups.append({'name': g['ai'], 'type': 'select', 'proxies': [g['proxy']] + pn})
     groups += [{'name': g['cn'], 'type': 'select', 'proxies': ['DIRECT', g['proxy']]},
                {'name': g['final'], 'type': 'select', 'proxies': [g['proxy'], 'DIRECT']}]
     target = {'proxy': g['proxy'], 'direct': 'DIRECT', 'reject': 'REJECT', 'ai': g['ai'], 'cn': g['cn'],
@@ -576,13 +601,10 @@ def singbox(s, u, base_url):
         }
     per = server_groups(ns)
     many = len(per) > 1
-    if tags:
-        allowed = set(auto_servers(ns, per)) if many else None
-        auto_group = {'type': 'urltest', 'tag': g['auto'],
-                      'outbounds': [t for t, n in zip(tags, ns) if allowed is None or n['group'] in allowed],
-                      'url': 'https://www.gstatic.com/generate_204', 'interval': '5m', 'tolerance': 150}
-    else:
-        auto_group = {'type': 'selector', 'tag': g['auto'], 'outbounds': ['direct'], 'default': 'direct'}
+    # With several servers "Auto" holds the servers' own groups, as in Clash and Shadowrocket, and only fails over.
+    auto_group = {'type': 'urltest', 'tag': g['auto'], 'outbounds': auto_servers(ns, per) if many else tags,
+                  'url': 'https://www.gstatic.com/generate_204', 'interval': '5m',
+                  'tolerance': STICKY_TOLERANCE if many else 150}
     groups = [{'type': 'selector', 'tag': g['proxy'], 'outbounds': [g['auto']] + ([x[0] for x in per] if many else []) + tags,
                'default': g['auto']},
               auto_group]
@@ -590,9 +612,12 @@ def singbox(s, u, base_url):
         groups += [{'type': 'urltest', 'tag': label, 'outbounds': members, 'url': 'https://www.gstatic.com/generate_204',
                     'interval': '5m', 'tolerance': 150} for label, members in per]
     if s.get('ai_group', True):
-        first = ai_servers(ns, per) if many else []
-        groups.append({'type': 'selector', 'tag': g['ai'], 'outbounds': first + [g['proxy']] + tags,
-                       'default': (first or [g['proxy']])[0]})
+        if many:
+            # the best server for AI until it is down (a urltest cannot be picked by hand; "Proxy" stays the last resort)
+            groups.append({'type': 'urltest', 'tag': g['ai'], 'outbounds': ai_failover(ns, per)[0] + [g['proxy']],
+                           'url': 'https://www.gstatic.com/generate_204', 'interval': '5m', 'tolerance': STICKY_TOLERANCE})
+        else:
+            groups.append({'type': 'selector', 'tag': g['ai'], 'outbounds': [g['proxy']] + tags, 'default': g['proxy']})
     groups += [{'type': 'selector', 'tag': g['cn'], 'outbounds': ['direct', g['proxy']]},
                {'type': 'selector', 'tag': g['final'], 'outbounds': [g['proxy'], 'direct']}]
     target = {'proxy': g['proxy'], 'direct': 'direct', 'ai': g['ai'], 'cn': g['cn'], 'final': g['final']}
@@ -757,14 +782,18 @@ def shadowrocket(s, u, base_url, sub_url=''):
                                                          ([p[0] for p in per] if many else []) + pn))]
     if many:
         allowed = set(auto_servers(ok, raw_per))
-        groups.append('%s = url-test, %s, %s, tolerance=80' % (
+        groups.append('%s = fallback, %s, %s' % (
             g['auto'], ', '.join(p[0] for p, (raw, _) in zip(per, raw_per) if raw in allowed), test))
         groups += [_sr_line_group(label, m, test) for label, m in per if m]
     else:
         groups.append(_sr_line_group(g['auto'], pn, test))
     if s.get('ai_group', True):
-        ai_labels = [_sr_label(l) for l in ai_servers(ok, raw_per)] if many else []
-        groups.append('%s = select, %s' % (g['ai'], ', '.join(ai_labels + [g['proxy']] + pn)))
+        if many:
+            auto_ai, rest = ai_failover(ok, raw_per)
+            groups.append('%s = fallback, %s, %s' % (g['ai'], ', '.join([_sr_label(l) for l in auto_ai] + [g['proxy']] +
+                                                                        [_sr_label(l) for l in rest]), test))
+        else:
+            groups.append('%s = select, %s' % (g['ai'], ', '.join([g['proxy']] + pn)))
     groups += ['%s = select, DIRECT, %s' % (g['cn'], g['proxy']), '%s = select, %s, DIRECT' % (g['final'], g['proxy'])]
     target = {'proxy': g['proxy'], 'direct': 'DIRECT', 'reject': 'REJECT', 'ai': g['ai'], 'cn': g['cn'],
               'final': g['final']}

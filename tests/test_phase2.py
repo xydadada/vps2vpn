@@ -157,7 +157,7 @@ class NodesForTheApp(tu.Base):
         sb = subscription.singbox(s, u, 'https://192.0.2.1:1')
         sb_auto = next(o for o in sb['outbounds'] if o['tag'] == g['auto'])['outbounds']
         sr = subscription.shadowrocket(s, u, 'https://192.0.2.1:1')
-        sr_auto = next(line for line in sr.splitlines() if line.startswith(g['auto'] + ' = url-test'))
+        sr_auto = next(line for line in sr.splitlines() if line.startswith(g['auto'] + ' = fallback'))
         return auto, sb_auto, sr_auto, ai, [p['name'] for p in clash['proxies']]
 
     def test_maintenance_leaves_auto_in_every_format(self):
@@ -171,7 +171,8 @@ class NodesForTheApp(tu.Base):
         self.assertTrue([t for t in sb_auto if t.startswith('Tokyo')])
         self.assertNotIn('Osaka', sr_auto)
         self.assertEqual(names2, names)                                   # names never change: the app matches them
-        self.assertEqual(ai[:2], ['Tokyo', 'Osaka'])                       # AI group: the one in maintenance last
+        # AI group: the one in maintenance last, behind "Proxy": the group never moves there by itself
+        self.assertEqual(ai, ['Tokyo', subscription.names(db.settings())['proxy'], 'Osaka'])
         # until it is over
         st = db.settings()['servers']
         st[0]['status']['until'] = int(time.time()) - 1
