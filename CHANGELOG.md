@@ -4,6 +4,8 @@
 
 - **Feedback has its own page.** Members' feedback sat at the top of "Members & invites", mixed with invite codes and quota requests. It is now "Feedback" in the sidebar with its own count; open items come first. The Members badge counts only quota requests.
   **「用户反馈」单独一页。** 会员的反馈以前挤在「会员与邀请」最上面，和邀请码、流量申请混在一起。现在侧栏有单独的「用户反馈」，有自己的待处理数，待处理的排在前面；「会员与邀请」的数字只算流量申请。
+- Sign-in cookies (admin panel and member centre) are stored in the database only as their SHA-256, so a copy of the database holds no cookie anyone could sign in with. Browsers already signed in stay signed in: their sessions are converted when the panel starts.
+  面板和会员中心的登录凭据在数据库里只存 SHA-256，拿到数据库副本也没法用里面的东西登录。已经登录的浏览器不受影响：面板启动时会把旧的登录记录转换过来。
 - **Backups and restores ask for the admin password again.** A backup holds the password hash, the 2FA secret and every key, and a restore replaces the admin's password and 2FA with the backup's: a signed-in browser alone (a stolen session cookie, a shared computer) could take the panel over for good, past 2FA. "Download backup" and "Restore from backup" now ask for the admin password first (on a new server, that server's own); wrong passwords count toward the sign-in limit. The daily backups, Telegram `/backup` and `vps2vpn backup` are unchanged.
   **下载备份、从备份恢复要再输一次管理员密码。** 备份里有密码哈希、两步验证密钥和所有密钥，恢复会把管理员密码和两步验证换成备份里的：以前只要浏览器是登录状态（登录凭据被偷、公用电脑没退出），就能永久接管面板，连两步验证都绕过。现在这两个按钮会先要管理员密码（在新服务器上恢复时输新服务器的）；输错次数和登录一起限制。每天的自动备份、Telegram `/backup` 和 `vps2vpn backup` 不变。
 - **User details: "Add data" and "Extend".** To give one person more data this month the owner had to raise the plan for good or reset the usage (which also dropped this period's top-up). "Add data" adds GB for the current period only, like an approved request, and switches an account paused for its quota back on once it covers what was used; "Extend" adds days. A request waiting for that person shows at the top of their details with Approve and Decline. The bulk bar has "Add data" too.
@@ -34,6 +36,12 @@
   **服务连续崩溃后也会一直自动重启。** systemd 默认 10 秒内失败 5 次就不再重启；现在面板和三个内核都不会放弃（体检照样会报）。面板设了 `MALLOC_ARENA_MAX=2`，小内存服务器上不会每个请求线程各占一块堆内存。
 - **Daily database housekeeping.** Daily traffic rows older than 800 days are removed (the charts show at most 400), and SQLite refreshes its query statistics once a day.
   **数据库每天整理一次。** 删掉 800 天以前的每日流量记录（图表最多显示 400 天），并让 SQLite 每天更新一次查询统计。
+- **Container VPSes (Proxmox LXC, OpenVZ).** Where systemd cannot give a service its own mount namespace, every vps2vpn service used to fail with 226/NAMESPACE and the install stopped at "panel failed to start". The installer now tries a sandboxed throwaway service first and, only when that sandbox is what fails, writes the units without those lines (they still run as an unprivileged user with dropped capabilities). A system whose systemd is installed but not running (a container or WSL started without it) stops at once with what to do.
+  **容器类 VPS（Proxmox LXC、OpenVZ）。** 有的容器不允许 systemd 给服务建独立的文件系统视图，以前所有 vps2vpn 服务都会报 226/NAMESPACE，安装停在「面板没能启动」。现在安装脚本先用一个临时服务试一下，只有确实是这部分隔离不被支持时，才去掉这几行（服务仍以普通用户、最小权限运行）。装了 systemd 却没在运行的系统（没用 systemd 启动的容器或 WSL）会一开始就说明原因。
+- **nftables firewalls.** A firewall written for nftables itself (policy drop, or a final catch-all reject) kept every vps2vpn port closed, because only ufw, firewalld and iptables were handled. Tagged accept rules now go after the owner's own rules (banned addresses still win), are put back at every panel start and are removed by the uninstaller. fail2ban / CrowdSec tables are left alone.
+  **nftables 防火墙。** 直接用 nftables 写的防火墙（默认丢弃，或最后一条全部拒绝）以前会挡住 vps2vpn 的所有端口，因为只处理了 ufw、firewalld 和 iptables。现在会在主人自己的规则之后加上带标记的放行规则（封禁的地址照样被挡），面板每次启动都会补上，卸载时删除。fail2ban、CrowdSec 的表不动。
+- Arch: packages are installed with `pacman -Syu` (a bare `-Sy` is the partial upgrade Arch does not support). The install test now also runs on Debian 13, Ubuntu 26.04, AlmaLinux 10, Fedora 43, openSUSE Leap 15.6 and Arch, and the unit tests on Python 3.14.
+  Arch 上改用 `pacman -Syu` 安装软件包（只 `-Sy` 属于 Arch 不支持的局部升级）。安装测试新增 Debian 13、Ubuntu 26.04、AlmaLinux 10、Fedora 43、openSUSE Leap 15.6 和 Arch，单元测试新增 Python 3.14。
 
 ## 0.2.56
 

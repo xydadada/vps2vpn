@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-22.04
     strategy:
       matrix:
-        python: ['3.8', '3.12']
+        python: ['3.8', '3.12', '3.14']   # oldest supported; EL/Ubuntu LTS; newest distros (Fedora, Ubuntu 26.04)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -139,7 +139,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        images: ['debian:11 debian:12', 'ubuntu:20.04 ubuntu:22.04 ubuntu:24.04', 'almalinux:9 rockylinux/rockylinux:8']
+        images: ['debian:11 debian:12 debian:13', 'ubuntu:20.04 ubuntu:22.04 ubuntu:24.04 ubuntu:26.04',
+                 'almalinux:9 rockylinux/rockylinux:8 almalinux:10', 'fedora:43 opensuse/leap:15.6 archlinux:latest']
     steps:
       - uses: actions/checkout@v4
       - name: Install in each distro
