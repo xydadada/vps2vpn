@@ -462,9 +462,15 @@ def main():
         sk.sendall(('CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\n\r\n' % (host, host)).encode())
         sk.recv(256)
         held.append(sk)
-    time.sleep(1.5)
-    on = cores.online_detail(s, max_age=0) or {}
-    mine = on.get(uid, {})
+    # sing-box lists a TUIC connection only once its first stream is routed, which on a busy CI machine can
+    # take more than a second after the local CONNECT answer (#384): ask until all three show, for at most 15 s
+    give_up = time.monotonic() + 15
+    while True:
+        time.sleep(0.5)
+        on = cores.online_detail(s, max_age=0) or {}
+        mine = on.get(uid, {})
+        if set(mine.get('protocols', [])) >= {'reality', 'hy2', 'tuic'} or time.monotonic() > give_up:
+            break
     check('online users from Xray + Hysteria + TUIC', set(mine.get('protocols', [])) == {'reality', 'hy2', 'tuic'},
           json.dumps(mine))
     check('client addresses (devices) reported', lan in mine.get('ips', []) and '127.0.0.1' in mine.get('ips', []), str(mine.get('ips')))

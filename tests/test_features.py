@@ -1988,9 +1988,10 @@ class NodeTrafficBoundaries(tu.Base):
         two = dict(self._server(user), id='22222222', name='healthy',
                    url='https://healthy.example/admin', seen={})
         db.set_settings(servers=[one, two])
-        replies = [(self._answer({str(user): [MAX + 1, 0]}), 'aa' * 32),
-                   (self._answer({}), 'bb' * 32)]
-        with mock.patch.object(cluster, '_request', side_effect=replies) as request:
+        replies = {'11111111': (self._answer({str(user): [MAX + 1, 0]}), 'aa' * 32),
+                   '22222222': (self._answer({}), 'bb' * 32)}
+        with mock.patch.object(cluster, '_request', side_effect=lambda srv, body, timeout=15: replies[srv['id']]) \
+                as request:
             cluster.sync_all(log=lambda _: None)
         self.assertEqual(request.call_count, 2)
         stored = db.settings()['servers']

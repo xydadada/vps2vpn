@@ -742,6 +742,27 @@ def traffic_days(days=30):
                                 'GROUP BY day ORDER BY day', (since,))]
 
 
+TRAFFIC_KEEP_DAYS = 800     # daily traffic rows kept; the panel's charts ask for at most 400 days
+MAINTAIN_BATCH = 2000       # traffic rows deleted per transaction
+
+
+def maintain(now=None):
+    """Daily housekeeping: daily traffic rows older than any chart shows go (one row per account and day
+    otherwise grows for ever), then SQLite refreshes its query planner statistics, as its documentation advises
+    for a connection that stays open for months. Returns the number of traffic rows removed."""
+    since = local_day((time.time() if now is None else now) - TRAFFIC_KEEP_DAYS * 86400)
+    gone = 0
+    while True:         # in small batches: the panel's requests wait for the database lock meanwhile
+        with transaction() as c:
+            n = c.execute('DELETE FROM traffic WHERE rowid IN (SELECT rowid FROM traffic WHERE day<? LIMIT ?)',
+                          (since, MAINTAIN_BATCH)).rowcount
+        gone += n
+        if n < MAINTAIN_BATCH:
+            break
+    with _lock:
+        connect().execute('PRAGMA optimize')
+    return gone
+
 # --- sessions -----------------------------------------------------------------
 def new_session(ttl=7 * 86400):
     tok = secure.token(32)
