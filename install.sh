@@ -394,6 +394,10 @@ EOF
   say "to roll back this upgrade later / 以后想退回这次升级:  sudo bash $SNAPSHOT/restore.sh"
 }
 
+PREV_VERSION=""; NEW_VERSION=""   # the panel version this run replaces (empty: none or unknown) and installs
+RESTART_CORES=""   # cores whose program or systemd unit this run replaced: an upgrade restarts only these (and
+                   # those whose generated config changed), so people on the other cores stay connected
+
 install_cores() {
   local tmp; tmp=$(mktemp -d)
   _TMPDIRS+=("$tmp")
@@ -420,6 +424,7 @@ install_cores() {
     install -m 0644 "$tmp/x/geoip.dat" "$LIB/geoip.dat"
     install -m 0644 "$tmp/x/geosite.dat" "$LIB/geosite.dat"
     echo "$XRAY_VERSION" > "$LIB/.xray-version"
+    RESTART_CORES="$RESTART_CORES xray"
   fi
 
   if [ "$have_h" != "$HYSTERIA_VERSION" ] || [ ! -x "$LIB/hysteria" ]; then
@@ -435,6 +440,7 @@ install_cores() {
       || die "Hysteria checksum mismatch (pinned ${want:-nothing}, release lists ${listed:-nothing}, got $got)"
     install -m 0755 "$tmp/hysteria" "$LIB/hysteria.new" && mv -f "$LIB/hysteria.new" "$LIB/hysteria"
     echo "$HYSTERIA_VERSION" > "$LIB/.hysteria-version"
+    RESTART_CORES="$RESTART_CORES hysteria"
   fi
 
   if [ "$have_s" != "$SINGBOX_VERSION" ] || [ ! -x "$LIB/sing-box" ]; then
@@ -447,6 +453,7 @@ install_cores() {
     mkdir -p "$tmp/sb" && tar --no-same-owner --no-same-permissions -xzf "$tmp/sb.tgz" -C "$tmp/sb" --strip-components=1
     install -m 0755 "$tmp/sb/sing-box" "$LIB/sing-box.new" && mv -f "$LIB/sing-box.new" "$LIB/sing-box"
     echo "$SINGBOX_VERSION" > "$LIB/.sing-box-version"
+    RESTART_CORES="$RESTART_CORES tuic"
   fi
   rm -rf "$tmp"
   selinux_label bin_t "$LIB/xray" "$LIB/hysteria" "$LIB/sing-box"
@@ -496,6 +503,8 @@ stage_app() {
 install_app() {
   local tmp="$STAGED"
   [ -n "$tmp" ] && [ -f "$tmp/vps2vpn/__init__.py" ] || die "internal error: panel code was not staged"
+  PREV_VERSION=$(pkg_version "$LIB/app/vps2vpn/__init__.py")
+  NEW_VERSION=$(pkg_version "$tmp/vps2vpn/__init__.py")
   snapshot_before_upgrade
   mkdir -p "$LIB/app"
   rm -rf "$LIB/app/vps2vpn.new"
@@ -527,6 +536,11 @@ systemd_new_hardening() {  # -> unit lines only systemd 245+ knows (EL8 has 239 
 
 install_units() {
   local NEW_HARDENING; NEW_HARDENING=$(systemd_new_hardening)
+  local core old_units; old_units=$(mktemp -d)
+  _TMPDIRS+=("$old_units")
+  for core in xray hysteria tuic; do         # the unit files as they were, to tell which ones this run changes
+    cp -p "/etc/systemd/system/vps2vpn-$core.service" "$old_units/$core" 2>/dev/null || : > "$old_units/$core"
+  done
   id vps2vpn >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin vps2vpn 2>/dev/null \
     || useradd -r -M -s /sbin/nologin vps2vpn
   mkdir -p "$ETC" "$VAR"
@@ -678,7 +692,32 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 [Install]
 WantedBy=multi-user.target
 EOF
+  note_changed_units "$old_units" /etc/systemd/system
   systemctl daemon-reload
+}
+
+unit_for_process() {  # unit file -> its lines that only a restart applies (comments and StartLimit* go:
+  # systemd applies those on daemon-reload, so adding one is no reason to cut everyone off)
+  sed -e '/^#/d' -e '/^StartLimit/d' "$1"
+}
+
+core_inputs() {  # -> a fingerprint of what the running cores read only when they start, besides their program,
+  # unit and config: the TLS certificates and keys, and the kernel tuning (socket buffer limits apply to new sockets)
+  local f
+  for f in "$ETC"/cert/*.crt "$ETC"/cert/*.key /etc/sysctl.d/99-vps2vpn.conf /etc/modules-load.d/vps2vpn.conf; do
+    if [ -f "$f" ]; then printf '%s\n' "$f"; cat "$f"; fi
+  done 2>/dev/null | sha256sum | awk '{print $1}'
+}
+
+note_changed_units() {  # dir of the old unit files (named xray, hysteria, tuic), unit dir -> RESTART_CORES += changed ones
+  local core
+  for core in xray hysteria tuic; do
+    # no cmp: minimal images may lack diffutils. A missing file on either side counts as changed.
+    if [ ! -s "$1/$core" ] || [ ! -f "$2/vps2vpn-$core.service" ] \
+        || [ "$(unit_for_process "$1/$core")" != "$(unit_for_process "$2/vps2vpn-$core.service")" ]; then
+      RESTART_CORES="$RESTART_CORES $core"
+    fi
+  done
 }
 
 show_result() {
@@ -852,6 +891,7 @@ do_install() {
   need_root; detect_arch; install_packages; prepare_system; stage_app; install_cores; install_app; install_units
   local json setup_done
   local auto=""; [ "${V2V_AUTO:-}" = 1 ] && auto="--auto"
+  local inputs_before; inputs_before=$(core_inputs) || inputs_before=""
   if ! json=$(PYTHONPATH="$LIB/app" "$PY" -m vps2vpn init --acme $auto $port | tail -1) || [ -z "$json" ]; then
     if [ -d "$LIB/app/vps2vpn.old" ]; then          # an upgrade failed during init: put the previous version back
       if restore_previous_app; then
@@ -879,7 +919,18 @@ do_install() {
   面板没能启动，原因在上面的日志里。可以再运行一次安装命令试试；想看完整日志就运行  journalctl -u vps2vpn -n 50  看完整日志。"
   fi
   if [ "$setup_done" = 1 ]; then          # never apply new code after a failed activation
-    PYTHONPATH="$LIB/app" "$PY" -m vps2vpn apply --force >/dev/null 2>&1 \
+    # An upgrade restarts only the cores whose program, unit file or generated config changed (and any core that
+    # is down), so the people on the others stay connected. A reinstall of the same version is a repair (the
+    # health check's "re-run install.sh"), and an unknown previous version is a guess: both restart all.
+    # A new certificate or new kernel tuning (init, or the restarted panel, may write either) reaches the cores
+    # only through a restart too; so does a reinstall the panel asked for as a repair (V2V_RESTART_ALL=1).
+    local restart_how=(--restart "$RESTART_CORES") inputs_after
+    inputs_after=$(core_inputs) || inputs_after=""
+    if [ -z "$PREV_VERSION" ] || [ "$PREV_VERSION" = "$NEW_VERSION" ] || [ "${V2V_RESTART_ALL:-}" = 1 ] \
+        || [ -z "$inputs_before" ] || [ "$inputs_before" != "$inputs_after" ]; then
+      restart_how=(--force)
+    fi
+    PYTHONPATH="$LIB/app" "$PY" -m vps2vpn apply "${restart_how[@]}" >/dev/null 2>&1 \
       || warn "panel is active, but core configuration apply failed; run vps2vpn doctor"
   fi
   show_result "$json"
