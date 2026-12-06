@@ -15,7 +15,7 @@ import time
 import urllib.request
 import uuid
 
-from . import certs, db, netio, paths, shaper, system
+from . import certs, db, legacycompat, netio, paths, shaper, system
 
 XRAY_UNIT = 'vps2vpn-xray'
 HY2_UNIT = 'vps2vpn-hysteria'
@@ -175,8 +175,17 @@ def _quic_windows(mem_mb=None):
     return 4 << 20, 10 << 20
 
 
+def quic_cert(s):
+    """(cert, key) for Hysteria 2 and TUIC: the old panel's certificate while legacycompat names one (apps that
+    came from it pinned that certificate), else certs.current()."""
+    old = legacycompat.cert()
+    if old:
+        return old['crt'], old['key']
+    return certs.current(s.get('domain') or s.get('public_host', ''))
+
+
 def hysteria_config(s, users):
-    cert, key = certs.current(s.get('domain') or s.get('public_host', ''))
+    cert, key = quic_cert(s)
     stream_win, conn_win = _quic_windows()
     # Hysteria cannot hold one account to a speed: limited accounts use Reality and TUIC instead (see shaper).
     # Only where Reality or TUIC can carry them: on a Hysteria-only server they keep Hysteria (unlimited), as the
@@ -224,7 +233,13 @@ def hysteria_accounts(s, users):
     Only where Reality or TUIC can carry them: on a Hysteria-only server they keep Hysteria (unlimited), as the
     subscription assumes (subscription.server_nodes). The app sends "u<id>:<password>" (subscription.nodes)."""
     held = limits(users) if (s['reality_enabled'] or s.get('tuic_enabled')) else {}
-    return {'%s:%s' % (email(u), u['hy2_pass']): hy2_stat_id(u) for u in users if u['id'] not in held and u['hy2_pass']}
+    out = {'%s:%s' % (email(u), u['hy2_pass']): hy2_stat_id(u) for u in users if u['id'] not in held and u['hy2_pass']}
+    if legacycompat.hy2_bare():
+        # apps still holding the old panel's subscription send the bare password (legacycompat)
+        for u in users:
+            if u['id'] not in held and u['hy2_pass'] and u['hy2_pass'] not in out:
+                out[u['hy2_pass']] = hy2_stat_id(u)
+    return out
 
 
 def hy2_kick_strays(s, timeout=2):
@@ -258,7 +273,7 @@ def hy2_kick_strays(s, timeout=2):
 def tuic_config(s, users):
     """sing-box serving TUIC v5. Each user leaves through an outbound tagged with their stats key, so the
     Clash API's connection list tells whose traffic is whose (official builds have no per-user counters)."""
-    cert, key = certs.current(s.get('domain') or s.get('public_host', ''))
+    cert, key = quic_cert(s)
     # Where limits work, every account leaves with its own mark, held to a speed or not: an account without a
     # class of its own falls into the shaper's default class (100 Gbit), and putting one on a limit or taking
     # it off then only changes the kernel's classes, not this file. sing-box cannot change its users or
@@ -266,6 +281,10 @@ def tuic_config(s, users):
     marked = bool(users) and shaper.active()
     # With no enabled user sing-box still needs one user to start: a random placeholder nobody knows.
     tuic_users = ([{'name': email(u), 'uuid': u['uuid'], 'password': u['hy2_pass']} for u in users]
+                  # the old panel's own TUIC login of an account it moved over, under the same name (legacycompat)
+                  + [{'name': email(u), 'uuid': old['uuid'], 'password': old['password']}
+                     for u in users for old in [legacycompat.tuic_login(u)]
+                     if old and old['uuid'].lower() != str(u['uuid']).lower()]
                   or [{'name': 'u0', 'uuid': str(uuid.uuid5(uuid.NAMESPACE_OID, _placeholder(s))), 'password': _placeholder(s)}])
     conf = {
         'log': {'level': 'warn'},
@@ -361,7 +380,7 @@ def write_configs(s=None, errors=None, changed=None):
 def cert_drift(s=None):
     """True when an enabled QUIC core's on-disk config names a different certificate than certs.current()."""
     s = s or db.settings()
-    cert = certs.current(s.get('domain') or s.get('public_host', ''))[0]
+    cert = quic_cert(s)[0]
     if s.get('hy2_enabled'):
         conf = _read_json(paths.HY2_CONFIG)
         tls = conf.get('tls') if isinstance(conf, dict) else None
