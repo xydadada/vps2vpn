@@ -123,7 +123,11 @@ class ReservedQuota(Server):
         with self.assertRaises(members.Refused):
             members.register(code['code'], 'friend', 'goodpassword')
         src = member_js()
-        self.assertIn("q - used - (me.reserved_gb || 0) * GB", src)
+        # "left" is what the server still lets the account use (the apps say the same); the reservation is
+        # explained in the invite panel instead of being taken off a second time
+        self.assertIn("fmt.bytes(Math.max(0, q - used))", src)
+        self.assertNotIn("q - used - (me.reserved_gb", src)
+        self.assertIn("t('reserved_tip')", src)
         self.assertIn("i.void ? chip('bad', t('st_void'))", src)
 
 
