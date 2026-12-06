@@ -8,7 +8,7 @@ import re
 import time
 import urllib.parse
 
-from . import certs, clock, db, rules, system
+from . import certs, clock, db, legacycompat, rules, system
 
 GROUP_NAMES = {
     'zh': {'proxy': '节点选择', 'auto': '自动选择', 'ai': 'AI服务', 'cn': '国内服务', 'final': '漏网之鱼'},
@@ -22,6 +22,13 @@ def names(s):
 
 def tls_info(s):
     """What clients need to trust Hysteria's certificate."""
+    old = legacycompat.cert()
+    if old:                 # the old panel's certificate, pinned as the old panel's subscriptions did
+        try:
+            with open(old['crt'], encoding='utf-8') as f:
+                return {'sni': old['sni'], 'pin': certs.fingerprint(old['crt']), 'pem': f.read()}
+        except (OSError, ValueError):
+            pass
     host = s.get('domain') or s['public_host']
     if certs.trusted(host):
         return {'sni': host, 'pin': '', 'pem': ''}

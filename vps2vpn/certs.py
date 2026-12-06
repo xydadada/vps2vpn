@@ -229,6 +229,13 @@ def acme_valid(min_hours=24):
         return False
 
 
+def not_after(path):
+    """The certificate's last valid day as 'YYYY-MM-DD' (UTC)."""
+    out = _openssl('x509', '-in', path, '-noout', '-enddate').decode().strip()
+    when = time.strptime(out.split('=', 1)[1].replace('  ', ' '), '%b %d %H:%M:%S %Y %Z')
+    return time.strftime('%Y-%m-%d', when)
+
+
 _names_lock = threading.Lock()
 _names_cache = {}
 

@@ -321,6 +321,26 @@ def cmd_bench(a):
     print('\nThis is the most the server itself can do; speeds through the VPN cannot be higher.')
 
 
+def cmd_server_via(a):
+    """Show or set the SSH forward a joined server's panel is reached through (as add-server --via)."""
+    from . import cluster
+    servers = db.settings()['servers']
+    hit = [x for x in servers if a.server in (str(x['id']), x['name'])]
+    if len(hit) != 1:
+        sys.exit('no single joined server is called %r; joined: %s / 找不到这台服务器'
+                 % (a.server, ', '.join('%s (%s)' % (x['name'], x['id']) for x in servers) or 'none'))
+    x = hit[0]
+    if a.via is None:
+        print(cluster.via_of(x) or 'reached at its own address / 直接连它自己的地址')
+        return
+    try:
+        cluster.update_server(x['id'], via='' if a.via in ('', 'off', 'none') else a.via)
+    except ValueError as e:
+        sys.exit(str(e))
+    now = [y for y in db.settings()['servers'] if y['id'] == x['id']][0]
+    print('%s: %s' % (now['name'], cluster.via_of(now) or 'its own address / 直接连它自己的地址'))
+
+
 def cmd_add_server(a):
     """The panel's "Add server" from the command line: paste the other server's join code."""
     from . import cluster
@@ -393,6 +413,10 @@ def main(argv=None):
                                  '(ssh -N -L 127.0.0.1:42001:127.0.0.1:<its panel port> <it>): its panel port '
                                  'then needs no opening in a cloud firewall')
     x.set_defaults(fn=cmd_add_server)
+    x = sub.add_parser('server-via', help='show or set the SSH forward a joined server\'s panel is reached through')
+    x.add_argument('server', help='the joined server\'s name or id (as on the Servers page)')
+    x.add_argument('via', nargs='?', help='127.0.0.1:PORT of an ssh -L forward to its panel; "off" to dial it directly')
+    x.set_defaults(fn=cmd_server_via)
     sub.add_parser('backup', help='write a backup to /var/lib/vps2vpn/backups now').set_defaults(fn=cmd_backup)
     sub.add_parser('sysctl', help='print the kernel tuning this machine would get').set_defaults(fn=cmd_sysctl)
     a = p.parse_args(argv)

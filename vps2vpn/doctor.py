@@ -401,6 +401,49 @@ def carry_out(acts, s, log, apply, start_cert=None):
     return done, failed
 
 
+def forwards():
+    """Joined servers reached through an SSH forward on this machine (add-server --via / server-via): is each
+    forward's local port open? A closed one means the main server cannot change accounts there."""
+    from . import cluster
+    via = [(x['name'], cluster.via_of(x)) for x in db.settings().get('servers') or []
+           if x.get('enabled', True) and cluster.via_of(x)]
+    if not via:
+        return []
+    down = []
+    for name, v in via:
+        try:
+            ip, port = cluster.parse_via(v)
+            socket.create_connection((ip, port), timeout=2).close()
+        except (OSError, ValueError):
+            down.append('%s (%s)' % (name, v))
+    detail = ('%d forwards open' % len(via)) if not down else 'not open: %s' % ', '.join(down)
+    return [_check('forwards', not down, detail,
+                   'start the SSH forward again (its systemd unit) and check the joined server\'s sshd allows it',
+                   'forwards_ok' if not down else 'forwards_down', n=len(via), down='、'.join(down))]
+
+
+def legacy_compat():
+    """Shown only while tools/legend_import.py's compatibility file is there (apps of a panel moved over still log
+    in the old way). Not a problem by itself; red only when the old certificate those apps pinned runs out soon."""
+    from . import legacycompat
+    sm = legacycompat.summary()
+    if sm is None:
+        return []
+    soon = None
+    if sm['cert_until']:
+        soon = sm['cert_until'] <= time.strftime('%Y-%m-%d', time.gmtime(time.time() + 30 * 86400))
+    last = (time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(sm['last_hy2'])) if sm['last_hy2']
+            else 'none since the panel started')
+    detail = ('%s: bare HY2 password %s, %d old TUIC logins, old certificate %s; last old-style HY2 login: %s'
+              % (sm['file'], 'accepted' if sm['hy2_bare'] else 'off', sm['tuic'],
+                 'until %s' % sm['cert_until'] if sm['cert_until'] else 'not used', last))
+    return [_check('legacy_compat', not soon, detail,
+                   'the old certificate runs out soon: have every app refresh its subscription, then delete /etc/vps2vpn/%s'
+                   % sm['file'], 'legacy', file=sm['file'], tuic=sm['tuic'], until=sm['cert_until'] or '-',
+                   bare='接受' if sm['hy2_bare'] else '不接受',
+                   last=time.strftime('%m-%d %H:%M', time.gmtime(sm['last_hy2'])) if sm['last_hy2'] else '面板启动以来没有')]
+
+
 def run_all():
     s = db.settings()
     out = []
@@ -410,7 +453,7 @@ def run_all():
             out += fn(s)
         except Exception as e:      # a broken check must not hide the others
             out.append(_check(fn.__name__, None, 'check failed: %s' % e, key='check_failed'))
-    for fn in (clock, outbound, resources, versions, rule_mirror, speed_limits):
+    for fn in (clock, outbound, resources, versions, rule_mirror, speed_limits, forwards, legacy_compat):
         try:
             out += fn()
         except Exception as e:
@@ -456,6 +499,8 @@ ZH_NAMES = {
     'core_hysteria': ('Hysteria 2 资源占用', '打开的连接接近上限：点击「自动修复」重启它'),
     'core_tuic': ('TUIC 资源占用', '打开的连接接近上限：点击「自动修复」重启它'),
     'core_processes': ('内核资源占用', ''),
+    'forwards': ('到子服务器的 SSH 转发', '重新启动那条 SSH 转发（它的 systemd 服务），并确认子服务器的 sshd 允许这个转发'),
+    'legacy_compat': ('旧软件过渡兼容', '旧证书快到期了：让大家的软件都更新一次订阅，然后删掉服务器上的这个兼容文件'),
 }
 
 
@@ -511,6 +556,9 @@ ZH_DETAIL = {
     'limits_unsupported': '{n} 个账号设置了限速，但内核不支持 tc/ifb（可能是容器 VPS），这些账号按全速使用',
     'limits_nomark': '内核服务可能还不能标记限速账号的流量',
     'check_failed': '这一项检查本身出错了',
+    'forwards_ok': '{n} 条转发都通',
+    'forwards_down': '不通：{down}',
+    'legacy': '从旧面板迁过来的软件还能按旧方式登录（{file}）：HY2 只发密码：{bare}，{tuic} 个旧 TUIC 账号，旧证书到 {until}；最近一次旧方式登录：{last}',
 }
 ZH_PLAIN = {True: '正常', False: '有问题', None: '无法判断'}
 # Intentional or expected-unavailable ok=None states that should stay neutral rather than "unknown".

@@ -648,6 +648,21 @@ def describe(report, rules_report, settings):
 NAMES = {'block': '拦截', 'direct': '直连', 'proxy': '代理'}
 
 
+def compat_file(legend):
+    """legacy-compat.json for vps2vpn.legacycompat: old apps send the bare Hysteria 2 password and
+    log in to TUIC with the old panel's own TUIC uuid/password; both keep working until they refresh."""
+    tuic = {}
+    for u in legend.get('users') or []:
+        if not isinstance(u, dict) or not isinstance(u.get('uuid'), str):
+            continue
+        tu, tp = u.get('tuic_uuid'), u.get('tuic_password')
+        if isinstance(tu, str) and UUID_RE.fullmatch(tu) and isinstance(tp, str) and re.fullmatch(r'[\x21-\x7e]{6,128}', tp):
+            tuic[u['uuid'].lower()] = {'uuid': tu, 'password': tp}
+        elif tu or tp:
+            raise Problem('旧账号 %s 的 TUIC 账号格式不认' % u.get('id', '?'))
+    return {'hy2_bare': True, 'tuic': tuic}
+
+
 def write_private(path, data):
     """The merged backup holds every account's UUID, passwords and subscription token: readable by its owner
     only (0600), written whole or not at all."""
@@ -696,6 +711,8 @@ def main(argv=None):
     ap.add_argument('--map', action='append', default=[], metavar='分组=proxy|direct|block',
                     help='旧模板里其他分组名该放进哪个名单')
     ap.add_argument('--lines', help='旧线路设置的副本（/etc/legend-tiered/config.json）：沿用 Reality 私钥和端口，旧链接不断')
+    ap.add_argument('--compat-out', help='写出 legacy-compat.json：旧软件的 HY2 只发密码、旧 TUIC 账号照样能登录')
+    ap.add_argument('--member-path', default='member', help='会员中心沿用的旧地址，默认 member（即 /member/）；空字符串表示不改')
     ap.add_argument('-o', '--output', required=True, help='写出的新备份文件（不能和输入同名）')
     ap.add_argument('--now', type=int, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
@@ -723,12 +740,30 @@ def main(argv=None):
         if a.lines:
             report['lines'] = convert_lines(read_json(a.lines, '旧线路设置 config.json'))
             out = merge_lines(out, report['lines'])
+        if a.member_path:
+            if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', a.member_path):
+                raise Problem('--member-path 只能用字母、数字、- 和 _')
+            st = dict(out.get('settings') or {})
+            if st.get('panel_path') == a.member_path:
+                raise Problem('新面板的管理路径已经是 %s，会员中心不能再用它' % a.member_path)
+            st['member_path'] = a.member_path
+            out['settings'] = st
+        compat = compat_file(legend) if a.compat_out else None
+        if a.compat_out:
+            _check_output_identity(a.compat_out, inputs + [a.output])
         write_private(a.output, out)
+        if compat is not None:
+            write_private(a.compat_out, compat)
     except Problem as e:
         print('没有写出文件：%s' % e, file=sys.stderr)
         return 2
     print(describe(report, rules_report, out.get('settings') or {}))
     print('已写出 %s。在新面板 设置 → 恢复备份 里选这个文件。' % a.output)
+    if a.member_path:
+        print('会员中心地址沿用 /%s/。' % a.member_path)
+    if a.compat_out:
+        print('已写出 %s（%d 个旧 TUIC 账号）：放到服务器的 /etc/vps2vpn/legacy-compat.json（root，0600），'
+              '每台子服务器也放一份，然后重启 vps2vpn。' % (a.compat_out, len(compat['tuic'])))
     return 0
 
 
