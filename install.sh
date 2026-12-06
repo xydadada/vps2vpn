@@ -11,7 +11,8 @@
 # If the release cannot be downloaded with its checksum, nothing is installed unless V2V_ALLOW_UNVERIFIED=1.
 # Every upgrade first snapshots the database and the previous code (last 3 kept) and prints how to roll back.
 #
-# Supported: Debian 11+, Ubuntu 20.04+, RHEL/Rocky/Alma/CentOS Stream 8+, Fedora, openSUSE, Arch; x86_64 and arm64.
+# Supported: Debian 11+, Ubuntu 20.04+, RHEL/Rocky/Alma/CentOS Stream 8+, Fedora, openSUSE, Arch; x86_64 and arm64;
+# KVM/Xen/bare metal and containers that boot systemd (LXC, OpenVZ: some sandboxing is dropped where refused).
 set -euo pipefail
 
 XRAY_VERSION="v26.3.27"   # v26.10.21+ rejects REALITY logins from mihomo 1.19 / sing-box 1.14 (tested 2026-11-18)
@@ -70,6 +71,10 @@ need_root() {
   [ "$(uname -s)" = Linux ] || die "Linux only"
   command -v systemctl >/dev/null || die "this system has no systemd (Alpine, OpenVZ/LXC templates without systemd are not supported).
   这个系统没有 systemd，装不了。请在云服务商控制台把系统重装成 Debian 12 或 Ubuntu 22.04 / 24.04 再装。"
+  # systemctl alone is not enough: a container started without an init (docker run, WSL without systemd) has the
+  # command but no running systemd, and every unit step later fails with "System has not been booted with systemd"
+  [ -d "$SYSTEMD_RUN_DIR" ] || die "systemd is installed but is not running here (a container or WSL started without it).
+  这个系统里 systemd 没有在运行（容器或 WSL 没用 systemd 启动），装不了。请用正常启动的 VPS（Debian 12 或 Ubuntu 22.04 / 24.04）。"
   os_supported
 }
 
@@ -167,7 +172,9 @@ EOF
   elif command -v zypper >/dev/null; then zypper -nq install "${pkgs[@]}" >/dev/null || die "$failed"
   elif command -v pacman >/dev/null; then
     local pac=(python "${pkgs[@]:1}")       # Arch calls python3 "python"
-    pacman -Sy --noconfirm --needed "${pac[@]}" >/dev/null || die "$failed"
+    # -Syu, not -Sy: new packages built against a refreshed database next to old libraries is the "partial
+    # upgrade" Arch does not support (python can then fail to start on a not-yet-upgraded library)
+    pacman -Syu --noconfirm --needed "${pac[@]}" >/dev/null || die "$failed"
   else die "unknown package manager; install: ${pkgs[*]}"; fi
   if ! pick_python; then
     # RHEL/Rocky/Alma 8 and openSUSE Leap 15 ship Python 3.6 as python3: add a newer one next to it
@@ -186,6 +193,7 @@ EOF
 }
 
 ROUTE4=/proc/net/route
+SYSTEMD_RUN_DIR=/run/systemd/system   # exists only while systemd is the running init (sd_booted)
 LOCK=/run/vps2vpn-install.lock
 OS_RELEASE=/etc/os-release
 APT_SOURCES=/etc/apt/sources.list.d
@@ -534,6 +542,29 @@ systemd_new_hardening() {  # -> unit lines only systemd 245+ knows (EL8 has 239 
   if [ "${v:-0}" -ge 245 ]; then printf 'ProtectClock=yes\nProtectKernelLogs=yes'; fi
 }
 
+# Sandboxing lines that need a mount namespace of the service's own. Unprivileged LXC without nesting (Proxmox),
+# OpenVZ and some other containers refuse those: every unit then fails with status 226/NAMESPACE ("Failed to set
+# up mount namespacing") and the panel never starts. Everything else in the units (dropped capabilities, seccomp
+# filters, the unprivileged user) works there and stays.
+SANDBOX_KEYS='PrivateTmp|PrivateDevices|ProtectSystem|ProtectHome|ProtectKernelTunables|ProtectKernelModules|ProtectControlGroups|ProtectClock|ProtectKernelLogs'
+
+sandbox_refused() {  # -> 0 only when a plain service runs here but the same one with a mount namespace cannot
+  command -v systemd-run >/dev/null 2>&1 || return 1
+  local run=(systemd-run --quiet --wait --collect)
+  if command -v timeout >/dev/null 2>&1; then run=(timeout 60 "${run[@]}"); fi
+  "${run[@]}" -p PrivateTmp=yes -p ProtectSystem=strict -p ProtectHome=yes -p PrivateDevices=yes /bin/true \
+    >/dev/null 2>&1 && return 1
+  # the probe itself may fail for other reasons (an old systemd-run, a busy manager): keep the sandbox then
+  "${run[@]}" /bin/true >/dev/null 2>&1
+}
+
+unsandbox_units() {  # unit files... -> without the lines that need a mount namespace
+  local f
+  for f in "$@"; do
+    sed -i -E "/^($SANDBOX_KEYS)=/d" "$f"
+  done
+}
+
 install_units() {
   local NEW_HARDENING; NEW_HARDENING=$(systemd_new_hardening)
   local core old_units; old_units=$(mktemp -d)
@@ -692,6 +723,13 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 [Install]
 WantedBy=multi-user.target
 EOF
+  if sandbox_refused; then
+    warn "this server (a container: $(systemd-detect-virt 2>/dev/null || echo unknown)) cannot give services a private
+  file system view, so vps2vpn's services run without that part of their sandbox (they still run unprivileged).
+  这台服务器（容器类）不支持服务的独立文件系统隔离，vps2vpn 的服务去掉这部分隔离后运行（仍以普通用户身份运行）。"
+    unsandbox_units /etc/systemd/system/vps2vpn.service /etc/systemd/system/vps2vpn-xray.service \
+      /etc/systemd/system/vps2vpn-hysteria.service /etc/systemd/system/vps2vpn-tuic.service
+  fi
   note_changed_units "$old_units" /etc/systemd/system
   systemctl daemon-reload
 }
@@ -983,6 +1021,16 @@ clear_firewall_rules() {   # what system.open_firewall added: iptables ACCEPT ru
       "$tool" -w 5 -D ${line#-A } 2>/dev/null || true
     done < <("$tool" -w 5 -S INPUT 2>/dev/null | grep -E -- '--comment "?vps2vpn"?( |$)' || true)
   done
+  # nftables: our tagged accept rules in the owner's own input chains (system._nft_open)
+  local fam tbl chn h
+  if command -v nft >/dev/null 2>&1; then
+    while read -r fam tbl chn h; do
+      nft delete rule "$fam" "$tbl" "$chn" handle "$h" 2>/dev/null || true
+    done < <(nft -a list ruleset 2>/dev/null | awk '
+      $1 == "table" {fam = $2; tbl = $3}
+      $1 == "chain" {chn = $2}
+      / comment "vps2vpn" # handle [0-9]+$/ {print fam, tbl, chn, $NF}' || true)
+  fi
   # ufw: only the rules tagged with our comment (a port the owner allowed is the owner's)
   local spec
   if command -v ufw >/dev/null 2>&1; then
