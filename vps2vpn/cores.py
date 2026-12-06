@@ -988,20 +988,22 @@ def _sync_owed():
         print('could not record pending core restarts: %s' % e, flush=True)
 
 
-def apply(s=None, force=False):
-    """Write configs and restart only what changed. Safe to call any time."""
+def apply(s=None, force=False, also=()):
+    """Write configs and restart only what changed. Safe to call any time.
+    `also`: units restarted as well even when their config did not change (the installer replaced their program
+    or their systemd unit); those that are switched off are left alone."""
     with _apply_lock:
         if not _owed_loaded[0]:
             _owed_loaded[0] = True
             _restart_owed.update(_owed_on_disk())
             _tuic_wait['since'] = _tuic_wait_on_disk()
         try:
-            return _apply(s, force)
+            return _apply(s, force, also)
         finally:
             _sync_owed()
 
 
-def _apply(s, force):
+def _apply(s, force, also=()):
     s = s or db.settings()
     errors = []
     old_xray = None if force else _read_json(paths.XRAY_CONFIG)
@@ -1055,6 +1057,8 @@ def _apply(s, force):
             restart.append(TUIC_UNIT)
     elif _tuic_wait['since'] is not None and s['tuic_enabled'] and tuic_wait_over(s):
         restart.append(TUIC_UNIT)
+    # a new program or unit file is only loaded by a restart (an added TUIC account waiting is then loaded too)
+    restart += [u for u in also if u in units and u not in restart]
     # A restart that failed while the old process kept running: the file on disk is already the new one, so
     # the next call sees "no change, service active" and would call it done. Owe it until it works (#141).
     restart += [u for u in sorted(_restart_owed | stale_before) if u not in restart and units.get(u)]

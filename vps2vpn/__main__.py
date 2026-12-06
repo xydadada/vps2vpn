@@ -198,7 +198,11 @@ def cmd_serve(a):
 
 
 def cmd_apply(a):
-    print('changed:', cores.apply(force=a.force) or 'nothing')
+    also = [u if u.startswith('vps2vpn-') else 'vps2vpn-' + u for u in (a.restart or '').replace(',', ' ').split()]
+    unknown = sorted(set(also) - set(cores._ENABLED))
+    if unknown:
+        sys.exit('unknown core: %s (xray, hysteria or tuic)' % ', '.join(unknown))
+    print('changed:', cores.apply(force=a.force, also=also) or 'nothing')
 
 
 def cmd_info(a):
@@ -336,7 +340,9 @@ def main(argv=None):
     x.add_argument('--port', type=int, default=0)
     x.set_defaults(fn=cmd_serve)
     x = sub.add_parser('apply', help='rewrite core configs and restart what changed')
-    x.add_argument('--force', action='store_true')
+    x.add_argument('--force', action='store_true', help='restart every core')
+    x.add_argument('--restart', metavar='CORES', default='',
+                   help='also restart these cores (xray, hysteria, tuic; comma or space separated)')
     x.set_defaults(fn=cmd_apply)
     sub.add_parser('info', help='show the panel link and status').set_defaults(fn=cmd_info)
     x = sub.add_parser('reset-password', help='set a new admin password')

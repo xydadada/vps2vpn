@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Upgrades no longer cut everyone off.** An upgrade used to restart all three cores at the end, so everyone online lost their connection even when nothing they use had changed. Now only a core whose program, systemd unit or generated config changed restarts (and any core that is down). Reinstalling the same version (the health check's "reinstall") still restarts everything. `vps2vpn apply --restart xray,tuic` restarts the named cores together with whatever changed.
+  **升级不再把所有人断开。** 以前每次升级最后都会重启三个内核，在线的人全部断一下，哪怕他们用的东西根本没变。现在只重启程序、systemd 服务文件或生成的配置有变化的内核（以及没在运行的内核）。重装同一版本（体检里的「重装」）仍然全部重启。新增 `vps2vpn apply --restart xray,tuic`：除了有变化的，再额外重启指定的内核。
+
 ## 0.2.56
 
 - **Upgrade from the panel.** The panel checks GitHub twice a day for a new release, shows it on the overview and tells you on Telegram once per version. Health & upkeep → Version & upgrades → "Upgrade to X": the release tarball is checked against its SHA256 like the one-line installer does, a backup is made, and install.sh runs in its own systemd unit (so it outlives the panel it restarts); a new version that does not start is rolled back by install.sh as before. The result (with the installer's log when it failed) shows on the page and on Telegram. Optional "Automatic upgrades" install new releases in the day's quietest hour, measured from the last day's traffic; a version that failed once is not retried by itself. Also `/upgrade` on Telegram and `vps2vpn upgrade`.
