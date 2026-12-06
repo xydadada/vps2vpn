@@ -133,7 +133,7 @@ class Installer(unittest.TestCase):
                             '*init*) echo \'{"setup_done": true}\' ;; esac\nexit 0\n')
         self.stub('systemctl', 'case "$1" in show) echo active ;; esac\nexit 0\n')
         self.bash('LIB="$T/lib"; PY="$STUBS/fakepy"; SNAPSHOT=""\n'
-                  'for f in keep_going_if_cut_off need_root detect_arch install_packages prepare_system stage_app '
+                  'for f in keep_going_if_cut_off need_root need_running_systemd detect_arch install_packages prepare_system stage_app '
                   'install_cores install_units show_result; do eval "$f() { :; }"; done\n'
                   'install_app() { PREV_VERSION=%s; NEW_VERSION=%s; RESTART_CORES=%s; }\n'
                   'sleep() { :; }\npanel_up() { return 0; }\n%s\ndo_install\n' % (prev, new, restart, extra))

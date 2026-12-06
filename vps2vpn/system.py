@@ -393,12 +393,15 @@ def open_firewall(s, startup=False, failed=None):
         if shutil.which('ufw') and 'Status: active' in run(['ufw', 'status']).stdout:
             if not startup:
                 _ufw_open(s, done, fail)
+                _nft_open(s, add=False)     # rules of ours from before ufw was switched on
         elif shutil.which('firewall-cmd') and run(['firewall-cmd', '--state']).stdout.strip() == 'running':
             if not startup:
                 _firewalld_open(s, done, fail)
+                _nft_open(s, add=False)
         else:
             for tool in ('iptables', 'ip6tables'):
                 done += _iptables_open(tool, s, failed=fail)
+            done += _nft_open(s, failed=fail)
     except (OSError, ValueError, subprocess.SubprocessError):
         pass                        # best effort: never fail an install or a settings change over this
     return done
@@ -547,6 +550,133 @@ def _iptables_open(tool, s, failed=None):
                 failed.append(label)
         except (OSError, ValueError, subprocess.SubprocessError):
             if failed is not None:
+                failed.append(label)
+    return done
+
+
+# A firewall written for nftables itself (an nftables.conf with "policy drop" or a final catch-all reject):
+# every base chain on the input hook must accept a packet, so a rule in iptables' table or our own does not get
+# past it. Our accept rules go at the end of each such chain, or just before its catch-all reject, so the owner's
+# own drops (banned addresses) still come first. They are tagged with a comment; like plain iptables rules
+# they live only in the kernel, so the panel puts them back at every start. Chains that iptables-nft and
+# firewalld manage are left to those tools.
+_NFT_NAME = re.compile(r'[A-Za-z0-9_.-]{1,64}')
+
+
+_NFT_BROAD_META = {'l4proto', 'nfproto', 'protocol'}      # not iifname: dropping one card is not a catch-all
+_NFT_BROAD_PAYLOAD = {('ip', 'protocol'), ('ip6', 'nexthdr')}
+
+
+def _nft_broad_match(m):
+    """A match on the protocol only ("meta l4proto udp", "ip protocol tcp"), which is how hand-written firewalls
+    end: "ip protocol tcp reject with tcp reset"."""
+    left = m.get('left') if isinstance(m, dict) else None
+    if not isinstance(left, dict):
+        return False
+    meta, payload = left.get('meta'), left.get('payload')
+    if isinstance(meta, dict):
+        return meta.get('key') in _NFT_BROAD_META
+    if isinstance(payload, dict):
+        return (payload.get('protocol'), payload.get('field')) in _NFT_BROAD_PAYLOAD
+    return False
+
+
+def _nft_drops_the_rest(rule):
+    """True for a catch-all "drop" / "reject" rule (nft JSON): no match, or matches on the protocol only,
+    optionally counted or logged. A drop that matches an address or a set first (fail2ban's or
+    CrowdSec's banned addresses, "ct state invalid") does not count: our accept rules in front of it would let a
+    banned address through."""
+    exprs = [e for e in rule.get('expr') or () if isinstance(e, dict)]
+    verdict = False
+    for e in exprs:
+        if 'drop' in e or 'reject' in e:
+            verdict = True
+        elif 'match' in e:
+            if not _nft_broad_match(e['match']):
+                return False
+        elif not set(e) <= {'counter', 'log'}:
+            return False
+    return verdict
+
+
+def _nft_input_chains(ruleset, iptables_nft=True):
+    """[(family, table, chain, blocks, before, [handles of our rules])] for the base chains on the input hook that
+    are neither iptables-nft's nor firewalld's nor ours. `before` is the handle of the first catch-all drop, or
+    None (the chain's policy drops: append). `ruleset` is `nft -j list ruleset` parsed. `iptables_nft`: the
+    iptables command writes into nftables (its INPUT chains are left to _iptables_open); otherwise an upper-case
+    INPUT is a firewall translated from iptables and handled here."""
+    chains, rules = {}, {}
+    items = ruleset.get('nftables') if isinstance(ruleset, dict) else None
+    for item in items if isinstance(items, list) else ():
+        if not isinstance(item, dict):
+            continue
+        if isinstance(item.get('chain'), dict):
+            c = item['chain']
+            if c.get('hook') == 'input' and c.get('type', 'filter') == 'filter':
+                chains[(c.get('family'), c.get('table'), c.get('name'))] = c.get('policy') == 'drop'
+        elif isinstance(item.get('rule'), dict):
+            r = item['rule']
+            rules.setdefault((r.get('family'), r.get('table'), r.get('chain')), []).append(r)
+    out = []
+    for (fam, table, name), drops in chains.items():
+        if fam not in ('ip', 'ip6', 'inet') or not all(isinstance(x, str) and _NFT_NAME.fullmatch(x) for x in (table, name)):
+            continue
+        if table == 'firewalld' or table.startswith(NFT_TABLE) or (iptables_nft and fam in ('ip', 'ip6') and name.isupper()):
+            continue                    # firewalld's, ours (hopping / egress / shaper), iptables-nft's INPUT
+        ours, before = [], None
+        for r in rules.get((fam, table, name), ()):
+            if r.get('comment') == IPT_TAG and isinstance(r.get('handle'), int):
+                ours.append(r['handle'])
+            elif before is None and _nft_drops_the_rest(r) and isinstance(r.get('handle'), int):
+                before = r['handle']
+        out.append((fam, table, name, drops or before is not None, before, ours))
+    return out
+
+
+def _iptables_is_nft():
+    """True when the iptables command writes into nftables (iptables-nft), or there is no iptables at all."""
+    if not shutil.which('iptables'):
+        return True
+    try:
+        r = run(['iptables', '-V'], timeout=10)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return True
+    return r.returncode != 0 or 'legacy' not in (r.stdout or '')
+
+
+def _nft_open(s, failed=None, add=True):
+    """Accept our ports in every nftables input chain that drops what it does not allow (and drop our old rules
+    first: ports may have moved). add=False only removes ours (ufw or firewalld took over). Returns labels of the
+    rules added."""
+    if not shutil.which('nft'):
+        return []
+    # -t: without set elements (a CrowdSec or fail2ban set can hold tens of thousands of addresses)
+    r = run(['nft', '-j', '-t', 'list', 'ruleset'], timeout=20)
+    if r.returncode != 0:
+        return []
+    try:
+        # removing only: look at every chain (ours carry the tag, whoever manages the chain)
+        chains = _nft_input_chains(json.loads(r.stdout or '{}'), add and _iptables_is_nft())
+    except ValueError:
+        return []                       # an nft without JSON output (older than 0.9): leave it alone
+    done = []
+    for fam, table, chain, blocks, before, ours in chains:
+        for h in ours:
+            run(['nft', 'delete', 'rule', fam, table, chain, 'handle', str(h)], timeout=20)
+        if not blocks or not add:
+            continue
+        where = ['add', 'rule', fam, table, chain] if before is None else \
+            ['insert', 'rule', fam, table, chain, 'position', str(before)]      # insert ... position: in front of it
+        for proto, port in needed_ports(s):
+            label = 'nft %s %s %s/%s' % (fam, table, port, proto)
+            try:
+                ok = run(['nft'] + where + [proto, 'dport', port, 'accept', 'comment', '"%s"' % IPT_TAG],
+                         timeout=20).returncode == 0
+            except (OSError, ValueError, subprocess.SubprocessError):
+                ok = False
+            if ok:
+                done.append(label)
+            elif failed is not None:
                 failed.append(label)
     return done
 

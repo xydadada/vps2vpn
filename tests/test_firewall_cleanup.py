@@ -141,7 +141,7 @@ class Uninstall(unittest.TestCase):
         stubs = os.path.join(tmp, 'stubs')
         os.makedirs(stubs)
         for name, body in (('ufw', ufw_stub), ('firewall-cmd', fwd_stub), ('iptables', '#!/bin/sh\nexit 1\n'),
-                           ('ip6tables', '#!/bin/sh\nexit 1\n')):
+                           ('ip6tables', '#!/bin/sh\nexit 1\n'), ('nft', '#!/bin/sh\nexit 1\n')):
             with open(os.path.join(stubs, name), 'w', encoding='utf-8', newline='\n') as f:
                 f.write(body)
             os.chmod(os.path.join(stubs, name), 0o755)

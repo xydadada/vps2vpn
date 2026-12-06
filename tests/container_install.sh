@@ -38,6 +38,12 @@ case "$IMAGE" in        # just enough to boot systemd; a real VPS image has at l
   *rocky*|*alma*|*centos*|fedora:*)
     PREP='(command -v dnf >/dev/null && dnf install -y -q systemd || yum install -y -q systemd) >/dev/null && (dnf clean all || yum clean all) >/dev/null'
     INIT=/usr/lib/systemd/systemd ;;
+  *opensuse*)           # Leap 15 ships Python 3.6 as python3: install.sh must add a newer one by itself
+    PREP='zypper -nq install systemd systemd-sysvinit dbus-1 >/dev/null && zypper -nq clean -a >/dev/null'
+    INIT=/usr/lib/systemd/systemd ;;
+  archlinux*)
+    PREP='pacman -Syu --noconfirm --needed systemd >/dev/null && rm -rf /var/cache/pacman/pkg/*'
+    INIT=/usr/lib/systemd/systemd ;;
   *) echo "unknown image family: $IMAGE" >&2; exit 2 ;;
 esac
 

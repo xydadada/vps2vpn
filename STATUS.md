@@ -26,6 +26,7 @@
 | `claude/project-thread-5ial0z` | 维护者（「服务端稳定性和性能」线程） | #384、离线 perf-review 的多服务器并行同步和数据库清理 | #387 已合，可以删 |
 | `claude/project-thread-b1wj7s` | 维护者（「加固服务端安全」线程） | #385、#395 和登录凭据只存哈希都已合 | 可以删 |
 | `claude/project-thread-urc2p4` | 维护者（「补齐测试和自动构建」线程） | CI 加 ruff 静态检查、dependabot（只管 Actions） | 进行中，PR 合入后可以删 |
+| `claude/project-thread-3upwfj` | 维护者（「提升服务端安装兼容性」线程） | 容器沙箱、nftables 防火墙、发行版矩阵 | 进行中 |
 | 其余 `fix/*`、`docs/*`、`security/*`、`ui/*` 分支 | 未登记（多半是外部 AI） | 未知 | 没审，按下面待办的优先级逐个核对 |
 
 - **下一步**：版本号提交合入 main、`test` 全绿后，按第 2 节打 tag v0.2.56（要用户在线程里亲手打字确认，经用户电脑操作）；然后在测试服务器上验证一键升级。
