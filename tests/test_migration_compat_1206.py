@@ -222,6 +222,67 @@ class OwnListsAsFiles(_SubBase):
         self.assertIsNone(rules.custom_file(db.settings(), 'custom-proxy', rules.custom_digest(big[:3]), 'txt'))
 
 
+class KeywordsAndAddressBlocks(_SubBase):
+    """Own lists also take "keyword:<word>" and address blocks (an older panel's DOMAIN-KEYWORD / IP-CIDR rules)."""
+
+    def test_panel_accepts_them(self):
+        from vps2vpn import web
+        out = web.validate_settings({'custom_direct': 'Keyword:Steam 203.0.113.7/24 2001:DB8::/32 example.cn'},
+                                    db.settings())
+        self.assertEqual(out['custom_direct'], ['keyword:steam', '203.0.113.0/24', '2001:db8::/32', 'example.cn'])
+        for bad in ('keyword:a', 'keyword:two!words', 'keyword:', '203.0.113.0/33', '999.1.1.0/24'):
+            self.assertIsInstance(web.validate_settings({'custom_block': bad}, db.settings()), str, bad)
+        out = web.validate_settings({'custom_proxy': '198.51.100.9 2001:db8::1 cafe.example'}, db.settings())
+        self.assertEqual(out['custom_proxy'], ['198.51.100.9/32', '2001:db8::1/128', 'cafe.example'])
+        self.assertIsInstance(web.validate_settings({'custom_proxy': '1.2.3'}, db.settings()), str)
+
+    def test_every_format(self):
+        db.set_settings(custom_block=['keyword:tracker'], custom_direct=['203.0.113.0/24', '2001:db8::/32'],
+                        hy2_enabled=True, reality_enabled=True)
+        s, u = db.settings(), _mk('ann', 10)
+        plan = rules.route_plan(s)
+        self.assertEqual(plan[2:5], [('keyword', 'tracker', 'reject'), ('cidr', '203.0.113.0/24', 'direct'),
+                                     ('cidr', '2001:db8::/32', 'direct')])
+        self.assertFalse([d for d, _ in rules.dns_plan(s) if 'tracker' in d or '/' in d])
+        clash = subscription.clash(s, u, BASE)['rules']
+        for line in ('DOMAIN-KEYWORD,tracker,REJECT', 'IP-CIDR,203.0.113.0/24,DIRECT,no-resolve',
+                     'IP-CIDR6,2001:db8::/32,DIRECT,no-resolve'):
+            self.assertIn(line, clash)
+        sb = subscription.singbox(s, u, BASE)['route']['rules']
+        self.assertTrue(any(r.get('domain_keyword') == ['tracker'] for r in sb))
+        self.assertIn({'ip_cidr': ['203.0.113.0/24'], 'outbound': 'direct'}, sb)
+        sr = subscription.shadowrocket(s, u, BASE)
+        self.assertIn('\nDOMAIN-KEYWORD,tracker,REJECT\n', sr)
+        self.assertIn('\nIP-CIDR6,2001:db8::/32,DIRECT,no-resolve\n', sr)
+
+    def test_long_block_list_is_a_rule_file(self):
+        nets = ['10.%d.%d.0/24' % (i // 200, i % 200) for i in range(rules.CUSTOM_INLINE_MAX + 1)]
+        db.set_settings(custom_proxy=nets + ['only.example'], hy2_enabled=True, reality_enabled=True)
+        s, u = db.settings(), _mk('ann', 10)
+        plan = rules.route_plan(s)
+        self.assertIn(('custom-ip', 'custom_proxy', 'proxy'), plan)
+        self.assertIn(('suffix', 'only.example', 'proxy'), plan)           # the names stay inline
+        self.assertEqual(rules.dns_files(s), [])
+        clash = subscription.clash(s, u, BASE)
+        prov = clash['rule-providers']['custom-proxy-ip']
+        self.assertEqual((prov['behavior'], prov['format']), ('ipcidr', 'text'))
+        self.assertIn('RULE-SET,custom-proxy-ip,节点选择,no-resolve', clash['rules'])
+        sb = subscription.singbox(s, u, BASE)
+        self.assertTrue(any(r['tag'] == 'custom-proxy-ip' for r in sb['route']['rule_set']))
+        sr = subscription.shadowrocket(s, u, BASE)
+        self.assertRegex(sr, r'\nRULE-SET,%s/rules/custom-proxy-ip-[0-9a-f]{16}\.list,\S+,no-resolve\n'
+                         % re.escape(BASE))
+        m = re.fullmatch(r'/rules/(custom-proxy-ip)-([0-9a-f]{16})\.txt', rules.custom_path(s, 'custom_proxy', 'clash', ip=True))
+        self.assertTrue(m)
+        _, body = rules.custom_file(s, m.group(1), m.group(2), 'txt')
+        self.assertEqual(body.decode().splitlines()[0], '10.0.0.0/24')
+        _, body = rules.custom_file(s, m.group(1), m.group(2), 'json')
+        self.assertEqual(json.loads(body)['rules'][0]['ip_cidr'][:1], ['10.0.0.0/24'])
+        _, body = rules.custom_file(s, m.group(1), m.group(2), 'list')
+        self.assertTrue(body.startswith(b'IP-CIDR,10.0.0.0/24\n'))
+        self.assertIsNone(rules.custom_file(s, 'custom-proxy', m.group(2), 'txt'))   # the names' file is another
+
+
 class RuleFileHttp(tu.Web):
     def test_served_only_at_the_current_address(self):
         big = ['site%d.example' % i for i in range(rules.CUSTOM_INLINE_MAX + 5)]

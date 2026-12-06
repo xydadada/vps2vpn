@@ -23,6 +23,7 @@ import argparse
 import base64
 import calendar
 import datetime as dt
+import ipaddress
 import json
 import math
 import os
@@ -386,6 +387,18 @@ def _domain(value):
     return d if HOST_RE.match(d) or re.fullmatch(r'[a-z0-9-]{1,63}', d) else ''
 
 
+def _keyword(value):
+    w = value.strip().lower()
+    return 'keyword:' + w if re.fullmatch(r'[a-z0-9._-]{2,63}', w) else ''
+
+
+def _network(value):
+    try:
+        return str(ipaddress.ip_network(value.strip(), strict=False))
+    except ValueError:
+        return ''
+
+
 def _ancestors(d):
     parts = d.split('.')
     return ['.'.join(parts[i:]) for i in range(len(parts))]
@@ -402,17 +415,31 @@ def convert_rules(rules, targets=TARGETS):
     lists = {k: [] for k in ORDER}
     where = {}                                    # domain -> lists it went to
     exact, suffix = set(), set()
-    rep = {'total': len(rules), 'by_type': {}, 'keyword': 0, 'ip': 0, 'other': 0, 'unknown_target': {},
+    rep = {'total': len(rules), 'by_type': {}, 'keyword': 0, 'ip': 0, 'ip_other': 0, 'other': 0, 'unknown_target': {},
            'ai': 0, 'exact': 0, 'dead': 0, 'bad': 0, 'shadowed': []}
     for r in rules:
         parts = [p.strip() for p in str(r).split(',')]
         kind = parts[0].upper() if parts else ''
         rep['by_type'][kind] = rep['by_type'].get(kind, 0) + 1
-        if kind in ('DOMAIN-KEYWORD',):
-            rep['keyword'] += 1
+        if kind in ('DOMAIN-KEYWORD', 'IP-CIDR', 'IP-CIDR6') and len(parts) >= 3:
+            # vps2vpn's own lists take "keyword:<word>" and address blocks too (#407)
+            to = targets.get(parts[2])
+            entry = _keyword(parts[1]) if kind == 'DOMAIN-KEYWORD' else _network(parts[1])
+            if to is None:
+                rep['unknown_target'][parts[2]] = rep['unknown_target'].get(parts[2], 0) + 1
+            elif not entry:
+                rep['bad'] += 1
+            elif to == 'ai':
+                rep['ai'] += 1
+            elif entry not in where:          # first match wins: a later rule for the same entry is dead
+                where[entry] = {to}
+                lists[to].append(entry)
+                rep['keyword' if kind == 'DOMAIN-KEYWORD' else 'ip'] += 1
+            else:
+                rep['dead'] += 1
             continue
-        if kind in ('IP-CIDR', 'IP-CIDR6', 'GEOIP', 'IP-ASN', 'SRC-IP-CIDR'):
-            rep['ip'] += 1
+        if kind in ('GEOIP', 'IP-ASN', 'SRC-IP-CIDR'):
+            rep['ip_other'] += 1
             continue
         if kind not in ('DOMAIN-SUFFIX', 'DOMAIN') or len(parts) < 3:
             rep['other'] += 1
@@ -587,8 +614,9 @@ def describe(report, rules_report, settings):
                                                 + ('等' if len(nodes) > 8 else '')))
         for nid, name, m, bad in nodes:
             if m is not None and m != 1:
-                lines.append('    - 节点 %s「%s」以前按 %g 倍计流量：加入后在「多服务器」页点它的「×1」按钮改成 %g。'
-                             '（「自动选择」不会切到倍率大于 1 的服务器，名字后面会带 ×%g。）' % (nid, name, m, m, m))
+                lines.append('    - 节点 %s「%s」以前按 %g 倍计流量：用 vps2vpn add-server <加入码> --rate %g 加入，'
+                             '或加入后在「多服务器」页点它的「×1」按钮改成 %g。（「自动选择」默认不切到倍率大于 1 的服务器，'
+                             '名字后面会带 ×%g。）' % (nid, name, m, m, m, m))
             elif bad is not None:
                 lines.append('    - 节点 %s「%s」的计费倍率 %r 看不懂（vps2vpn 要 0 到 100 的数）：加入后请手动设。' % (nid, name, bad))
     if report.get('relays'):
@@ -625,9 +653,12 @@ def describe(report, rules_report, settings):
         if r['exact']:
             lines.append('  · %d 条 DOMAIN（只管一个域名）在 vps2vpn 里会连它的子域名一起管。' % r['exact'])
         if r['keyword']:
-            lines.append('  · %d 条 DOMAIN-KEYWORD 规则 vps2vpn 名单不支持，没有导入。' % r['keyword'])
+            lines.append('  · %d 条 DOMAIN-KEYWORD 规则写成了 keyword:关键词。' % r['keyword'])
         if r['ip']:
-            lines.append('  · %d 条 IP 规则（IP-CIDR 等）vps2vpn 名单不支持，没有导入。' % r['ip'])
+            lines.append('  · %d 条 IP-CIDR 规则写成了 IP 段（只管直接连这个 IP 的连接，不会为每个域名先查 IP）。' % r['ip'])
+        if r['ip_other']:
+            lines.append('  · %d 条 GEOIP / IP-ASN / SRC-IP-CIDR 规则 vps2vpn 名单不支持，没有导入（国内 IP 已由内置规则直连）。'
+                         % r['ip_other'])
         if r['other'] or r['bad']:
             lines.append('  · %d 条其他类型或格式不对的规则没有导入。' % (r['other'] + r['bad']))
         for target, count in sorted(r['unknown_target'].items()):

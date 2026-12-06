@@ -256,7 +256,7 @@ class LegendImport(unittest.TestCase):
 
     def test_report_names_what_did_not_carry_over(self):
         r = self.report
-        for text in ('UTC+8', 'legacy', 'TUIC', 'DOMAIN-KEYWORD', 'IP 规则', '某个分组', 'cdn.cn-site.com',
+        for text in ('UTC+8', 'legacy', 'TUIC', 'keyword:', 'IP 段', 'GEOIP', '某个分组', 'cdn.cn-site.com',
                      '部分节点', '导入了 6 个旧账号'):
             self.assertIn(text, r)
 
@@ -289,9 +289,11 @@ class LegendRules(unittest.TestCase):
     def test_rules_land_in_the_right_lists_and_route_as_before(self):
         lists, rep = li.convert_rules(RULES)
         self.assertEqual(lists['proxy'], ['google.com', 'cdn.cn-site.com'])
-        self.assertEqual(lists['direct'], ['baidu.com', 'www.qq.com', 'steamcontent.com', 'cn-site.com'])
-        self.assertEqual(lists['block'], ['doubleclick.net'])
-        self.assertEqual((rep['dead'], rep['ai'], rep['keyword'], rep['ip'], rep['exact']), (1, 2, 1, 3, 1))
+        self.assertEqual(lists['direct'], ['baidu.com', 'www.qq.com', '192.0.2.0/24', '2001:db8::/32',
+                                           'steamcontent.com', 'cn-site.com'])
+        self.assertEqual(lists['block'], ['doubleclick.net', 'keyword:adservice'])
+        self.assertEqual((rep['dead'], rep['ai'], rep['keyword'], rep['ip'], rep['ip_other'], rep['exact']),
+                         (1, 2, 1, 2, 1, 1))
         self.assertEqual(rep['unknown_target'], {'某个分组': 1})
         self.assertEqual(rep['shadowed'], [('cdn.cn-site.com', 'proxy', 'cn-site.com', 'direct')])
         plan = rules.route_plan({'custom_block': lists['block'], 'custom_direct': lists['direct'],
@@ -300,6 +302,19 @@ class LegendRules(unittest.TestCase):
                 'ad.doubleclick.net': 'reject', 'claude.anthropic.com': 'ai', 'api.openai.com': 'ai'}
         for d, to in want.items():
             self.assertEqual(first_match(plan, d), to, d)
+        self.assertIn(('keyword', 'adservice', 'reject'), plan)
+        self.assertIn(('cidr', '192.0.2.0/24', 'direct'), plan)
+        self.assertIn(('cidr', '2001:db8::/32', 'direct'), plan)
+
+    def test_keyword_and_ip_rules_keep_first_match_and_skip_bad_ones(self):
+        lists, rep = li.convert_rules(['IP-CIDR,198.51.100.7/24,DIRECT', 'IP-CIDR,198.51.100.0/24,节点选择',
+                                       'DOMAIN-KEYWORD,Tracker,广告过滤', 'DOMAIN-KEYWORD,tracker,DIRECT',
+                                       'DOMAIN-KEYWORD,a b,DIRECT', 'IP-CIDR,not-an-ip,DIRECT',
+                                       'IP-CIDR,203.0.113.0/24,Claude'])
+        self.assertEqual(lists['direct'], ['198.51.100.0/24'])     # host bits dropped, as Clash does
+        self.assertEqual(lists['block'], ['keyword:tracker'])
+        self.assertEqual(lists['proxy'], [])
+        self.assertEqual((rep['dead'], rep['bad'], rep['ai']), (2, 2, 1))
 
     def test_option_maps_an_unknown_group(self):
         lists, rep = li.convert_rules(RULES, dict(li.TARGETS, 某个分组='direct'))
