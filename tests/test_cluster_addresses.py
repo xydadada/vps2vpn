@@ -4,7 +4,7 @@ import socket
 import unittest
 from unittest import mock
 
-from tests import test_unit as tu  # configures the isolated development root
+from tests import test_unit as tu  # noqa: F401  configures the isolated development root
 from vps2vpn import cluster
 
 
