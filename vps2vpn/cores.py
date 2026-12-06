@@ -1082,6 +1082,7 @@ def _apply(s, force):
                         _pre_restore.discard(unit)
                     if unit == TUIC_UNIT:
                         _tuic.forget_accounts()
+                        _tuic.not_busy()         # nobody is on the new (or stopped) sing-box yet
             else:
                 # a protocol switched off that still serves (accounts it should no longer let in): an error,
                 # so apply_async tries again (#171). A unit that is not running at all is not one.
@@ -1100,6 +1101,7 @@ def _apply(s, force):
                         _pre_restore.discard(unit)
                     if unit == TUIC_UNIT:
                         _tuic.forget_accounts()
+                        _tuic.not_busy()         # nobody is on the new (or stopped) sing-box yet
     # Hysteria reads its accounts at each login (hy2auth): an account that left the list is cut off here
     # instead of by a restart. Not needed when Hysteria was just (re)started.
     if s['hy2_enabled'] and HY2_UNIT not in start and (force or paths.HY2_ACCOUNTS in changed):
@@ -1304,7 +1306,7 @@ class TuicMeter:
                   ((type(c.get('id')) is int and c['id'] >= 0) or
                    (isinstance(c.get('id'), str) and 0 < len(c['id']) <= 128))]
         if any(self.owner(c) is not None for c in listed):
-            self.last_busy = time.monotonic()
+            self._busy_now()
         if self.total is None:
             # First reading: only record a baseline. Bytes that open connections carried before we started
             # watching are not credited to anyone a second time.
@@ -1394,10 +1396,19 @@ class TuicMeter:
                 return None
             found = {'u%d' % uid for uid in (self.owner(c) for c in connections) if uid is not None}
             if found:
-                self.last_busy = time.monotonic()
+                self._busy_now()     # not under self.lock: the sampler holds it for a whole poll (up to 3 s)
             return found
         except (OSError, ValueError):
             return None
+
+    def _busy_now(self):
+        """Record a sighting. Never moves back: a slower reading may land last."""
+        self.last_busy = max(self.last_busy or 0.0, time.monotonic())
+
+    def not_busy(self):
+        """sing-box was restarted or stopped: sightings of the old process say nothing about the new one."""
+        with self.lock:
+            self.last_busy = None
 
     def busy_within(self, seconds, now=None):
         """True when a reading listed somebody's TUIC connection in the last `seconds`."""

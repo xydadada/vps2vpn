@@ -3,6 +3,7 @@ heap, and daily database housekeeping."""
 import os
 import re
 import time
+from unittest import mock
 
 from tests import test_unit as tu          # sets VPS2VPN_ROOT / dev mode first
 from vps2vpn import db
@@ -46,6 +47,15 @@ class DailyHousekeeping(tu.Base):
         self.assertEqual(db.maintain(now=now), 0)
         u = db.user(uid)
         self.assertEqual((u['used_up'], u['used_down']), (9, 12))    # the account's totals are not touched
+
+    def test_many_old_rows_go_in_batches(self):
+        uids = [db.add_user('u%d' % i) for i in range(7)]
+        now = time.time()
+        for d in range(3):
+            db.add_traffic_many([(uid, 1, 1) for uid in uids], now=now - (db.TRAFFIC_KEEP_DAYS + 10 + d) * 86400)
+        with mock.patch.object(db, 'MAINTAIN_BATCH', 4):
+            self.assertEqual(db.maintain(now=now), 21)
+        self.assertEqual(db.q('SELECT COUNT(*) n FROM traffic')[0]['n'], 0)
 
 
 if __name__ == '__main__':

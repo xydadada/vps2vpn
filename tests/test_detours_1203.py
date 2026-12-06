@@ -387,6 +387,7 @@ class TuicWaits(LiveCores):
         self.assertTrue(cores.tuic_wait_over())
         cores.apply()
         self.assertEqual(self.restarted(), [cores.TUIC_UNIT])
+        self.assertIsNone(cores._tuic.last_busy)       # the old sing-box's sightings say nothing about the new one
 
     def test_sampler_and_online_reading_record_who_was_on_tuic(self):
         meter, s = cores.TuicMeter(), db.settings()
