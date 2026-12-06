@@ -1,5 +1,6 @@
 """HISTORY R-13: between servers "Auto" and the AI group only fail over, so the exit address does not hop."""
 import unittest
+import unittest.mock
 
 from tests.test_053_subs import _SubBase, _mk
 from vps2vpn import db, subscription
@@ -21,7 +22,7 @@ class StickyExit(_SubBase):
         self.assertNotIn('tolerance', groups[g['auto']])
         self.assertEqual(groups[g['auto']]['proxies'], ['Tokyo', 'Seoul'])
         self.assertEqual(groups[g['ai']]['type'], 'fallback')
-        self.assertEqual(groups[g['ai']]['proxies'][:3], ['Tokyo', 'Seoul', g['proxy']])
+        self.assertEqual(groups[g['ai']]['proxies'], ['Tokyo', 'Seoul', g['proxy']])    # no single lines to probe
         self.assertTrue(groups[g['ai']]['url'].startswith('https://'))
         self.assertEqual(groups['Tokyo']['type'], 'fallback')            # inside one server: unchanged
 
@@ -36,8 +37,29 @@ class StickyExit(_SubBase):
         self.assertEqual(outs['Tokyo']['tolerance'], 150)                  # inside one server: unchanged
 
         self.assertIn('%s = fallback, Tokyo, Seoul, url=' % g['auto'], sr)
-        self.assertIn('%s = fallback, Tokyo, Seoul, %s, ' % (g['ai'], g['proxy']), sr)
+        self.assertIn('%s = fallback, Tokyo, Seoul, %s, url=' % (g['ai'], g['proxy']), sr)
         self._assert_unique(s, u)
+
+    def test_ai_never_moves_by_itself_to_a_costly_server(self):
+        s, u = self._two_servers('Tokyo', 'Seoul', 'en')
+        servers = s['servers']
+        servers[0]['rate'] = 5
+        db.set_settings(servers=servers)
+        s = db.settings()
+        g = subscription.names(s)
+        ns = subscription.nodes(s, u)
+        per = subscription.server_groups(ns)
+        with unittest.mock.patch.object(subscription, 'ai_servers', return_value=['Seoul \u00d75', 'Tokyo']):
+            self.assertEqual(subscription.ai_failover(ns, per), (['Seoul \u00d75', 'Tokyo'], []))
+        # the best server for AI costs more: it stays the first choice, as before; failover only to cheap ones
+        with unittest.mock.patch.object(subscription, 'ai_servers', return_value=['Tokyo', 'Seoul \u00d75']):
+            self.assertEqual(subscription.ai_failover(ns, per), (['Tokyo'], ['Seoul \u00d75']))
+            clash, sb, sr = self._formats(s, u)
+        ai = next(x for x in clash['proxy-groups'] if x['name'] == g['ai'])
+        self.assertEqual(ai['proxies'], ['Tokyo', g['proxy'], 'Seoul \u00d75'])
+        ai_sb = next(o for o in sb['outbounds'] if o['tag'] == g['ai'])
+        self.assertEqual(ai_sb['outbounds'], ['Tokyo', g['proxy']])
+        self.assertIn('%s = fallback, Tokyo, %s, Seoul \u00d75, url=' % (g['ai'], g['proxy']), sr)
 
     def test_one_server_keeps_its_groups(self):
         db.set_settings(hy2_enabled=True, reality_enabled=True, tuic_enabled=True)

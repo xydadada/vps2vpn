@@ -171,7 +171,8 @@ class NodesForTheApp(tu.Base):
         self.assertTrue([t for t in sb_auto if t.startswith('Tokyo')])
         self.assertNotIn('Osaka', sr_auto)
         self.assertEqual(names2, names)                                   # names never change: the app matches them
-        self.assertEqual(ai[:2], ['Tokyo', 'Osaka'])                       # AI group: the one in maintenance last
+        # AI group: the one in maintenance last, behind "Proxy": the group never moves there by itself
+        self.assertEqual(ai, ['Tokyo', subscription.names(db.settings())['proxy'], 'Osaka'])
         # until it is over
         st = db.settings()['servers']
         st[0]['status']['until'] = int(time.time()) - 1
