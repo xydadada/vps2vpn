@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- With several servers, "Auto" and the AI group no longer switch servers by speed: they stay on the current server and move to the next one only when it stops answering (HISTORY R-13), in Clash, sing-box and Shadowrocket. Another server means another exit address, and sites such as Claude, ChatGPT, banks and sign-ins saw it change whenever the evening's jitter made another server look a little faster. Inside one server lines still switch freely. The AI group, which used to stay on its server even when that server was down, now moves to the next best one; in sing-box apps it can no longer be picked by hand (the "Proxy" group can). sing-box's "Auto" now picks among servers like the other formats, not among every single line.
+  多台服务器时，「自动选择」和「AI 分组」不再按测速在服务器之间换：一直用当前这台，只有它连不上了才换下一台（HISTORY R-13），Clash、sing-box、小火箭都一样。换服务器就是换出口 IP，以前晚高峰延迟一抖就可能换，Claude、ChatGPT、银行和各种登录会看到 IP 来回变。同一台服务器里的线路照样自动挑。AI 分组以前固定在一台上，那台整个挂了也不换，现在会换到下一台最适合 AI 的；sing-box 系的软件里 AI 分组不能再手动选（「节点选择」可以）。sing-box 的「自动选择」改成和其他格式一样按服务器挑，不再在每条线路之间挑。
+
 ## 0.2.56
 
 - **Upgrade from the panel.** The panel checks GitHub twice a day for a new release, shows it on the overview and tells you on Telegram once per version. Health & upkeep → Version & upgrades → "Upgrade to X": the release tarball is checked against its SHA256 like the one-line installer does, a backup is made, and install.sh runs in its own systemd unit (so it outlives the panel it restarts); a new version that does not start is rolled back by install.sh as before. The result (with the installer's log when it failed) shows on the page and on Telegram. Optional "Automatic upgrades" install new releases in the day's quietest hour, measured from the last day's traffic; a version that failed once is not retried by itself. Also `/upgrade` on Telegram and `vps2vpn upgrade`.
