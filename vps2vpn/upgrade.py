@@ -274,6 +274,18 @@ def log_tail(n=40):
         return ''
 
 
+ANSI_RE = re.compile(r'\x1b\[[0-9;]*m')
+
+
+def _installer_error(tail):
+    """The first line of install.sh's last "error: ..." message (die()), without colours; '' if it printed none."""
+    found = ''
+    for line in ANSI_RE.sub('', tail).splitlines():
+        if line.startswith('error: '):
+            found = line[len('error: '):].strip()
+    return found[:200]
+
+
 def finish(log=print, notify_fn=None, now=None):
     """Called by the scheduler: once the installer's unit has ended, record how it went. Returns the record."""
     run = running()
@@ -289,6 +301,9 @@ def finish(log=print, notify_fn=None, now=None):
     ok = code == 0 and version_tuple(VERSION) >= version_tuple(run.get('to'))
     err = '' if ok else ('still running after %d minutes' % (MAX_RUN // 60) if active else
                          'installer exit status %s' % (code if code is not None else 'unknown'))
+    why = _installer_error(tail) if not ok and not active else ''
+    if why:
+        err += ': ' + why                # install.sh's own reason, e.g. "the new version failed to start, ..."
     rec = {'from': run.get('from', ''), 'to': run.get('to', ''), 'ok': ok, 'at': int(now), 'error': err,
            'log': '' if ok else tail[-4000:], 'why': run.get('why', '')}
     save(running=None, last=rec)
