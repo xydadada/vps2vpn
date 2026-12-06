@@ -20,7 +20,6 @@ import tarfile
 import tempfile
 import threading
 import unittest
-import urllib.parse
 from unittest import mock
 
 from tests import test_unit as tu          # sets VPS2VPN_ROOT / dev mode first

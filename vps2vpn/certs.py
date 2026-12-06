@@ -5,7 +5,6 @@ Let's Encrypt issues certificates for bare IP addresses since January 2026 (prof
 Hysteria 2 use a trusted certificate even when the owner has no domain name.
 The client below uses only the standard library plus the `openssl` command.
 """
-import base64
 import contextlib
 import errno
 import hashlib

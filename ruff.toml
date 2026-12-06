@@ -1,0 +1,6 @@
+# Errors only: names that are undefined, unused or redefined, and syntax the oldest supported Python (3.8) rejects.
+# Style is left to review; CI runs `ruff check .` in the test workflow.
+target-version = "py38"
+
+[lint]
+select = ["F", "E9"]
