@@ -60,7 +60,9 @@ def cmd_init(a):
     warnings = []
     if not s['setup_done']:
         best, _ = system.best_target()
-        db.set_settings(reality_target=best)
+        # flags in server names: on for new servers only. Existing ones keep their names, because Clash apps
+        # remember the picked node by name and would fall back to the default one after the upgrade.
+        db.set_settings(reality_target=best, sub_flags=True)
         warnings += pick_ports(db.settings())
     elif not os.path.exists(paths.TUIC_CONFIG):     # upgrade from a version without TUIC
         warnings += pick_ports(db.settings(), keys=(('tuic_port', 'udp'),))

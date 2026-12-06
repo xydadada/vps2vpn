@@ -35,12 +35,14 @@ class Flags(_SubBase):
 
     def test_flagged_keeps_the_owners_choice(self):
         s = {'sub_flags': True}
+        self.assertEqual(subscription.flagged({}, '新加坡', 'SG'), '新加坡')          # off unless set (old servers)
         self.assertEqual(subscription.flagged(s, '新加坡', 'SG'), SG + ' 新加坡')
         self.assertEqual(subscription.flagged(s, US + ' 美国', 'SG'), US + ' 美国')      # already has one
         self.assertEqual(subscription.flagged(s, '新加坡', ''), '新加坡')
         self.assertEqual(subscription.flagged({'sub_flags': False}, '新加坡', 'SG'), '新加坡')
 
     def test_names_in_every_format(self):
+        db.set_settings(sub_flags=True)
         with unittest.mock.patch.object(subscription, 'own_country', return_value='SG'):
             s, u = self._two_servers('新加坡', '新加坡2')
             servers = db.settings()['servers']

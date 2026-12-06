@@ -229,7 +229,7 @@ DEFAULTS = {
     'tune_network': True,
     'ipv6_nodes': False,        # also list IPv6 entries (when the server has public IPv6)
     'tcp_first': False,         # line order in subscriptions: Reality (TCP) before Hysteria 2 / TUIC (UDP)
-    'sub_flags': True,          # a country flag in front of each server's name in subscriptions
+    'sub_flags': False,         # a country flag in front of each server's name (new installs: on, see cmd_init)
     'sub_compact': False,       # several servers: "Proxy" lists the servers only, not every line of each as well
     'auto_all_rates': False,    # "Auto" may also fail over to servers costing more (after the cheaper ones)
     'time_zone': '',            # monthly resets follow this ("UTC+8", "Asia/Shanghai"); '' = the server's clock
