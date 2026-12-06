@@ -1,7 +1,6 @@
 """Tests for subscription, clientsync, rule mirror, monitor, aicheck, doctor, abuse, and traffic window fixes."""
 import base64
 import hashlib
-import http.client
 import io
 import json
 import os
@@ -18,7 +17,7 @@ from unittest import mock
 from tests import test_features as tf
 from tests import test_unit as tu
 from vps2vpn import __main__ as cli
-from vps2vpn import abuse, aicheck, certs, clientsync, cluster, cores, db, doctor, jobs, monitor, paths, rules, secure, subscription, system, web
+from vps2vpn import abuse, aicheck, certs, clientsync, cluster, cores, db, doctor, jobs, monitor, paths, rules, secure, subscription, web
 
 
 def _mk(name, quota=0, **kv):

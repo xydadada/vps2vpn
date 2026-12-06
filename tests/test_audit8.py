@@ -1,7 +1,6 @@
 """Outside review, round 8 (base v0.2.26): S8-05 (web side), S8-06, S8-07, S8-10, S8-11.
     python -m unittest tests.test_audit8 -v"""
 import os
-import re
 import subprocess
 import tempfile
 import shutil
@@ -124,7 +123,6 @@ class MemberPageZeroQuota(unittest.TestCase):
 
 from tests import test_member_page as tm          # noqa: E402  (sets VPS2VPN_ROOT / dev mode first)
 from vps2vpn import cluster, db, notify, qr, web  # noqa: E402
-import json                                       # noqa: E402
 import threading                                  # noqa: E402
 import time                                       # noqa: E402
 

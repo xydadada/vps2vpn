@@ -14,6 +14,18 @@
   子服务器的「用户」页会列出它自己的账号（设置向导建的，或在那台上加的），说明主服务器看不到它们、流量不计入，并可以一键删除。
 - `api/me` has `features.requests`: whether the member may ask for more data on the member page, so the app can point there when the account runs out.
   `api/me` 新增 `features.requests`：会员能不能在会员中心申请加流量，客户端在流量用完时据此给出入口。
+- **Upgrades no longer cut everyone off.** An upgrade used to restart all three cores at the end, so everyone online lost their connection even when nothing they use had changed. Now only a core whose program, systemd unit or generated config changed restarts (and any core that is down). A new certificate or new network tuning during the upgrade, a repair reinstall (the health check's "reinstall") and reinstalling the same version still restart everything. `vps2vpn apply --restart xray,tuic` restarts the named cores together with whatever changed.
+  **升级不再把所有人断开。** 以前每次升级最后都会重启三个内核，在线的人全部断一下，哪怕他们用的东西根本没变。现在只重启程序、systemd 服务文件或生成的配置有变化的内核（以及没在运行的内核）。升级时换了证书或网络调优、体检里的「重装」修复、重装同一版本，仍然全部重启。新增 `vps2vpn apply --restart xray,tuic`：除了有变化的，再额外重启指定的内核。
+- **Panel upgrades check a signature.** The release workflow signs each source tarball with the server release key (Ed25519, a repository secret) and attaches `vps2vpn-<tag>.tar.gz.sig`. Upgrades from the panel, Telegram `/upgrade`, `vps2vpn upgrade`, automatic upgrades and upgrades asked for by the main server install a release only when that signature matches the key built into the running panel, on top of the SHA256 check; a release without its signed tarball is not offered until it has one. The client's update key is not used for this.
+  **面板升级要验签名。** 发版 workflow 用服务端发布密钥（Ed25519，存在仓库 Secret 里）给源码包签名，附上 `vps2vpn-<tag>.tar.gz.sig`。面板一键升级、Telegram `/upgrade`、`vps2vpn upgrade`、自动升级和主服务器让子服务器升级，除了核对 SHA256，还要签名对得上面板里内置的公钥才安装；还没附上签名包的版本先不提示升级。客户端的更新密钥不用在这里。
+- **TUIC restarts no longer drop someone who is connecting.** A new TUIC account waits for a moment nobody is on TUIC before sing-box restarts (#355). One reading could miss a connection being opened, so a restart could still cut someone off (#384). Now a connection the 2-second sampler saw in the last 30 s also counts; the 10-minute upper limit is unchanged.
+  **TUIC 重启不再断掉正在连接的人。** 新加的 TUIC 账号要等到没人用 TUIC 时才重启 sing-box（#355），但只看一次可能漏掉刚开始建立的连接，重启还是会把人断开（#384）。现在过去 30 秒内每 2 秒一次的采样里看到过连接，也算有人在用；最多等 10 分钟不变。
+- **Joined servers are synced at the same time.** One joined server that did not answer used to hold every server after it for up to 15 s each; now up to 8 are asked at once. Answers are still applied one by one, in list order.
+  **多服务器同时同步。** 以前一台子服务器连不上，后面每一台都要多等最多 15 秒；现在最多 8 台同时问，结果仍按列表顺序逐台处理。
+- **Services keep restarting after a burst of crashes.** systemd stops restarting a service that failed 5 times in 10 s; the panel and the three cores now never give up (the panel's health check still reports it). The panel's memory: `MALLOC_ARENA_MAX=2` keeps glibc from holding a heap per request thread on small servers.
+  **服务连续崩溃后也会一直自动重启。** systemd 默认 10 秒内失败 5 次就不再重启；现在面板和三个内核都不会放弃（体检照样会报）。面板设了 `MALLOC_ARENA_MAX=2`，小内存服务器上不会每个请求线程各占一块堆内存。
+- **Daily database housekeeping.** Daily traffic rows older than 800 days are removed (the charts show at most 400), and SQLite refreshes its query statistics once a day.
+  **数据库每天整理一次。** 删掉 800 天以前的每日流量记录（图表最多显示 400 天），并让 SQLite 每天更新一次查询统计。
 
 ## 0.2.56
 

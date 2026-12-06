@@ -446,10 +446,8 @@ class AlertLanguage(unittest.TestCase):
         import glob
         import re
         for path in glob.glob(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'vps2vpn', '*.py')):
-            if path.endswith('upgrade.py'):
-                continue            # its two upgrade notices are passed in by the caller; changed with that file
             src = open(path, encoding='utf-8').read()
-            for m in re.finditer(r"notify\.send\(\s*'[^']*/ [^']*'", src):
+            for m in re.finditer(r"notify(?:\.send|_fn)\(\s*'[^']*/ [^']*'", src):
                 self.fail('%s: %s' % (os.path.basename(path), m.group(0)))
 
 

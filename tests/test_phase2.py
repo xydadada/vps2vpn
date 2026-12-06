@@ -18,7 +18,7 @@ import unittest
 from unittest import mock
 
 from tests import test_unit as tu          # sets VPS2VPN_ROOT / dev mode first
-from vps2vpn import certs, clock, cluster, cores, db, devices, feedback, jobs, nodestatus, notify, secure, subscription, web
+from vps2vpn import certs, clock, cluster, db, devices, feedback, jobs, nodestatus, notify, secure, subscription, web
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SID = 'a1b2c3d4'

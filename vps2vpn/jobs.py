@@ -1235,6 +1235,10 @@ class Scheduler:
             from . import devices, feedback
             feedback.prune()
             devices.prune()
+            try:
+                db.maintain()
+            except Exception as e:          # housekeeping only: never a reason to skip the backup below
+                log('database housekeeping failed: %s' % e)
         if time.monotonic() >= self.backup_at and self.due('backup', 86400):
             try:
                 name = backup(daily=True)
