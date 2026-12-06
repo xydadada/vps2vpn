@@ -172,6 +172,7 @@ function traceMonotone(ctx,p,move){const n=p.length;if(!n)return;if(move)ctx.mov
 
 /* Server clock estimate so the live window lines up with sample timestamps. */
 const Clock={offset:null,seen(serverT){const o=serverT-Date.now()/1000;if(this.offset==null||Math.abs(o-this.offset)>5)this.offset=o;else this.offset+=0.25*(o-this.offset);},now(){return Date.now()/1000+(this.offset||0);}};
+const _rmQ=typeof window!=='undefined'&&window.matchMedia?window.matchMedia('(prefers-reduced-motion: reduce)'):null;
 
 /* Streaming chart: the time axis glides continuously; rendering trails real time by
    ~1.5 sample intervals so the newest segment is always already known (no jumps). */
@@ -183,7 +184,7 @@ class LiveChart{
  destroy(){if(this.ro){this.ro.disconnect();this.ro=null;}Ticker.remove(this);}
  push(points){let changed=false;for(const p of points){const t=+p.t;if(!isFinite(t))continue;const i=this.pts.findIndex(q=>Math.abs(q.t-t)<1);if(i>=0){this.pts[i]=p;}else{this.pts.push(p);changed=true;}}if(changed)this.pts.sort((a,b)=>a.t-b.t);const cut=Clock.now()-this.o.span-this.o.delay-30;while(this.pts.length>2&&this.pts[1].t<cut)this.pts.shift();this.dirty=true;Ticker.start();}
  reset(){this.pts=[];this.ymax=null;this.dirty=true;}
- tick(t){const rm=typeof window!=='undefined'&&window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;const live=!rm&&this.pts.length>1;if(!this.dirty){if(!live)return false;if(this.hover==null&&t-this._lastDraw<48)return true;}this.dirty=false;this._lastDraw=t;this.draw(t);return live;}
+ tick(t){const rm=!!(_rmQ&&_rmQ.matches);const live=!rm&&this.pts.length>1;if(!this.dirty){if(!live)return false;if(this.hover==null&&t-this._lastDraw<48)return true;}this.dirty=false;this._lastDraw=t;this.draw(t);return live;}
  draw(t){const P=Palette.v,{ctx,w,h}=setupCanvas(this.cv),[pt,pr,pb,pl]=this.o.pad;ctx.clearRect(0,0,w,h);const right=Clock.now()-this.o.delay,left=right-this.o.span;const X=tt=>pl+(w-pl-pr)*(tt-left)/(right-left);
   const vis=this.pts.filter((p,i,a)=>(p.t>=left&&p.t<=right)||(a[i+1]&&a[i+1].t>=left&&p.t<left)||(a[i-1]&&a[i-1].t<=right&&p.t>right));
   let target=this.o.min;for(const p of vis)for(const s of this.o.series)target=Math.max(target,p[s.key]||0);target*=1.18;

@@ -317,7 +317,7 @@ const tn = (k, n) => (n === 1 && T[L] && T[L][k + '_1']) || t(k);
 // protocol names as the rest of the panel writes them (the server reports its internal ids)
 const PROTO = {reality: 'VLESS + REALITY', vless: 'VLESS + REALITY', hy2: 'Hysteria 2', hysteria2: 'Hysteria 2', tuic: 'TUIC v5'};
 const protoNames = list => [...new Set((list || []).map(p => PROTO[p] || p))];
-const S = {view: 'home', data: null, days: [], daysToday: null, daysAt: 0, usersSig: '', timer: null, charts: {}, q: '', f: 'all', sort: 'id', sel: new Set(), sys: [], sysAt: 0, viewSeq: 0, pageSeq: 0, drawerSeq: 0, refreshSeq: 0, loadSeq: 0, daysSeq: 0, sysSeq: 0, sessionSeq: 0, refreshing: false, visBound: false};
+const S = {view: 'home', data: null, days: [], daysToday: null, daysAt: 0, timer: null, charts: {}, q: '', f: 'all', sort: 'id', sel: new Set(), sys: [], sysAt: 0, viewSeq: 0, pageSeq: 0, drawerSeq: 0, refreshSeq: 0, loadSeq: 0, daysSeq: 0, sysSeq: 0, sessionSeq: 0, refreshing: false, visBound: false};
 const GB = 1073741824;
 
 function setLang(l) {
@@ -912,16 +912,18 @@ function renderUsersList() {
   for (const id of [...S.sel]) if (!us.some(u => u.id === id)) S.sel.delete(id);
   const found = us.filter(u => !q || u.name.toLowerCase().includes(q) || (u.note || '').toLowerCase().includes(q));
   const list = found.filter(FILTERS[S.f] || FILTERS.all).sort(SORTS[S.sort] || SORTS.id);
-  const sig = JSON.stringify([L, S.data.node_master || '', S.q, S.f, S.sort, us.length,
-    [...S.sel].sort((a, b) => a - b),
+  const filterKeys = Object.keys(FILTERS), chipCounts = filterKeys.map(k => found.filter(FILTERS[k]).length);
+  const localCount = S.data.node_master ? us.filter(u => !u.remote_id).length : 0;
+  const sig = JSON.stringify([L, S.data.node_master || '', S.q, S.f, S.sort, us.length, localCount,
+    Math.floor(Date.now() / 60000), chipCounts, [...S.sel].sort((a, b) => a - b),
     list.map(u => [u.id, u.name, u.note || '', u.enabled ? 1 : 0, u.disabled_reason || '', u.used_up, u.used_down,
       u.quota_gb, u.quota_eff, u.expire_at, u.expire_day || '', u.expire_after_days || 0, u.reset_day || 0,
       u.max_ips || 0, u.limit_mbps || 0, u.throttled ? 1 : 0, u.remote_id || '', u.last_seen || 0,
       u.online ? (u.online.devices != null ? u.online.devices : u.online.ips.length) + ':' + (u.online.protocols || []).join(',') : ''])]);
   if (body.dataset.sig === sig && body.childElementCount) return;
   body.dataset.sig = sig;
-  const chips = h('div', {class: 'chips'}, Object.keys(FILTERS).map(k => {
-    const n = found.filter(FILTERS[k]).length;
+  const chips = h('div', {class: 'chips'}, filterKeys.map((k, i) => {
+    const n = chipCounts[i];
     return k !== 'all' && !n && S.f !== k ? null : h('button', {class: 'filter-chip', 'aria-pressed': String(S.f === k), onclick: () => { S.f = k; renderUsersList(); }}, t('f_' + k), h('span', {class: 'n'}, n));
   }));
   const allSel = list.length > 0 && list.every(u => S.sel.has(u.id));
@@ -1451,10 +1453,11 @@ async function drawServers() {
         h('div', null, h('button', {class: 'btn', onclick: () => saveSettings({server_cap_gb: numOrNull(capIn.value), server_reset_day: numOrNull(dayIn.value)}, redraw)}, icon('check'), t('save')))))),
       (() => {
         const codeBox = h('div', {class: 'creds masked', style: 'max-height:90px;overflow:auto'}, sv.join_code);
-        const toggleBtn = h('button', {class: 'btn sm ghost'}, t('reveal'));
+        const toggleBtn = h('button', {class: 'btn sm ghost', 'aria-pressed': 'false'}, t('reveal'));
         toggleBtn.onclick = () => {
           const masked = codeBox.classList.toggle('masked');
           toggleBtn.textContent = t(masked ? 'reveal' : 'hide_secret');
+          toggleBtn.setAttribute('aria-pressed', String(!masked));
         };
         return panel(t('join_code'), null, toggleBtn, tip(t('join_tip')), h('div', {class: 'stack'}, codeBox,
           h('div', {class: 'act-grid'}, h('button', {class: 'btn primary', onclick: () => copyText(sv.join_code, t('join_code'))}, icon('copy'), t('copy_btn')), resetKeyBtn)));

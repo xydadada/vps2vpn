@@ -27,11 +27,11 @@ class FrontendPolishTests(unittest.TestCase):
         sec_charts = kit[kit.index('/* Server clock estimate'):kit.index('/* Progress ring')]
         script = r'''
 const assert = require('node:assert/strict');
-let resizeCb = null, gcrCalls = 0, rmMatch = false, lineDashCalls = [], fillTexts = [];
+let resizeCb = null, gcrCalls = 0, rmMatch = false, mmCalls = 0, lineDashCalls = [], fillTexts = [];
 const elements = [], reqFrames = [];
 global.window = {
   devicePixelRatio: 2,
-  matchMedia: q => ({matches: q.includes('reduce') ? rmMatch : false}),
+  matchMedia: q => { mmCalls++; return {get matches() { return q.includes('reduce') ? rmMatch : false; }}; },
   addEventListener: (ev, fn) => { if (ev === 'resize') resizeCb = fn; }
 };
 global.document = {
@@ -83,7 +83,7 @@ resizeCb();
 setupCanvas(cv);
 assert.equal(gcrCalls, 2, 'window resize clears cached canvas bounds');
 
-// LiveChart idle throttling (~20fps) and reduced-motion pause
+// LiveChart idle throttling (~20fps), cached MediaQueryList, and reduced-motion pause
 let draws = 0;
 const lc = new LiveChart(mkEl('div'));
 lc.draw = () => { draws++; };
@@ -97,6 +97,7 @@ assert.equal(draws, 2);
 rmMatch = true;
 lc.dirty = true;
 assert.equal(lc.tick(200), false);  // reduced-motion stops continuous live rAF
+assert.ok(mmCalls <= 1, 'matchMedia is queried at most once instead of per frame');
 
 // DayBars O(1) day lookup + Y-axis gridlines
 const dbars = new DayBars(mkEl('div'));
@@ -116,16 +117,23 @@ assert.ok(fillTexts.some(t => t.endsWith(' B')), 'DayBars labels Y-axis gridline
         self.assertIn("button', {class: 'btn sm soft'", app)
         self.assertIn("class: 'mob-exp'", app)
         self.assertIn("class: 'creds masked'", app)
+        self.assertNotIn('usersSig', app)
+        self.assertIn("'aria-pressed': 'false'", app)
+        self.assertIn("toggleBtn.setAttribute('aria-pressed'", app)
 
         sec_days = app[app.index('async function loadDays('):app.index('async function renderShell(')]
         sec_users = app[app.index('function renderUsersList('):app.index('// A server managed by')]
         script = r'''
 const assert = require('node:assert/strict');
-let apiCalls = 0, intervals = [], clears = [];
+let apiCalls = 0, intervals = [], clears = [], nowMs = 600000;
+Date.now = () => nowMs;
 global.clearInterval = id => clears.push(id);
 global.setInterval = (fn, ms) => { intervals.push(ms); return intervals.length; };
 global.document = {hidden: false};
-const S = {view: 'home', data: {users: [{id: 1, name: 'alice', used_up: 10, used_down: 20, quota_gb: 5, expire_at: 0, note: '', enabled: 1}], node_master: ''},
+const S = {view: 'home', data: {users: [
+  {id: 1, name: 'alice', used_up: 10, used_down: 20, quota_gb: 5, expire_at: 0, note: '', enabled: 1},
+  {id: 2, name: 'bob', used_up: 0, used_down: 0, quota_gb: 5, expire_at: 0, note: '', enabled: 0}
+], node_master: ''},
   days: [], daysToday: null, daysAt: 0, daysSeq: 0, q: '', f: 'all', sort: 'id', sel: new Set(), timer: null};
 let L = 'en';
 const api = async () => { apiCalls++; return {days: [{day: '2026-12-05'}], today: '2026-12-05'}; };
@@ -136,7 +144,7 @@ const uBody = {dataset: {}, childElementCount: 0, replaceChildren(...kids) { rep
 const $ = id => (id === 'uBody' ? uBody : null);
 const h = (tag, props, ...kids) => ({tag, props: props || {}, kids});
 const t = k => k, tn = k => k, icon = () => ({}), chip = (k, x) => ({k, x});
-const FILTERS = {all: () => true, active: u => !!u.enabled, soon: () => false};
+const FILTERS = {all: () => true, active: u => !!u.enabled, soon: u => !!u.is_soon};
 const SORTS = {id: (a, b) => a.id - b.id};
 const AVA = ['#111'];
 const protoNames = () => [];
@@ -161,6 +169,22 @@ const fmt = {ago: () => '1m'};
   S.data.users[0].used_down += 100;
   renderUsersList();
   assert.equal(replaceCalls, 2, 'traffic update invalidates user list signature');
+
+  // When filtered by active, updating another hidden user so a chip count changes invalidates signature even while list stays identical.
+  S.f = 'active';
+  renderUsersList();
+  assert.equal(replaceCalls, 3);
+  S.data.users[1].used_down += 50; // still disabled & non-soon: chip counts unchanged
+  renderUsersList();
+  assert.equal(replaceCalls, 3);
+  S.data.users[1].is_soon = 1; // hidden from 'active' list, but 'soon' chip count goes 0 -> 1
+  renderUsersList();
+  assert.equal(replaceCalls, 4, 'other filter chip count change invalidates signature');
+
+  // Minute boundary rollover invalidates relative timestamps in signature.
+  nowMs += 60000;
+  renderUsersList();
+  assert.equal(replaceCalls, 5, 'minute rollover refreshes relative times');
 })().catch(e => { console.error(e); process.exit(1); });
 '''
         res = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=15)
@@ -172,6 +196,11 @@ const fmt = {ago: () => '1m'};
         css = _read('style.css')
         self.assertIn('class="boot-sk"', idx)
         self.assertIn('class="boot-sk boot-sk-m"', mem)
+        self.assertIn('--danger-fg:', css)
+        self.assertIn('--danger-bg:', css)
+        self.assertIn('--danger-bd:', css)
+        self.assertNotIn(':root[data-theme=dark] .btn.danger', css)
+        self.assertNotIn(':root:not([data-theme=light]) .btn.danger', css)
         for token in ('.btn.soft{', '.btn.danger:hover{', 'a.btn:hover{text-decoration:none}',
                       'align-items:start', 'scrollbar-width:thin', '.creds.masked{',
                       '.mob-exp{', '.boot-sk{', '@media(prefers-reduced-motion:reduce)'):
