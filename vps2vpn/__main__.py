@@ -254,6 +254,7 @@ def cmd_cert(a):
             if err:
                 sys.exit(err)
         proxy = a.proxy or s.get('acme_proxy') or 'auto'
+        before = certs.current(host)
         certs.issue(host, s['acme_email'], staging=a.staging, proxy=proxy)
     except SystemExit:
         raise
@@ -269,7 +270,12 @@ def cmd_cert(a):
         db.set_settings(acme_proxy=a.proxy.strip())
         print('certificate proxy saved: renewals use %s from now on' % a.proxy.strip())
     db.set_settings(cert_status='ok')
-    print('changed:', cores.apply(force=True) or 'nothing')     # force: same config text, new certificate files
+    if certs.current(host) != before:
+        print('changed:', cores.apply() or 'nothing')       # other certificate files: the configs change
+    else:
+        # same files, new certificate: Hysteria and sing-box reload it on their next handshakes (see
+        # jobs.Scheduler's renewal), so no restart that would drop every connection
+        print('certificate renewed; Hysteria and TUIC load it on their next handshakes')
 
 
 def cmd_doctor(a):

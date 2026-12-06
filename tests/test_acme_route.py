@@ -6,6 +6,7 @@ import threading
 import unittest
 from unittest import mock
 
+from tests import test_unit as tu          # noqa: F401  sets VPS2VPN_ROOT / dev mode first
 from vps2vpn import certs, netio
 
 DIRECTORY = {'newNonce': 'x', 'newAccount': 'x', 'newOrder': 'x', 'meta': {'profiles': {'shortlived': ''}}}
