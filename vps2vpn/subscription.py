@@ -592,11 +592,16 @@ def clash(s, u, base_url):
         'mixed-port': 7890, 'allow-lan': False, 'mode': 'rule', 'log-level': 'warning', 'ipv6': True,
         'unified-delay': True, 'tcp-concurrent': True, 'find-process-mode': 'strict',
         'profile': {'store-selected': True, 'store-fake-ip': True},
-        'sniffer': {'enable': True, 'sniff': {'HTTP': {'ports': [80, '8080-8880'], 'override-destination': True},
-                                              'TLS': {'ports': [443, 8443]}, 'QUIC': {'ports': [443, 8443]}},
+        # parse-pure-ip: an app that dialled an address it resolved itself still gets its name from the
+        # TLS / HTTP header, so the name rules apply (as the old panel's files did).
+        'sniffer': {'enable': True, 'force-dns-mapping': True, 'parse-pure-ip': True,
+                    'sniff': {'HTTP': {'ports': [80, '8080-8880'], 'override-destination': True},
+                              'TLS': {'ports': [443, 8443]}, 'QUIC': {'ports': [443, 8443]}},
                     'skip-domain': ['Mijia Cloud', '+.push.apple.com']},
         'dns': {
-            'enable': True, 'ipv6': True, 'enhanced-mode': 'fake-ip', 'fake-ip-range': '198.18.0.1/16',
+            # No AAAA answers: on a home line with poor IPv6, Chinese sites reached directly waited a second
+            # or two for IPv6 first. Lines to the servers are written as addresses, so IPv6 lines still work.
+            'enable': True, 'ipv6': False, 'enhanced-mode': 'fake-ip', 'fake-ip-range': '198.18.0.1/16',
             'fake-ip-filter': ['*.lan', '*.local', 'localhost.ptlogin2.qq.com', '+.msftconnecttest.com',
                                '+.msftncsi.com', 'time.*.com', 'ntp.*.com', '+.stun.*.*', '+.stun.*.*.*'],
             'respect-rules': True,
