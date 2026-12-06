@@ -152,6 +152,7 @@ def nodes(s, u):
             n['server_id'] = x['id']
             n['maintenance'] = down
         out += _ordered(s, more)
+    out = legacycompat.old_nodes(out, s, db.MAIN_SERVER)     # a panel moved over: its names and groups
     if s.get('ipv4_only'):            # the old panel's ".ipv4.yaml" link
         out = [n for n in out if ':' not in n['server']]
     return _free_groups(s, out)
@@ -519,6 +520,17 @@ def clash(s, u, base_url):
             groups.append({'name': g['ai'], 'type': 'select', 'proxies': [g['proxy']] + pn})
     groups += [{'name': g['cn'], 'type': 'select', 'proxies': ['DIRECT', g['proxy']]},
                {'name': g['final'], 'type': 'select', 'proxies': [g['proxy'], 'DIRECT']}]
+    if pn and legacycompat.layout():
+        # a panel moved over: its short list - Proxy holds servers only; each server is a hidden group of its lines
+        labels = [x[0] for x in per]
+        groups = [{'name': g['proxy'], 'type': 'select', 'proxies': labels}]
+        if s.get('ai_group', True):
+            groups.append({'name': g['ai'], 'type': 'select', 'proxies': [g['proxy']] + labels})
+        groups += [{'name': g['cn'], 'type': 'select', 'proxies': ['DIRECT', g['proxy']]},
+                   {'name': g['final'], 'type': 'select', 'proxies': [g['proxy'], 'DIRECT']},
+                   {'name': 'GLOBAL', 'type': 'select', 'proxies': [g['proxy']] + labels}]
+        groups += [dict({'name': label, 'type': 'fallback', 'proxies': members}, **legacycompat.GROUP_TEST)
+                   for label, members in per]
     target = {'proxy': g['proxy'], 'direct': 'DIRECT', 'reject': 'REJECT', 'ai': g['ai'], 'cn': g['cn'],
               'final': g['final']}
     providers, rule_lines = {}, []
@@ -853,6 +865,9 @@ def _sr_line_group(s, label, members, test):
 def shadowrocket(s, u, base_url, sub_url=''):
     g = names(s)
     ns = nodes(s, u)
+    old = bool(legacycompat.layout())
+    if old:     # a panel moved over: like its Shadowrocket file, Reality over IPv4 only
+        ns = [n for n in ns if n['type'] == 'reality' and ':' not in n['server']]
     lines, ok = [], []
     for n in ns:
         line = shadowrocket_proxy(n)
@@ -886,6 +901,13 @@ def shadowrocket(s, u, base_url, sub_url=''):
         else:
             groups.append('%s = select, %s' % (g['ai'], ', '.join([g['proxy']] + pn)))
     groups += ['%s = select, DIRECT, %s' % (g['cn'], g['proxy']), '%s = select, %s, DIRECT' % (g['final'], g['proxy'])]
+    if old and pn:
+        labels = [p[0] for p in per]
+        groups = ['%s = select, %s' % (g['proxy'], ', '.join(labels))]
+        if s.get('ai_group', True):
+            groups.append('%s = select, %s' % (g['ai'], ', '.join([g['proxy']] + labels)))
+        groups += ['%s = select, DIRECT, %s' % (g['cn'], g['proxy']), '%s = select, %s, DIRECT' % (g['final'], g['proxy'])]
+        groups += ['%s = fallback, %s, %s' % (label, ', '.join(m), test) for label, m in per if m]
     target = {'proxy': g['proxy'], 'direct': 'DIRECT', 'reject': 'REJECT', 'ai': g['ai'], 'cn': g['cn'],
               'final': g['final']}
     rule_lines = []

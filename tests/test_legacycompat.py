@@ -51,9 +51,9 @@ class LegacyCompat(tu.Base):
     def test_damaged_file_means_no_compat(self):
         with open(legacycompat.FILE, 'w') as f:
             f.write('{not json')
-        self.assertEqual(legacycompat.load(), {'hy2_bare': False, 'tuic': {}, 'cert': None, 'tunnels': {}})
+        self.assertEqual(legacycompat.load(), {'hy2_bare': False, 'tuic': {}, 'cert': None, 'tunnels': {}, 'layout': []})
         self.write({'hy2_bare': 'yes', 'tuic': {'x': {'uuid': 'y', 'password': 'z'}}})
-        self.assertEqual(legacycompat.load(), {'hy2_bare': False, 'tuic': {}, 'cert': None, 'tunnels': {}})
+        self.assertEqual(legacycompat.load(), {'hy2_bare': False, 'tuic': {}, 'cert': None, 'tunnels': {}, 'layout': []})
 
     def test_old_certificate_is_served_and_pinned(self):
         crt, key = paths.SELF_CRT, paths.SELF_KEY
@@ -217,6 +217,54 @@ class LegacyCompat(tu.Base):
             self.assertIn('不通：TW', zh['detail'])
         finally:
             lst.close()
+
+    def layout_sub(self):
+        self.write({'layout': {'servers': [
+            {'server': 'main', 'label': '\U0001f1f8\U0001f1ec Main · 2.0x', 'v4': '203.0.113.7', 'v6': '2001:db8::7',
+             'v6_first': True},
+            {'server': 'main', 'label': '\U0001f1f8\U0001f1ec Main(mobile) · 2.0x',
+             'relay': {'via': '198.51.100.7', 'ports': {'443': 10443, '8443': 18443}}}]}})
+        uid = db.add_user('gail')
+        return db.settings(), db.user(uid)
+
+    def test_layout_clash_groups_hold_only_existing_lines(self):
+        s, u = self.layout_sub()
+        c = subscription.clash(s, u, 'https://203.0.113.7:54321')
+        names = [p['name'] for p in c['proxies']]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertTrue(names, 'no lines')
+        groups = {g['name']: g for g in c['proxy-groups']}
+        labels = ['\U0001f1f8\U0001f1ec Main · 2.0x', '\U0001f1f8\U0001f1ec Main(mobile) · 2.0x']
+        g = subscription.names(s)
+        self.assertEqual(groups[g['proxy']]['proxies'], labels)        # Proxy lists the servers only
+        for label in labels:
+            grp = groups[label]
+            self.assertEqual((grp['type'], grp['hidden']), ('fallback', True))
+            self.assertTrue(all(m.startswith(label + ' · ') for m in grp['proxies']))
+        self.assertTrue(groups[labels[0]]['proxies'][0].endswith('-IPv6'))     # IPv6 first on that server
+        known = set(names) | set(groups) | {'DIRECT', 'REJECT'}
+        for grp in c['proxy-groups']:
+            self.assertTrue(set(grp['proxies']) <= known, grp['name'])
+        relay = [p for p in c['proxies'] if p['name'].startswith(labels[1])]
+        self.assertTrue(relay and all(p['server'] == '198.51.100.7' and 'ports' not in p for p in relay))
+
+    def test_layout_sing_box_links_and_shadowrocket(self):
+        import base64
+        import urllib.parse
+        s, u = self.layout_sub()
+        sb = subscription.singbox(s, u, 'https://203.0.113.7:54321')
+        tags = [o['tag'] for o in sb['outbounds']]
+        self.assertEqual(len(tags), len(set(tags)))
+        for o in sb['outbounds']:
+            self.assertTrue(set(o.get('outbounds') or []) <= set(tags), o['tag'])
+        self.assertTrue(any(t.endswith('· Reality-IPv6') for t in tags))
+        links = base64.b64decode(subscription.links_base64(s, u)).decode().split('\n')
+        names = [urllib.parse.unquote(x.rsplit('#', 1)[1]) for x in links if '#' in x]
+        self.assertIn('\U0001f1f8\U0001f1ec Main · 2.0x · Reality', names)
+        sr = subscription.shadowrocket(s, u, 'https://203.0.113.7:54321')
+        proxy_lines = [x for x in sr.split('\n') if ' = vless,' in x or '= hysteria2' in x or '= tuic' in x]
+        self.assertTrue(proxy_lines)
+        self.assertTrue(all('vless' in x and '2001:db8' not in x for x in proxy_lines))
 
 
 if __name__ == '__main__':
