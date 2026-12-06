@@ -556,6 +556,16 @@ def clash(s, u, base_url):
                                'url': base_url + rules.custom_path(s, value, 'clash'),
                                'path': './vps2vpn/%s.txt' % name, 'interval': 86400, 'proxy': 'DIRECT'}
             rule_lines.append('RULE-SET,%s,%s' % (name, t))
+        elif kind == 'custom-ip':        # the same for its address blocks
+            name = rules.custom_name(value, ip=True)
+            providers[name] = {'type': 'http', 'behavior': 'ipcidr', 'format': 'text',
+                               'url': base_url + rules.custom_path(s, value, 'clash', ip=True),
+                               'path': './vps2vpn/%s.txt' % name, 'interval': 86400, 'proxy': 'DIRECT'}
+            rule_lines.append('RULE-SET,%s,%s,no-resolve' % (name, t))
+        elif kind == 'keyword':
+            rule_lines.append('DOMAIN-KEYWORD,%s,%s' % (value, t))
+        elif kind == 'cidr':             # only connections made to an address: no lookup for every name here
+            rule_lines.append('%s,%s,%s,no-resolve' % (rules.cidr_rule(value), value, t))
         else:
             rule_lines.append('MATCH,%s' % t)
     if not pn:
@@ -730,6 +740,15 @@ def singbox(s, u, base_url):
                               'url': base_url + rules.custom_path(s, value, 'singbox'), 'download_detour': 'direct',
                               'update_interval': '1d'})
             rule = {'rule_set': rules.custom_name(value)}
+        elif kind == 'custom-ip':
+            rule_sets.append({'type': 'remote', 'tag': rules.custom_name(value, ip=True), 'format': 'source',
+                              'url': base_url + rules.custom_path(s, value, 'singbox', ip=True),
+                              'download_detour': 'direct', 'update_interval': '1d'})
+            rule = {'rule_set': rules.custom_name(value, ip=True)}
+        elif kind == 'keyword':
+            rule = {'domain_keyword': [value]}
+        elif kind == 'cidr':
+            rule = {'ip_cidr': [value]}
         else:
             rule = {'rule_set': value} if kind == 'set' else {'domain_suffix': [value]}
         if to == 'reject':
@@ -922,6 +941,12 @@ def shadowrocket(s, u, base_url, sub_url=''):
             rule_lines.append('DOMAIN-SUFFIX,%s,%s' % (value, t))
         elif kind == 'custom':
             rule_lines.append('RULE-SET,%s%s,%s' % (base_url, rules.custom_path(s, value, 'shadowrocket'), t))
+        elif kind == 'custom-ip':
+            rule_lines.append('RULE-SET,%s%s,%s,no-resolve' % (base_url, rules.custom_path(s, value, 'shadowrocket', ip=True), t))
+        elif kind == 'keyword':
+            rule_lines.append('DOMAIN-KEYWORD,%s,%s' % (value, t))
+        elif kind == 'cidr':
+            rule_lines.append('%s,%s,%s,no-resolve' % (rules.cidr_rule(value), value, t))
         else:
             rule_lines.append('FINAL,%s,dns-failed' % t)
     if not pn:

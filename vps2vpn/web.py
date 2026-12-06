@@ -875,7 +875,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not u or not s['setup_done'] or not self.secure_ok():
                     return self.not_found()
                 return self.member_area(method, m.group(2), s, u, '/s/%s/' % m.group(1))
-            m = re.fullmatch(r'/rules/(custom-(?:block|direct|proxy))-([0-9a-f]{16})\.(txt|json|list)', path)
+            m = re.fullmatch(r'/rules/(custom-(?:block|direct|proxy)(?:-ip)?)-([0-9a-f]{16})\.(txt|json|list)', path)
             if m and method == 'GET':
                 found = rules.custom_file(s, m.group(1), m.group(2), m.group(3))
                 if not found:
@@ -2839,6 +2839,17 @@ def number(v, whole=False, empty=0):
     return int(v) if whole else float(v)
 
 
+def _own_list_network(item):
+    """'203.0.113.7/24' -> '203.0.113.0/24', '198.51.100.9' -> '198.51.100.9/32' (an address or address block in an
+    own routing list), else ''."""
+    if not re.fullmatch(r'[0-9a-f:.]+(/\d{1,3})?', item) or ('/' not in item and not re.fullmatch(r'[\d.]+|.*:.*', item)):
+        return ''
+    try:
+        return str(ipaddress.ip_network(item, strict=False))
+    except ValueError:
+        return ''
+
+
 def validate_settings(d, s):
     """Check and normalise settings from the panel. Returns a dict of changes or an error string."""
     out = {}
@@ -2859,10 +2870,19 @@ def validate_settings(d, s):
             items = re.split(r'[\s,;]+', v) if isinstance(v, str) else [str(i) for i in (v or [])]
             clean = []
             for item in items:
-                item = re.sub(r'^(https?://)?(\+\.|\*\.|\.)?', '', item.strip().lower()).split('/')[0]
+                item = item.strip().lower()
+                net = _own_list_network(item)
+                if net:
+                    item = net                      # an address block: 203.0.113.0/24, 2001:db8::/32
+                elif item.startswith(rules.KEYWORD):
+                    if not re.fullmatch(r'[a-z0-9._-]{2,63}', item[len(rules.KEYWORD):]):
+                        return 'not a keyword: %s' % item[:60]
+                else:
+                    item = re.sub(r'^(https?://)?(\+\.|\*\.|\.)?', '', item).split('/')[0]
                 if not item:
                     continue
-                if not (HOST_RE.match(item) or re.fullmatch(r'[a-z0-9-]{1,63}', item)):
+                if not (net or item.startswith(rules.KEYWORD) or HOST_RE.match(item)
+                        or re.fullmatch(r'[a-z0-9-]{1,63}', item)):
                     return 'not a domain: %s' % item[:60]
                 if item not in clean:
                     clean.append(item)
