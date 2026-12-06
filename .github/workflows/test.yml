@@ -26,8 +26,8 @@ jobs:
       matrix:
         python: ['3.8', '3.12', '3.14']   # oldest supported; EL/Ubuntu LTS; newest distros (Fedora, Ubuntu 26.04)
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       # one process per test module, 2 x CPUs at a time: the suite mostly waits on sockets, so this takes
@@ -40,7 +40,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Lint shell scripts
         run: shellcheck -S warning install.sh deploy-mac.command tests/vps_acceptance.sh tests/container_install.sh tools/protocol-lab/net.sh
       - name: Lint Python (ruff.toml)
@@ -84,7 +84,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install from this checkout
         run: |
           tar -czf /tmp/v.tgz --exclude=__pycache__ install.sh vps2vpn
@@ -108,7 +108,7 @@ jobs:
     outputs:
       run: ${{ steps.diff.outputs.run }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: github.event_name == 'push' && github.ref_type == 'branch' && github.ref != 'refs/heads/main'
         with:
           fetch-depth: 0
@@ -142,7 +142,7 @@ jobs:
         images: ['debian:11 debian:12 debian:13', 'ubuntu:20.04 ubuntu:22.04 ubuntu:24.04 ubuntu:26.04',
                  'almalinux:9 rockylinux/rockylinux:8 almalinux:10', 'fedora:43 opensuse/leap:15.6 archlinux:latest']
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install in each distro
         env:
           GH_TOKEN: ${{ github.token }}
