@@ -255,12 +255,21 @@ class StartAndFinish(tu.Base):
 
     def test_finish_rolled_back(self):
         # install.sh put the old version back: the panel that runs is older than the one asked for
-        self._ran('error: the new version failed to start\nvps2vpn-upgrade-exit=1\n', to=NEXT)
+        # (die() colours "error:" and may add a second, Chinese line: only the first line is the reason)
+        self._ran('==> installing\n\x1b[31merror:\x1b[0m the new version failed to start, so the previous version '
+                  'was restored\n  details\nvps2vpn-upgrade-exit=1\n', to=NEXT)
         with mock.patch.object(upgrade.system, 'unit_active', return_value=False):
             rec = upgrade.finish(log=lambda *_: None)
         self.assertFalse(rec['ok'])
-        self.assertIn('exit status 1', rec['error'])
+        self.assertEqual(rec['error'], 'installer exit status 1: the new version failed to start, so the previous '
+                                       'version was restored')
         self.assertIn('failed to start', rec['log'])
+
+    def test_finish_without_an_installer_message(self):
+        self._ran('Killed\nvps2vpn-upgrade-exit=137\n', to=NEXT)
+        with mock.patch.object(upgrade.system, 'unit_active', return_value=False):
+            rec = upgrade.finish(log=lambda *_: None)
+        self.assertEqual(rec['error'], 'installer exit status 137')
 
     def test_finish_stuck_installer(self):
         self._ran('==> downloading\n', to=NEXT)
