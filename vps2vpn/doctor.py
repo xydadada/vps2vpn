@@ -115,9 +115,20 @@ def egress_filter(s):
 def certificate(s):
     host = s['domain'] or s['public_host']
     if certs.trusted(host):
-        return [_check('certificate', certs.acme_valid(24), "Let's Encrypt for %s" % host,
-                       'expires within a day and renewal is failing: open TCP 80, then run  vps2vpn cert',
-                       'le', host=host)]
+        # Renewal starts when 3 days (an IP certificate) or 30 days (a domain) are left. A failed renewal in that
+        # window is a problem now, not only on the last day: the hourly retries may keep failing until it lapses.
+        due = not certs.acme_valid(72 if certs.is_ip(host) else 30 * 24)
+        failing = due and (s.get('cert_status') or '').startswith('failed')
+        if failing or not certs.acme_valid(24):
+            try:
+                until = certs.not_after(paths.ACME_CRT)
+            except Exception:
+                until = '?'
+            why = (s.get('cert_status') or 'not renewed yet')[:160]
+            return [_check('certificate', False, "Let's Encrypt for %s runs out %s; renewal: %s" % (host, until, why),
+                           'the server must reach acme-v02.api.letsencrypt.org and be reachable on TCP 80 '
+                           '(provider firewall), then run  vps2vpn cert', 'le_failing', host=host, until=until, why=why)]
+        return [_check('certificate', True, "Let's Encrypt for %s" % host, '', 'le', host=host)]
     # Apps other than the vps2vpn client cannot pin a self-signed certificate, so subscription links fall back
     # to plain HTTP and the account credentials in them cross the network readable. Say so.
     if s['cert_mode'] == 'self':
@@ -325,7 +336,7 @@ REPAIRS = {
     ('hysteria_port', 'udp_nobody'): 'restart', ('tuic_port', 'udp_nobody'): 'restart', ('egress_filter', 'egress'): 'restart',
     ('speed_limits', 'limits_partial'): 'restart', ('speed_limits', 'limits_err'): 'restart',
     'reality_camouflage': 'camouflage',
-    ('certificate', 'le'): 'cert', ('certificate', 'self_failed'): 'cert', ('certificate', 'self_pending'): 'cert',
+    ('certificate', 'le'): 'cert', ('certificate', 'le_failing'): 'cert', ('certificate', 'self_failed'): 'cert', ('certificate', 'self_pending'): 'cert',
     'bbr': 'tune', 'udp_buffers': 'tune',
     'clock': 'clock',
     'rules': 'rules',
@@ -523,6 +534,7 @@ ZH_DETAIL = {
     'egress': '代理内核不能连接内网地址',
     'egress_nonft': '没有安装 nft：代理内核可能被诱导连接内网地址',
     'le': '{host} 使用 Let\'s Encrypt 证书',
+    'le_failing': '{host} 的 Let\'s Encrypt 证书 {until} 到期，续期失败：{why}',
     'self_chosen': '自签名证书（在设置中选择）：订阅链接使用 HTTP，不加密',
     'self_pending': '自签名证书：订阅链接使用 HTTP，不加密；还没有申请 Let\'s Encrypt 证书',
     'self_failed': '自签名证书：订阅链接使用 HTTP，不加密；申请 Let\'s Encrypt 证书失败',

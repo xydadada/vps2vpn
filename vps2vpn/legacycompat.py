@@ -10,12 +10,17 @@ owner deletes the file (or turns it off in the panel) and nothing here does anyt
      "tuic": {"<account uuid>": {"uuid": "...", "password": "..."}},   # each account's old TUIC login
      "cert": {"crt": "/etc/vps2vpn/cert/legacy.crt", "key": "/etc/vps2vpn/cert/legacy.key",
               "sni": "old-panel.internal"},   # Hysteria 2 / TUIC keep the old certificate apps pinned
-     "tunnels": {"203.0.113.5:2053": 42001}}  # older form of a joined server's `via` (vps2vpn server-via)
+     "tunnels": {"203.0.113.5:2053": 42001},  # older form of a joined server's `via` (vps2vpn server-via)
+     "layout": {"servers": [                 # main server only: subscriptions look exactly like the old panel's
+         {"server": "main", "label": "\U0001f1f8\U0001f1ec Name \u00b7 2.0x", "v4": "192.0.2.1", "v6": "2001:db8::1",
+          "v6_first": true},                 # "main" = this server, else a joined server's name in the panel
+         {"server": "main", "label": "... relay ...", "relay": {"via": "198.51.100.7", "ports": {"443": 10443}}}]}}
 
 An older name of the same file, legend-compat.json, is read when the new name is missing.
 Accounts are matched by their Reality UUID, which the import keeps and which is the same on every server.
 A missing or damaged file means no compatibility at all (never "everyone in").
 """
+import ipaddress
 import json
 import os
 import re
@@ -35,7 +40,8 @@ _last_old = {}            # kind -> time of the last login made the old way, sin
 
 
 def _clean(raw):
-    out = {'hy2_bare': raw.get('hy2_bare') is True, 'tuic': {}, 'cert': None, 'tunnels': {}}
+    out = {'hy2_bare': raw.get('hy2_bare') is True, 'tuic': {}, 'cert': None, 'tunnels': {},
+           'layout': _clean_layout(raw.get('layout'))}
     tunnels = raw.get('tunnels')
     if isinstance(tunnels, dict):
         for k, v in tunnels.items():
@@ -130,3 +136,98 @@ def summary():
         except Exception:           # an unreadable certificate shows as "unknown", the check still runs
             out['cert_until'] = None
     return out
+
+
+# --- the old panel's subscription layout --------------------------------------------------------------------
+LABEL_RE = re.compile(r'^[^\x00-\x1f\x7f,=]{1,64}$')
+# The old panel's line names, in its "TCP first" order (Reality, then Hysteria 2 / TUIC; IPv4 before IPv6).
+LINES = (('Reality', 'reality', 4), ('Hysteria2', 'hy2', 4), ('TUIC-v5-IPv4', 'tuic', 4),
+         ('Reality-IPv6', 'reality', 6), ('HY2-IPv6', 'hy2', 6), ('TUIC-v5-IPv6', 'tuic', 6))
+# The old panel's per-server group: hidden, tries the lines in order.
+GROUP_TEST = {'url': 'https://www.gstatic.com/generate_204', 'expected-status': 204, 'timeout': 5000, 'lazy': True,
+              'max-failed-times': 3, 'interval': 300, 'hidden': True}
+
+
+def _ip(v):
+    try:
+        return str(ipaddress.ip_address(v)) if isinstance(v, str) else None
+    except ValueError:
+        return None
+
+
+def _clean_layout(raw):
+    out = []
+    if not isinstance(raw, dict) or not isinstance(raw.get('servers'), list):
+        return out
+    for x in raw['servers']:
+        if not isinstance(x, dict):
+            continue
+        srv, label = x.get('server'), x.get('label')
+        if not (isinstance(srv, str) and 0 < len(srv) <= 64 and isinstance(label, str) and LABEL_RE.match(label)):
+            continue
+        item = {'server': srv, 'label': label, 'v6_first': x.get('v6_first') is True}
+        relay = x.get('relay')
+        if relay is not None:
+            via = _ip(relay.get('via')) if isinstance(relay, dict) else None
+            ports = relay.get('ports') if isinstance(relay, dict) else None
+            pm = {int(k): v for k, v in (ports or {}).items()
+                  if isinstance(k, str) and k.isdigit() and 0 < int(k) < 65536 and type(v) is int and 0 < v < 65536} \
+                if isinstance(ports, dict) else {}
+            if not via or not pm:
+                continue
+            item['relay'] = {'via': via, 'ports': pm}
+        else:
+            v4 = _ip(x.get('v4'))
+            if not v4:
+                continue
+            item.update(v4=v4, v6=_ip(x.get('v6')))
+        out.append(item)
+    return out
+
+
+def layout():
+    """The old panel's server list [{server, label, v4, v6, v6_first} or {server, label, relay}], or []."""
+    return load()['layout']
+
+
+def old_nodes(entries, s, main_id='main'):
+    """Rename and regroup subscription entries the way the old panel showed them: one group per server named
+    like before (flag, name, rate), the old line names, the old IPv4/IPv6 addresses and relay entry points.
+    Servers the layout does not mention keep their entries as they are, after the others."""
+    lay = layout()
+    if not lay:
+        return entries
+    names = {x.get('id'): x.get('name') for x in s.get('servers') or []}
+
+    def key(n):
+        return 'main' if n.get('server_id') == main_id else names.get(n.get('server_id'))
+    have = {}
+    for n in entries:
+        if not n['name'].endswith(' IPv6'):          # vps2vpn's own IPv6 copies: the layout has its own
+            have.setdefault(key(n), {}).setdefault(n['type'], n)
+    out, used = [], set()
+    for item in lay:
+        by_type = have.get(item['server'])
+        if not by_type:
+            continue
+        used.add(item['server'])
+        lines = []
+        if 'relay' in item:
+            for name, kind, _ in LINES[:3]:
+                n = by_type.get(kind)
+                if n and int(n['port']) in item['relay']['ports']:
+                    m = dict(n, server=item['relay']['via'], port=item['relay']['ports'][int(n['port'])])
+                    m.pop('hop', None)
+                    lines.append((name, m))
+        else:
+            for name, kind, fam in LINES:
+                n, addr = by_type.get(kind), item['v4'] if fam == 4 else item['v6']
+                if n and addr:
+                    lines.append((name, dict(n, server=addr)))
+            if item['v6_first']:
+                lines.sort(key=lambda x: not x[0].endswith('IPv6'))
+        for name, m in lines:
+            m['name'] = '%s \u00b7 %s' % (item['label'], name)
+            m['group'] = item['label']
+            out.append(m)
+    return out + [n for n in entries if key(n) not in used]
