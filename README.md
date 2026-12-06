@@ -477,13 +477,14 @@ bash <(curl -fsSL https://raw.githubusercontent.com/xydadada/vps2vpn/main/instal
 
 ```bash
 python tools/run_tests.py                 # 全部离线测试（多进程，约 1 分钟）
+pipx run ruff==0.16.9 check .            # Python 静态检查（规则在 ruff.toml，只查错误不管风格）
 python tests/dev_server.py 8443           # 本机跑面板（开发模式，不动系统）
 python tests/e2e_local.py ./bins          # 真程序端到端测试
 sudo bash tests/vps_acceptance.sh --full  # 在一台可以随便折腾的真 VPS 上做验收（含重装、卸载再装）
 V2V_REF=main bash install.sh              # 装开发分支（不校验，只用于测试）
 ```
 
-`.github/workflows/test.yml` 在 GitHub 上自动跑：Python 3.8 / 3.12 单元测试、shellcheck 和部署器检查、Linux 上的真程序端到端测试，以及在全新 Ubuntu 上真正运行安装脚本再跑验收。
+`.github/workflows/test.yml` 在 GitHub 上自动跑：Python 3.8 / 3.12 单元测试、ruff、shellcheck 和部署器检查、Linux 上的真程序端到端测试，以及在全新 Ubuntu 上真正运行安装脚本再跑验收。
 
 面板只用 Python 标准库；前端是不依赖框架的原生 JavaScript。
 

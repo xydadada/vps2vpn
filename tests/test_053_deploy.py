@@ -19,7 +19,7 @@ from unittest import mock
 
 from tests import test_features as tf
 from tests.test_deploy import INSTALL_SH, ROOT_DIR, TEST_BASH, _posix, deploy
-from vps2vpn import db, jobs, paths, system
+from vps2vpn import db, paths, system
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SETTINGS = {'panel_port': 47995, 'reality_enabled': True, 'reality_port': 443, 'hy2_enabled': True,
