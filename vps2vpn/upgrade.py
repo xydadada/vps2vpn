@@ -35,7 +35,7 @@ CHECK_EVERY = 12 * 3600
 # The server release key: the release workflow signs each source tarball with its private half (the repository
 # secret SERVER_RELEASE_SIGNING_KEY, made with tools/new_release_key.sh). Changing it means servers running a
 # version with the old key cannot upgrade from the panel to a release signed with the new one: keep the key.
-PUBLIC_KEY = b''   # TODO: the public half from tools/new_release_key.sh; empty refuses every upgrade
+PUBLIC_KEY = bytes.fromhex('1cd65647cc840f728ec695648c8941742181156e181d915bc5f60f9222d63ef6')
 MAX_SIG = 4096
 MAX_TARBALL = 32 << 20               # the source tarball is well under 1 MB; anything this big is not ours
 MAX_RUN = 30 * 60                    # an installer still running after this long is reported as stuck
