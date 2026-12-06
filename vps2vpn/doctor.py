@@ -127,7 +127,9 @@ def certificate(s):
             why = (s.get('cert_status') or 'not renewed yet')[:160]
             return [_check('certificate', False, "Let's Encrypt for %s runs out %s; renewal: %s" % (host, until, why),
                            'the server must reach acme-v02.api.letsencrypt.org and be reachable on TCP 80 '
-                           '(provider firewall), then run  vps2vpn cert', 'le_failing', host=host, until=until, why=why)]
+                           '(provider firewall), then run  vps2vpn cert. If only the way out is blocked, a local '
+                           'proxy works:  vps2vpn cert --proxy http://127.0.0.1:PORT --save  (Cloudflare WARP in '
+                           'proxy mode, port 40000, is found by itself)', 'le_failing', host=host, until=until, why=why)]
         return [_check('certificate', True, "Let's Encrypt for %s" % host, '', 'le', host=host)]
     # Apps other than the vps2vpn client cannot pin a self-signed certificate, so subscription links fall back
     # to plain HTTP and the account credentials in them cross the network readable. Say so.
