@@ -257,8 +257,30 @@ class LegendImport(unittest.TestCase):
     def test_report_names_what_did_not_carry_over(self):
         r = self.report
         for text in ('UTC+8', 'legacy', 'TUIC', 'keyword:', 'IP 段', 'GEOIP', '某个分组', 'cdn.cn-site.com',
-                     '部分节点', '导入了 6 个旧账号'):
+                     '部分节点', 'u2（只能用 ', '导入了 6 个旧账号'):
             self.assertIn(text, r)
+
+    def test_keeps_the_old_admin_sign_in_and_rate(self):
+        pw = os.path.join(self.dir, 'admin-pw.txt')
+        with open(pw, 'w', encoding='utf-8') as f:
+            f.write('old-Pass1\n')
+        out2 = os.path.join(self.dir, 'merged-admin.json')
+        args = ['--base', self.paths['base'], '--settings', self.paths['settings'], '--usage', self.paths['usage'],
+                '-o', out2, '--now', str(NOW)]
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            code = li.main(args + ['--rate', '2', '--admin-path', 'admin', '--admin-user', 'boss',
+                                   '--admin-password-file', pw])
+        self.assertEqual(code, 0)
+        self.assertIn('2 倍', said.getvalue())
+        self.assertNotIn('old-Pass1', said.getvalue())
+        with open(out2, encoding='utf-8') as f:
+            st = json.load(f)['settings']
+        self.assertEqual((st['traffic_rate'], st['panel_path'], st['admin_user']), (2.0, 'admin', 'boss'))
+        self.assertTrue(secure.check_password('old-Pass1', st['admin_hash']))
+        for bad in (['--rate', '101'], ['--admin-path', 'member'], ['--admin-path', 'a/b'], ['--admin-user', ''],
+                    ['--admin-password-file', os.path.join(self.dir, 'missing.txt')]):
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(li.main(args + bad), 2, bad)
 
     def test_report_names_nodes_rates_relays_and_unknown_fields(self):
         r = self.report

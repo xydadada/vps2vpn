@@ -13,6 +13,10 @@
             direct / proxy / block lists.
 --lines     optional: the old proxy's sing-box config (/etc/legend-tiered/config.json): keep its Reality key,
             short id, handshake site and public ports, so old Reality links keep working without a refresh.
+--rate, --admin-path, --admin-user, --admin-password-file
+            optional: this server's old billing rate, and the old admin address, user name and password (the
+            password is read from the first line of a file, never from the command line), instead of the new
+            panel's own.
 
 Only copies are read, and nothing is sent anywhere. Restore the result on the new panel (Settings -> Restore).
 Each account keeps its subscription token, its Reality UUID and Hysteria 2 password, its quota, this period's
@@ -336,7 +340,8 @@ def import_users(base, legend, usage, now):
         if inviter and inviter not in ids:
             report['orphans'].append(u['id'])
         if u.get('nodes'):
-            report['nodes'].append(u['id'])
+            only = u['nodes'] if isinstance(u['nodes'], list) else [u['nodes']]
+            report['nodes'].append('%s（只能用 %s）' % (u['id'], '、'.join(str(n) for n in only[:8])))
         note = ('旧系统 %s' % u['id']) + ((' · ' + str(u['remark'])) if u.get('remark') and u['remark'] != name else '')
         new.append({
             'id': ids[u['id']], 'name': name, 'uuid': u['uuid'], 'hy2_pass': u['hy_password'],
@@ -599,8 +604,8 @@ def describe(report, rules_report, settings):
         lines.append('  · %d 个账号以前上传、下载降速不一样（例如上传 %g / 下载 %g Mbps）：vps2vpn 用一个速度，取下载速度。'
                      % (len(report['updown']), report['updown'][0][1], report['updown'][0][2]))
     if report['nodes']:
-        lines.append('  · %d 个账号以前只能用部分节点（%s）：导入后能用这台服务器，其他服务器请在面板里给他们勾选。'
-                     % (len(report['nodes']), '、'.join(report['nodes'][:5])))
+        lines.append('  · %d 个账号以前只能用部分节点：%s。导入后能用这台服务器；那些节点加入后，'
+                     '在「多服务器」页给这些账号只勾选对应的服务器。' % (len(report['nodes']), '；'.join(report['nodes'][:10])))
     for oid in report['orphans']:
         lines.append('  · %s 的邀请人在旧系统里已经不存在：导入后不再从别人那里扣流量。' % oid)
     for oid in sorted(set(report['chain'])):
@@ -694,6 +699,35 @@ def compat_file(legend):
     return {'hy2_bare': True, 'tuic': tuic}
 
 
+def keep_admin(st, a):
+    """The settings with the old panel's own billing rate, admin path, user name and password (--rate,
+    --admin-path, --admin-user, --admin-password-file), so the owner signs in where and as before (#407)."""
+    if a.rate is not None:
+        if not (0 <= a.rate <= 100) or math.isnan(a.rate):
+            raise Problem('--rate 要是 0 到 100 的数')
+        st['traffic_rate'] = float(a.rate)
+    if a.admin_path:
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', a.admin_path):
+            raise Problem('--admin-path 只能用字母、数字、- 和 _')
+        if a.admin_path == st.get('member_path'):
+            raise Problem('管理后台和会员中心不能用同一个地址 /%s/' % a.admin_path)
+        st['panel_path'] = a.admin_path
+    if a.admin_user is not None:
+        if not 1 <= len(a.admin_user) <= 32 or re.search(r'[\x00-\x1f\x7f]', a.admin_user):
+            raise Problem('--admin-user 要是 1 到 32 个字符')
+        st['admin_user'] = a.admin_user
+    if a.admin_password_file:
+        try:
+            with open(a.admin_password_file, encoding='utf-8') as f:
+                pw = f.readline().rstrip('\r\n')
+        except (OSError, UnicodeDecodeError) as e:
+            raise Problem('读不了 --admin-password-file：%s' % e.__class__.__name__) from None
+        if not 8 <= len(pw) <= 128:
+            raise Problem('管理员密码要 8 到 128 个字符（新面板的要求）')
+        st['admin_hash'] = _panel('secure').hash_password(pw)
+    return st
+
+
 def write_private(path, data):
     """The merged backup holds every account's UUID, passwords and subscription token: readable by its owner
     only (0600), written whole or not at all."""
@@ -744,6 +778,10 @@ def main(argv=None):
     ap.add_argument('--lines', help='旧线路设置的副本（/etc/legend-tiered/config.json）：沿用 Reality 私钥和端口，旧链接不断')
     ap.add_argument('--compat-out', help='写出 legacy-compat.json：旧软件的 HY2 只发密码、旧 TUIC 账号照样能登录')
     ap.add_argument('--member-path', default='member', help='会员中心沿用的旧地址，默认 member（即 /member/）；空字符串表示不改')
+    ap.add_argument('--rate', type=float, help='这台服务器以前的计费倍率（例如 2 表示用 1 GB 算 2 GB）；不写就沿用新面板的设置')
+    ap.add_argument('--admin-path', help='管理后台沿用的旧地址，例如 admin（即 /admin/）；不写就沿用新面板的随机地址')
+    ap.add_argument('--admin-user', help='管理员沿用的旧用户名')
+    ap.add_argument('--admin-password-file', help='一个文件，第一行是管理员沿用的旧密码（不在命令行里写密码）')
     ap.add_argument('-o', '--output', required=True, help='写出的新备份文件（不能和输入同名）')
     ap.add_argument('--now', type=int, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
@@ -779,6 +817,7 @@ def main(argv=None):
                 raise Problem('新面板的管理路径已经是 %s，会员中心不能再用它' % a.member_path)
             st['member_path'] = a.member_path
             out['settings'] = st
+        out['settings'] = keep_admin(dict(out.get('settings') or {}), a)
         compat = compat_file(legend) if a.compat_out else None
         if a.compat_out:
             _check_output_identity(a.compat_out, inputs + [a.output])
@@ -792,6 +831,11 @@ def main(argv=None):
     print('已写出 %s。在新面板 设置 → 恢复备份 里选这个文件。' % a.output)
     if a.member_path:
         print('会员中心地址沿用 /%s/。' % a.member_path)
+    if a.rate is not None:
+        print('这台服务器按 %g 倍计流量。' % a.rate)
+    if a.admin_path or a.admin_user or a.admin_password_file:
+        print('管理后台沿用旧的%s。' % '、'.join(x for x, on in (('地址 /%s/' % a.admin_path, a.admin_path),
+                                                              ('用户名', a.admin_user), ('密码', a.admin_password_file)) if on))
     if a.compat_out:
         print('已写出 %s（%d 个旧 TUIC 账号）：放到服务器的 /etc/vps2vpn/legacy-compat.json（root，0600），'
               '每台子服务器也放一份，然后重启 vps2vpn。' % (a.compat_out, len(compat['tuic'])))
