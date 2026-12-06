@@ -59,8 +59,10 @@ def say(en, zh):
     return en if lang == 'en' else zh
 
 
-def send(text, key=None, every=6 * 3600, s=None):
-    """Send unless the same `key` was sent within `every` seconds. Never raises."""
+def send(text, key=None, every=6 * 3600, s=None, buttons=None):
+    """Send unless the same `key` was sent within `every` seconds. Never raises.
+    `buttons`: rows of (label, callback data) under the message; they are only attached while the command bot
+    runs (bot_loop is what answers a press), so a message never offers a button that does nothing."""
     s = _target(s)
     if not (s.get('tg_token') and s.get('tg_chat') and s.get('tg_verified') is True):
         return False
@@ -97,8 +99,11 @@ def send(text, key=None, every=6 * 3600, s=None):
         # Message construction belongs inside the reservation's cleanup
         # boundary. An incomplete settings snapshot must not pin _pending.
         msg = ('[%s] %s' % (s.get('node_name') or 'vps2vpn', text))[:MAX_TEXT]
-        result = _call(s['tg_token'], 'sendMessage', {'chat_id': s['tg_chat'], 'text': msg,
-                                                     'disable_web_page_preview': 'true'})
+        params = {'chat_id': s['tg_chat'], 'text': msg, 'disable_web_page_preview': 'true'}
+        if buttons and s.get('tg_bot'):
+            params['reply_markup'] = json.dumps({'inline_keyboard': [
+                [{'text': str(label)[:64], 'callback_data': str(data)[:64]} for label, data in row] for row in buttons]})
+        result = _call(s['tg_token'], 'sendMessage', params)
         if not isinstance(result, dict) or result.get('ok') is not True:
             # HTTP success alone is not proof the Telegram Bot API accepted
             # the message; unsuccessful responses must remain retryable.
@@ -155,6 +160,37 @@ def _owner_private_message(message, chat_id):
     return (isinstance(chat, dict) and isinstance(sender, dict) and chat.get('type') == 'private'
             and chat.get('id') is not None and str(chat['id']) == str(chat_id)
             and str(sender.get('id')) == str(chat_id) and not sender.get('is_bot', False))
+
+
+def _owner_button(cq, chat_id):
+    """A button press counts only on a message in the owner's private chat, pressed by the owner."""
+    if not isinstance(cq, dict) or not isinstance(cq.get('data'), str) or not cq.get('id'):
+        return False
+    sender, msg = cq.get('from') or {}, cq.get('message') or {}
+    chat = msg.get('chat') if isinstance(msg, dict) else None
+    return (isinstance(sender, dict) and isinstance(chat, dict) and chat.get('type') == 'private'
+            and chat.get('id') is not None and str(chat['id']) == str(chat_id)
+            and str(sender.get('id')) == str(chat_id) and not sender.get('is_bot', False))
+
+
+def _answer_button(s, cq, result):
+    """Tell the owner what the press did: a short notice, and the message keeps the outcome instead of its
+    buttons (so the same request is not offered twice)."""
+    token = s['tg_token']
+    try:
+        _call(token, 'answerCallbackQuery', {'callback_query_id': cq['id'], 'text': str(result)[:190]})
+    except (OSError, ValueError):
+        pass
+    msg = cq.get('message') or {}
+    if not isinstance(msg.get('message_id'), int):
+        return
+    text = str(msg.get('text') or '')
+    try:
+        _call(token, 'editMessageText', {'chat_id': s['tg_chat'], 'message_id': msg['message_id'],
+                                         'text': (text + '\n→ ' + str(result))[:MAX_TEXT],
+                                         'disable_web_page_preview': 'true'})
+    except (OSError, ValueError):
+        pass
 
 
 def find_chat(token, challenge):
@@ -293,9 +329,10 @@ def reply(s, chat, text):
             break
 
 
-def bot_loop(stop, handle, log):
+def bot_loop(stop, handle, log, press=None):
     """Long-poll the bot for commands. Only the owner's chat (the one saved when alerts were connected) is
-    answered; everything else is ignored. `handle(text) -> reply text or ('file', name, bytes, caption)`."""
+    answered; everything else is ignored. `handle(text) -> reply text or ('file', name, bytes, caption)`.
+    `press(data) -> text`: a button under one of our messages was pressed (see send's `buttons`)."""
     offset, token, primed = None, None, False
     seen_at = time.monotonic()          # when the cursor last moved
     while not stop.is_set():
@@ -310,7 +347,8 @@ def bot_loop(stop, handle, log):
         if offset is not None and primed and time.monotonic() - seen_at > CURSOR_IDLE_RESET:
             offset = None               # a new update_id sequence may start below it (#338); stay primed
         try:
-            params = {'timeout': 25 if primed else 0, 'allowed_updates': '["message"]'}
+            params = {'timeout': 25 if primed else 0,
+                      'allowed_updates': '["message","callback_query"]' if press else '["message"]'}
             if offset is not None:
                 params['offset'] = offset
             res = _call(token, 'getUpdates', params, timeout=35)
@@ -363,6 +401,18 @@ def bot_loop(stop, handle, log):
             _bind_seen_note(token, upd.get('message'))
             if first:
                 continue                  # never act on pre-start commands
+            cq = upd.get('callback_query')
+            if press is not None and cq is not None:
+                if not _owner_button(cq, s['tg_chat']):
+                    continue
+                try:
+                    result = press(cq['data'])
+                except Exception as e:  # a bad press must not stop the bot
+                    result = 'error: %s' % str(e).replace(token, '***')
+                    log('telegram button failed: %s' % result)
+                if _bot_binding_active(s) and result:
+                    _answer_button(s, cq, result)
+                continue
             msg = upd.get('message')
             if not isinstance(msg, dict):
                 continue

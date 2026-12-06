@@ -2227,8 +2227,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 # the number as checked, not the text sent: float() also takes "10" followed by line breaks
                 # and the start of a made-up notice
                 gb = round(float(d.get('add_gb')), 2)
-                notify.send(notify.say('%s asks for +%g GB' % (u['name'], gb), '%s 申请增加 %g GB 流量' % (u['name'], gb)),
-                            key='req-%d' % u['id'], every=600)
+                # what the owner needs to decide from the phone: the reason, how much was used of how much,
+                # and buttons to approve or decline there (the request just stored is this account's newest)
+                fresh = db.user(u['id']) or u
+                mine = db.requests(u['id'], 'pending')
+                reason = ' '.join(str(mine[0]['reason'] or '').split())[:200] if mine else ''
+                used = (fresh['used_up'] + fresh['used_down']) / (1 << 30)
+                quota = members.effective_quota(fresh)
+                notify.send(notify.say('%s asks for +%g GB%s (used %.1f GB of %g GB)' % (
+                                           u['name'], gb, (': ' + reason) if reason else '', used, round(quota, 1)),
+                                       '%s 申请增加 %g GB 流量%s（已用 %.1f GB / 共 %g GB）' % (
+                                           u['name'], gb, ('：' + reason) if reason else '', used, round(quota, 1))),
+                            key='req-%d' % u['id'], every=600,
+                            buttons=[[(notify.say('Approve', '批准'), 'req:%d:a' % mine[0]['id']),
+                                      (notify.say('Decline', '拒绝'), 'req:%d:r' % mine[0]['id'])]] if mine else None)
             return self.refused(ask)
         if api == 'invite' and s['member_invites'] and s['member_enabled']:   # a code needs a sign-up page
             def make():

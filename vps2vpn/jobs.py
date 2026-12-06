@@ -944,6 +944,31 @@ def tg_command(text):
             'Commands:\n/status server status\n/users usage per user\n/user NAME one user\n/expiring accounts ending or running out soon\n/doctor health check\n/fix repair what the health check found\n/upgrade install the newest version\n/ai AI availability\n/backup send a backup')
 
 
+def tg_press(data):
+    """A button under one of our Telegram messages: approve or decline a member's request for more data.
+    Pressing twice (or after it was decided in the panel) changes nothing and says so."""
+    m = re.fullmatch(r'req:(\d{1,12}):([ar])', str(data or ''))
+    if not m:
+        return ''
+    zh = db.settings()['language'] != 'en'
+    rid, approve = int(m.group(1)), m.group(2) == 'a'
+    req = db.request_by_id(rid)
+    if not req or req['status'] != 'pending':
+        return '这条申请已经处理过了' if zh else 'This request was already decided'
+    try:
+        members.decide(rid, approve)
+    except members.Refused:
+        return '这条申请已经处理过了' if zh else 'This request was already decided'
+    if approve:
+        forget_quota_alerts(req['user_id'])     # more quota: running out again is told again
+    enforce()
+    from . import web
+    web.apply_async()
+    if approve:
+        return ('已批准，加了 %g GB（本期有效）' % req['add_gb']) if zh else ('Approved: +%g GB for this period' % req['add_gb'])
+    return '已拒绝' if zh else 'Declined'
+
+
 def ai_text(res):
     ip = res.get('ip') if isinstance(res.get('ip'), dict) else {}
     where = ' '.join(x.strip() for x in (res.get('country'), ip.get('city'), ip.get('org'))
@@ -1344,7 +1369,7 @@ class Scheduler:
         global HISTORY
         HISTORY = History()
         self._threads = [
-            threading.Thread(target=notify.bot_loop, args=(self.stop, tg_command, log), daemon=True, name='tg-bot'),
+            threading.Thread(target=notify.bot_loop, args=(self.stop, tg_command, log, tg_press), daemon=True, name='tg-bot'),
             threading.Thread(target=self.run, daemon=True, name='jobs'),
             threading.Thread(target=self.tuic_sampler, daemon=True, name='tuic-meter'),
             threading.Thread(target=cluster.loop, args=(self.stop, log), daemon=True, name='servers'),
