@@ -323,8 +323,8 @@ def server_month(s, health=None, now=None):
         used = rec['rx'] + rec['tx']
         for pct in (100, 80):
             if used >= cap * pct / 100:
-                notify.send('server traffic %d%% of %g GB this month / 服务器本月流量已用 %d%%（%g GB 上限）' % (
-                    pct, s['server_cap_gb'], pct, s['server_cap_gb']), key='cap%d-%s' % (pct, period), every=40 * 86400)
+                notify.send(notify.say('Server traffic this month: %d%% of %g GB' % (pct, s['server_cap_gb']),
+                                       '服务器本月流量已用 %d%%（上限 %g GB）' % (pct, s['server_cap_gb'])), key='cap%d-%s' % (pct, period), every=40 * 86400)
                 break
     return rec
 
@@ -352,8 +352,10 @@ def renew_reminder(s, now=None):
         return None
     step = 0 if left == 0 else 1 if left <= 1 else 3 if left <= 3 else 7
     where = (' (%s)' % s['vps_renew_note']) if s.get('vps_renew_note') else ''
-    notify.send('VPS renewal due in %d day(s) on %s%s / 服务器 %d 天后到期（%s）%s，记得续费，过期会被删机' % (
-        left, s['vps_renew_at'], where, left, s['vps_renew_at'], where),
+    notify.send(notify.say('VPS renewal due %s, on %s%s. An unpaid VPS is usually deleted.' % (
+        'today' if left == 0 else 'in 1 day' if left == 1 else 'in %d days' % left, s['vps_renew_at'], where),
+        '服务器%s到期（%s）%s，请及时续费，过期的 VPS 通常会被删除。' % (
+        '今天' if left == 0 else ' %d 天后' % left, s['vps_renew_at'], where)),
         key='renew%d-%s' % (step, s['vps_renew_at']), every=40 * 86400)
     return step
 
@@ -418,8 +420,8 @@ def expiry_reminders(now=None):
         shown = ', '.join(names[:10]) + (' …' if len(names) > 10 else '')
         also = (' with the accounts it invited (%d): %s' % (len(names), shown)) if names else ''
         also_zh = ('（连同它邀请的 %d 个账号：%s）' % (len(names), shown)) if names else ''
-        notify.send('%s expires %s (%s)%s / %s %s到期（%s）%s，需要续期请在面板里延长' % (
-            u['name'], when, date, also, u['name'], when_zh, date, also_zh),
+        notify.send(notify.say('%s expires %s (%s)%s. To extend it, open the user in the panel.' % (u['name'], when, date, also),
+                                '%s %s到期（%s）%s。要延期，在面板里打开这个用户。' % (u['name'], when_zh, date, also_zh)),
             key='uexp%d-%d-%d' % (step, u['id'], exp), every=40 * 86400)
         out.append((u['name'], step))
     return out
@@ -539,8 +541,8 @@ def report_line(uid, line, ok, host='', now=None, auth_guard=None):
             is_local = (not host) or (host in _local_hosts(s_now))
             where = (' (%s)' % host) if host else ''
             hint = '，可在面板一键换端口' if is_local else ''
-            notify.send('%d accounts cannot connect over %s%s / %d 个使用者报告 %s%s 连不上%s' % (
-                n, LINES[line][2], where, n, LINES[line][2], where, hint),
+            notify.send(notify.say('%d users report that %s%s does not connect' % (n, LINES[line][2], where),
+                                    '%d 个用户报告 %s%s 无法连接%s' % (n, LINES[line][2], where, hint)),
                 # per server: one server's broken line must not silence alerts about another's
                 key='line-%s-%s' % (line, host or 'local'), every=6 * 3600)
 
@@ -647,8 +649,8 @@ def watchdog(s):
         if ok is not None:
             # A core that keeps crashing but comes back each time: every 6 hours is enough (it was hourly, all
             # night). One that does not come back is told every hour.
-            notify.send('%s was down; restart %s / %s 挂了，已%s' % (unit, 'worked' if ok else 'FAILED', unit,
-                                                                 '自动重启' if ok else '重启失败，请登录面板体检'),
+            notify.send(notify.say('%s was down; restart %s' % (unit, 'worked' if ok else 'FAILED, run the health check'),
+                                   '%s 停止运行，%s' % (unit, '已自动重启' if ok else '重启失败，请到面板体检')),
                         key=('down-' if ok else 'down-failed-') + unit, every=6 * 3600 if ok else 3600)
     if paths.LIVE and s.get('hy2_enabled') and s.get('hy2_hop') and shutil.which('nft'):
         with cores._apply_lock:
@@ -734,9 +736,10 @@ def device_limits(s, online=None, now=None, elsewhere=None):
                 continue                        # turned off meanwhile (by an admin, say): leave it so
             log('paused %s for 10 minutes: %d devices, limit %d' % (u['name'], n, u['max_ips']))
             changed = True
-        notify.send('%s: %d devices online (limit %d)%s / %s 同时在线 %d 台设备（上限 %d）%s' % (
-            u['name'], n, u['max_ips'], ', paused 10 min' if s['ip_limit_pause'] else '',
-            u['name'], n, u['max_ips'], '，暂停 10 分钟' if s['ip_limit_pause'] else '') + seen,
+        notify.send(notify.say('%s: %d devices online (limit %d)%s' % (
+            u['name'], n, u['max_ips'], ', paused 10 min' if s['ip_limit_pause'] else ''),
+            '%s 同时在线 %d 台设备（上限 %d）%s' % (
+            u['name'], n, u['max_ips'], '，暂停 10 分钟' if s['ip_limit_pause'] else '')) + seen,
             # warnings only: the same account over its limit all day was told every hour; once a day now
             key='dev-%d' % u['id'], every=6 * 3600 if s['ip_limit_pause'] else 86400)
     return changed
@@ -844,7 +847,7 @@ def tg_status(s):
     used = (sm.get('rx', 0) + sm.get('tx', 0)) / (1 << 30)
     lines = [
         ' · '.join(svc),
-        ('在线 %d 人 / 共 %d 个使用者（停用 %d）' if zh else 'Online %d / %d users (%d paused)') % (
+        ('在线 %d 人 / 共 %d 个用户（停用 %d）' if zh else 'Online %d / %d users (%d paused)') % (
             len(on), len(users), sum(1 for u in users if not u['enabled'])),
         ('内存 %d%% · 负载 %.2f · 已运行 %d 天' if zh else 'Memory %d%% · load %.2f · up %d days') % (
             h['mem_used'] * 100 / h['mem_total'] if h.get('mem_total') else 0, h.get('load') or 0, (h.get('uptime') or 0) // 86400),
@@ -862,7 +865,7 @@ def tg_users(s, name=''):
     if name:
         u = next((x for x in users if x['name'].lower() == name.lower()), None)
         if not u:
-            return '没有这个使用者' if zh else 'No such user'
+            return '没有这个用户' if zh else 'No such user'
         users = [u]
     now = time.time()
     users.sort(key=lambda u: -(u['used_up'] + u['used_down']))
@@ -877,7 +880,7 @@ def tg_users(s, name=''):
             quota = '不限' if zh else 'unlimited'
         exp = clock.date_of(u['expire_at']) or ('永久' if zh else 'never')
         out.append('%s %s  %.2f GB / %s  %s %s' % (state, u['name'], used, quota, '到期' if zh else 'until', exp))
-    return '\n'.join(out) or ('还没有使用者' if zh else 'No users yet')
+    return '\n'.join(out) or ('还没有用户' if zh else 'No users yet')
 
 
 def tg_command(text):
@@ -937,8 +940,40 @@ def tg_command(text):
         return ('⚠️ 没能开始升级（%s），请在面板「体检与维护」查看' % why) if zh else ('⚠️ Upgrade did not start (%s); see the panel' % why)
     if cmd == '/ai':
         return ai_text(aicheck.run())
-    return ('可用命令：\n/status 服务器状态\n/users 使用者用量\n/user 名字 某个人的详情\n/expiring 快到期或快用完的账号\n/doctor 一键体检\n/fix 自动修复体检发现的问题\n/upgrade 升级到最新版\n/ai AI 可用性检测\n/backup 发送备份' if zh else
+    return ('可用命令：\n/status 服务器状态\n/users 用户用量\n/user 名字 某个人的详情\n/expiring 快到期或快用完的账号\n/doctor 一键体检\n/fix 自动修复体检发现的问题\n/upgrade 升级到最新版\n/ai AI 可用性检测\n/backup 发送备份' if zh else
             'Commands:\n/status server status\n/users usage per user\n/user NAME one user\n/expiring accounts ending or running out soon\n/doctor health check\n/fix repair what the health check found\n/upgrade install the newest version\n/ai AI availability\n/backup send a backup')
+
+
+def tg_press(data):
+    """A button under one of our Telegram messages: approve or decline a member's request for more data.
+    Pressing twice (or after it was decided in the panel) changes nothing and says so."""
+    m = re.fullmatch(r'req:(\d{1,12}):([ar])', str(data or ''))
+    if not m:
+        return ''
+    zh = db.settings()['language'] != 'en'
+    rid, approve = int(m.group(1)), m.group(2) == 'a'
+    req = db.request_by_id(rid)
+    if not req or req['status'] != 'pending':
+        return '这条申请已经处理过了' if zh else 'This request was already decided'
+    if not db.user(req['user_id']):
+        return '这个账号已经删除了' if zh else 'That account was deleted'
+    try:
+        members.decide(rid, approve)
+    except members.Refused:
+        return '这条申请已经处理过了' if zh else 'This request was already decided'
+    # Decided and committed: what follows only applies it sooner (the scheduler does it within a minute anyway),
+    # so a failure there must not make the message say the press failed.
+    try:
+        if approve:
+            forget_quota_alerts(req['user_id'])     # more quota: running out again is told again
+        enforce()
+        from . import web
+        web.apply_async()
+    except Exception as e:
+        log('after a Telegram decision: %s' % e)
+    if approve:
+        return ('已批准，加了 %g GB（本期有效）' % req['add_gb']) if zh else ('Approved: +%g GB for this period' % req['add_gb'])
+    return '已拒绝' if zh else 'Declined'
 
 
 def ai_text(res):
@@ -964,7 +999,7 @@ def ai_recheck(s, log=print):
     diff = aicheck.changed(old, new)
     if diff:
         log('AI availability changed: ' + '; '.join(diff))
-        notify.send('AI 可用性有变化 / AI availability changed\n' + '\n'.join(diff) + '\n' + aicheck.summary(new),
+        notify.send(notify.say('AI availability changed', 'AI 可用性有变化') + '\n' + '\n'.join(diff) + '\n' + aicheck.summary(new),
                     key='aicheck', every=3600, s=s)
     return new
 
@@ -1022,17 +1057,19 @@ class IpWatch:
             # a joined server: the main server reaches it at the address in its join code, the old IP, and this
             # server cannot reach the main one. Pasting the new join code there updates it in place (accounts and
             # counts stay, see cluster._move_server); until then it stops syncing.
-            text = ('IP changed %s -> %s. The main server still uses the old address: copy this server\'s join code '
-                    '(Servers page here) and add it on the main server; it updates the address and keeps the '
-                    'accounts. / 服务器 IP 变了（%s → %s）。主服务器还在连旧地址：在这台面板「服务器」页复制加入码，'
-                    '到主服务器上再添加一次即可，会直接改成新地址，账号和流量都保留。' % (host, now, host, now))
+            text = notify.say('IP changed %s -> %s. The main server still uses the old address: copy this server\'s '
+                              'join code (Servers page here) and add it on the main server; it updates the address and '
+                              'keeps the accounts.' % (host, now),
+                              '服务器 IP 变了（%s → %s）。主服务器还在连旧地址：在这台面板「多服务器」页复制加入码，'
+                              '到主服务器上再添加一次即可，会直接改成新地址，账号和流量都保留。' % (host, now))
         else:
             # the subscription links themselves name the old IP: apps cannot fetch the new subscription at all
-            text = ('IP changed %s -> %s. Subscriptions now use it, but every subscription link and member page link '
-                    'still names the old IP, so apps cannot fetch the update: send everyone their new link (Users page). '
-                    'A domain avoids this. / 服务器 IP 变了（%s → %s），订阅内容已改成新地址。但大家手里的订阅链接和会员页'
-                    '地址写的还是旧 IP，软件拉不到新订阅：要把新链接重新发给每个人（面板「用户」页复制）。用域名就不会这样。'
-                    % (host, now, host, now))
+            text = notify.say('IP changed %s -> %s. Subscriptions now use it, but every subscription link and member '
+                              'page link still names the old IP, so apps cannot fetch the update: send everyone their '
+                              'new link (Users page). A domain avoids this.' % (host, now),
+                              '服务器 IP 变了（%s → %s），订阅内容已改成新地址。但大家手里的订阅链接和会员中心'
+                              '地址写的还是旧 IP，软件拉不到新订阅：要把新链接重新发给每个人（面板「用户」页复制）。'
+                              '用域名就不会这样。' % (host, now))
         notify.send(text, key='ip-' + now, every=86400)
         self.seen = None
         return now
@@ -1040,7 +1077,8 @@ class IpWatch:
 
 def send_backup(name, s):
     with open(name, 'rb') as f:
-        return notify.send_file(os.path.basename(name), f.read(), 'daily backup / 每日备份（含密钥，请妥善保存）', s=s)
+        return notify.send_file(os.path.basename(name), f.read(), notify.say('Daily backup (contains keys, keep it private)',
+                                                                    '每日备份（含密钥，请妥善保存）'), s=s)
 
 
 class Scheduler:
@@ -1249,9 +1287,10 @@ class Scheduler:
         except (OSError, ValueError):
             return            # GitHub out of reach: tried again in 12 hours, the panel keeps the last answer
         if upgrade.newer(st.get('latest')) and not db.settings().get('auto_upgrade'):
-            notify.send('vps2vpn %s is available (this server: %s). Panel > Health & maintenance > Upgrade. / '
-                        'vps2vpn 有新版本 %s（这台是 %s）。在面板「体检与维护」点「一键升级」即可。'
-                        % (st['latest'], upgrade.VERSION, st['latest'], upgrade.VERSION),
+            notify.send(notify.say('vps2vpn %s is available (this server: %s). Panel > Health & upkeep > Upgrade, or send /upgrade.'
+                                   % (st['latest'], upgrade.VERSION),
+                                   'vps2vpn 有新版本 %s（这台是 %s）。在面板「体检与维护」点击「一键升级」，或发送 /upgrade。'
+                                   % (st['latest'], upgrade.VERSION)),
                         key='upgrade-available-' + st['latest'], every=30 * 86400)
 
     def auto_upgrade(self, s):
@@ -1279,8 +1318,8 @@ class Scheduler:
             log('clock could not be corrected: %s' % e)
             after = off
         if after is not None and abs(after) > system.CLOCK_TOLERANCE:
-            notify.send('server clock is %+.0f s off and could not be corrected / 服务器时间差了 %+.0f 秒，'
-                        '没能自动校准，请在面板体检里查看' % (after, after), key='clock', every=86400)
+            notify.send(notify.say('The server clock is %+.0f s off and could not be corrected; see the health check' % after,
+                                   '服务器时间差了 %+.0f 秒，没能自动校准，请到面板体检查看' % after), key='clock', every=86400)
 
     def dns_check(self, s):
         if cores.dns_drift(s):
@@ -1303,7 +1342,8 @@ class Scheduler:
             # certificate (port 80 closed from the start) stays quiet: the panel shows that.
             trusted = certs.trusted(cert_host)
             if (not certs.acme_valid(warn_hours) if trusted else os.path.exists(paths.ACME_CRT)):
-                notify.send('certificate renewal failing: %s / 证书续期失败' % res[:200], key='cert', every=86400)
+                notify.send(notify.say('Certificate renewal failing: %s' % res[:200], '证书续期失败：%s' % res[:200]),
+                            key='cert', every=86400)
         elif res == 'ok':
             db.set_settings(cert_status='ok')
         if certs.current(cert_host) != before:
@@ -1340,7 +1380,7 @@ class Scheduler:
         global HISTORY
         HISTORY = History()
         self._threads = [
-            threading.Thread(target=notify.bot_loop, args=(self.stop, tg_command, log), daemon=True, name='tg-bot'),
+            threading.Thread(target=notify.bot_loop, args=(self.stop, tg_command, log, tg_press), daemon=True, name='tg-bot'),
             threading.Thread(target=self.run, daemon=True, name='jobs'),
             threading.Thread(target=self.tuic_sampler, daemon=True, name='tuic-meter'),
             threading.Thread(target=cluster.loop, args=(self.stop, log), daemon=True, name='servers'),

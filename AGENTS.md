@@ -45,4 +45,4 @@ pipx run ruff==0.16.9 check .                  # 静态检查（ruff.toml：未�
 
 子类继承一个带测试的类（比如 `ta.AdminWeb`）时，要在类后面把父类的测试关掉（见 `tests/test_logic_hunt_1203.py` 结尾），不然父类的测试会再跑一遍。
 
-在 Windows 上要先设 `PYTHONIOENCODING=utf-8` 和 `V2V_TEST_BASH=<Git 自带的 bash.exe>`。各发行版容器里的安装、卸载只在 CI 里跑。
+在 Windows 上要先设 `PYTHONIOENCODING=utf-8` 和 `V2V_TEST_BASH=<Git 自带的 bash.exe>`。各发行版容器里的安装、卸载只在 CI 里跑：推到 main、打 tag、手动运行时都跑；推到其他分支时，只有分支相对 main 改了 `install.sh`、`tests/container_install.sh`、`test.yml` 或 `vps2vpn/` 下的 `__init__`、`__main__`、`upgrade`、`system`、`paths` 才跑（省 runner 名额）。单发行版的 `install` 每次都跑。

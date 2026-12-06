@@ -240,7 +240,7 @@ class MemberQrAndRequests(tm.Server):
         st, d = self.j('POST', self.base + 'api/request', {'add_gb': '10' + nl * 3, 'reason': 'more'})
         self.assertEqual(st, 200, d)
         self.assertEqual(len(sent), 1)
-        self.assertIn('+10 GB', sent[0])
+        self.assertIn('申请增加 10 GB', sent[0])
         self.assertNotIn(nl, sent[0])
 
 

@@ -187,6 +187,58 @@ class TelegramCommands(tu.Base):
         self.assertEqual(sent[0]['chat_id'], '42')
         self.assertEqual(calls[1][1]['offset'], 2)                       # old update acknowledged, not answered
 
+    def test_request_buttons_only_from_the_owner_and_only_once(self):
+        db.set_settings(tg_token='1:x', tg_chat='42', tg_verified=True, setup_done=True, tg_bot=True)
+        uid = db.add_user('bea', 10, used_down=12 * GIB, enabled=0, disabled_reason='quota')
+        rid = db.add_request(uid, 5, 'exams')
+        stop = threading.Event()
+        press = lambda frm, chat_type='private', data='req:%d:a' % rid: {'id': 'q%d' % frm, 'data': data, 'from': {'id': frm},
+            'message': {'message_id': 5, 'text': 'bea asks', 'chat': {'id': 42, 'type': chat_type}}}
+        batches = [{'result': []},                                                   # priming
+                   {'result': [{'update_id': 2, 'callback_query': press(7)},          # a stranger
+                               {'update_id': 3, 'callback_query': press(9, 'group')},
+                               {'update_id': 4, 'callback_query': press(42)},         # the owner
+                               {'update_id': 5, 'callback_query': press(42)}]}]       # pressed twice
+        calls = []
+
+        def fake_call(token, method, params=None, timeout=10):
+            calls.append((method, dict(params or {})))
+            if method == 'getUpdates':
+                if not batches:
+                    stop.set()
+                    return {'result': []}
+                return batches.pop(0)
+            return {'ok': True}
+        real, enforce = notify._call, jobs.enforce
+        notify._call, jobs.enforce = fake_call, lambda *a, **k: None
+        try:
+            notify.bot_loop(stop, lambda text: '', lambda m: None, jobs.tg_press)
+        finally:
+            notify._call, jobs.enforce = real, enforce
+        self.assertIn('callback_query', calls[0][1]['allowed_updates'])
+        answers = [p['text'] for m, p in calls if m == 'answerCallbackQuery']
+        self.assertEqual(len(answers), 2)                                  # strangers get nothing
+        self.assertIn('5 GB', answers[0])
+        self.assertIn('已经处理过', answers[1])
+        self.assertEqual(db.request_by_id(rid)['status'], 'approved')
+        u = db.user(uid)
+        self.assertEqual((u['extra_gb'], u['enabled']), (5, 1))            # 15 GB now cover the 12 used
+        self.assertEqual(jobs.tg_press('req:x:a'), '')                     # not ours: no answer
+
+    def test_buttons_only_while_the_command_bot_runs(self):
+        db.set_settings(tg_token='1:x', tg_chat='42', tg_verified=True, tg_bot=False)
+        sent = []
+        real = notify._call
+        notify._call = lambda token, method, params=None, timeout=10: (sent.append(params), {'ok': True})[1]
+        try:
+            notify.send('a', buttons=[[('Approve', 'req:1:a')]])
+            db.set_settings(tg_bot=True)
+            notify.send('b', buttons=[[('Approve', 'req:1:a')]])
+        finally:
+            notify._call = real
+        self.assertNotIn('reply_markup', sent[0])
+        self.assertEqual(json.loads(sent[1]['reply_markup'])['inline_keyboard'][0][0]['callback_data'], 'req:1:a')
+
     def test_day_scale_reminder_is_not_repeated_after_a_restart(self):
         db.set_settings(tg_token='1:x', tg_chat='42', tg_verified=True)
         sent = []
