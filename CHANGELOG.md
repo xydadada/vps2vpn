@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Panel upgrades check a signature.** The release workflow signs each source tarball with the server release key (Ed25519, a repository secret) and attaches `vps2vpn-<tag>.tar.gz.sig`. Upgrades from the panel, Telegram `/upgrade`, `vps2vpn upgrade`, automatic upgrades and upgrades asked for by the main server install a release only when that signature matches the key built into the running panel, on top of the SHA256 check; a release without its signed tarball is not offered until it has one. The client's update key is not used for this.
+  **面板升级要验签名。** 发版 workflow 用服务端发布密钥（Ed25519，存在仓库 Secret 里）给源码包签名，附上 `vps2vpn-<tag>.tar.gz.sig`。面板一键升级、Telegram `/upgrade`、`vps2vpn upgrade`、自动升级和主服务器让子服务器升级，除了核对 SHA256，还要签名对得上面板里内置的公钥才安装；还没附上签名包的版本先不提示升级。客户端的更新密钥不用在这里。
+
 ## 0.2.56
 
 - **Upgrade from the panel.** The panel checks GitHub twice a day for a new release, shows it on the overview and tells you on Telegram once per version. Health & upkeep → Version & upgrades → "Upgrade to X": the release tarball is checked against its SHA256 like the one-line installer does, a backup is made, and install.sh runs in its own systemd unit (so it outlives the panel it restarts); a new version that does not start is rolled back by install.sh as before. The result (with the installer's log when it failed) shows on the page and on Telegram. Optional "Automatic upgrades" install new releases in the day's quietest hour, measured from the last day's traffic; a version that failed once is not retried by itself. Also `/upgrade` on Telegram and `vps2vpn upgrade`.

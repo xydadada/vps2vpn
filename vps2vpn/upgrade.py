@@ -2,8 +2,9 @@
 
 check() asks GitHub for the newest published release (twice a day, or when the owner presses "Check for
 updates"). start() downloads that release's source tarball, checks it against the release's .sha256 file (the
-same check the one-line installer makes), unpacks it under /var/lib/vps2vpn/upgrade-work and runs its
-install.sh in a transient systemd unit, so the installer outlives the panel it restarts. install.sh does the
+same check the one-line installer makes) and its .sig (the server release key's Ed25519 signature, made by the
+release workflow: a file swapped on GitHub without that key is refused), unpacks it under
+/var/lib/vps2vpn/upgrade-work and runs its install.sh in a transient systemd unit, so the installer outlives the panel it restarts. install.sh does the
 rest exactly as it does on the command line: a snapshot of the database and the code first, and the previous
 version put back by itself when the new one does not start.
 
@@ -22,7 +23,7 @@ import threading
 import time
 import urllib.request
 
-from . import VERSION, netio, paths, system
+from . import VERSION, clientsync, netio, paths, system
 
 REPO = 'xydadada/vps2vpn'
 API = 'https://api.github.com/repos/%s/releases/latest' % REPO
@@ -31,6 +32,11 @@ STATE = paths.VAR + '/upgrade-state.json'
 LOG = paths.VAR + '/upgrade.log'
 WORK = paths.VAR + '/upgrade-work'
 CHECK_EVERY = 12 * 3600
+# The server release key: the release workflow signs each source tarball with its private half (the repository
+# secret SERVER_RELEASE_SIGNING_KEY, made with tools/new_release_key.sh). Changing it means servers running a
+# version with the old key cannot upgrade from the panel to a release signed with the new one: keep the key.
+PUBLIC_KEY = b''   # TODO: the public half from tools/new_release_key.sh; empty refuses every upgrade
+MAX_SIG = 4096
 MAX_TARBALL = 32 << 20               # the source tarball is well under 1 MB; anything this big is not ours
 MAX_RUN = 30 * 60                    # an installer still running after this long is reported as stuck
 TAG_RE = re.compile(r'v(\d+(?:\.\d+){1,3})')
@@ -95,10 +101,41 @@ def _check(log):
     url = str(rel.get('html_url') or '')
     if not url.startswith('https://github.com/%s/releases/' % REPO):
         url = 'https://github.com/%s/releases/latest' % REPO
-    st = save(latest=m.group(1), tag=m.group(0), notes_url=url, checked_at=int(time.time()), check_error=None)
+    if not _complete(rel, m.group(0)):
+        # The release exists but its signed tarball is not attached (yet: the release workflow adds it a few
+        # minutes after the tag, or it failed). Not offered until it is, so no upgrade fails on a missing file.
+        if newer(m.group(1)):
+            log('vps2vpn %s is published without its signed tarball yet; not offered until it has one' % m.group(1))
+        return save(unsigned=m.group(1), checked_at=int(time.time()), check_error=None)
+    st = save(latest=m.group(1), tag=m.group(0), notes_url=url, checked_at=int(time.time()), check_error=None,
+              unsigned=None)
     if newer(st['latest']):
         log('vps2vpn %s is available (this server runs %s)' % (st['latest'], VERSION))
     return st
+
+
+def _complete(rel, tag):
+    """Whether release `rel` carries the tarball, its checksum and its signature."""
+    name = 'vps2vpn-%s.tar.gz' % tag
+    have = {str(a.get('name')) for a in rel.get('assets') or () if isinstance(a, dict)}
+    return {name, name + '.sha256', name + '.sig'} <= have
+
+
+def signature_ok(name, data, sig_text, public=None):
+    """Whether sig_text is the release key's signature for the file `name` holding `data`. The statement signed
+    is the client's (vps2vpn-update-v1, name, sha256, size); the name keeps a server tarball's signature from
+    passing for any other file."""
+    import base64
+    import binascii
+    public = PUBLIC_KEY if public is None else public
+    if len(public) != 32:
+        return False                     # no key built in: nothing passes (never the client's key instead)
+    try:
+        sig = base64.b64decode(sig_text.strip(), validate=True)
+    except (binascii.Error, ValueError):
+        return False
+    return clientsync.ed25519_verify(public, clientsync.statement(name, hashlib.sha256(data).hexdigest(),
+                                                                  len(data)), sig)
 
 
 def running(st=None):
@@ -166,6 +203,9 @@ def prepare(tag, work=WORK, get=_get):
             break
     if not want or want != got:
         raise ValueError('checksum mismatch for %s (expected %s, got %s)' % (name, want or 'nothing', got))
+    sig = get(DOWNLOAD % (REPO, tag, name + '.sig'), MAX_SIG, accept='application/octet-stream')
+    if not signature_ok(name, data, sig.decode('ascii', 'replace')):
+        raise ValueError('signature check failed for %s: not signed with the release key, not installed' % name)
     tgz = os.path.join(work, name)
     with open(tgz, 'wb') as f:
         f.write(data)
