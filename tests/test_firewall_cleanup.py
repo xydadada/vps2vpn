@@ -19,6 +19,8 @@ from tests.test_deploy import INSTALL_SH, TEST_BASH, _posix
 from tests.test_deploy_review import SETTINGS
 from vps2vpn import db, paths, system
 
+PW = {'X-V2V-Password': 'adminpassword'}     # a restore asks for the admin password again
+
 
 class FakeUfw:
     def __init__(self, rules=None, can_list=True):
@@ -178,7 +180,7 @@ class RestoreOpensPorts(tf.MemberWeb):
         data['settings']['tuic_port'] = 31999
         seen = []
         with mock.patch.object(system, 'open_firewall', side_effect=lambda s, **kw: seen.append(s['tuic_port']) or []):
-            st, body, _ = self.req('POST', '/adm/api/restore', data)
+            st, body, _ = self.req('POST', '/adm/api/restore', data, headers=PW)
         self.assertEqual(st, 200, body)
         self.assertIn(31999, seen)
 

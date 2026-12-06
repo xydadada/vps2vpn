@@ -133,7 +133,7 @@ const T = {
     exp_first_days: '首次使用后多少天到期', exp_waiting: '首用后', r_devices: '设备超限', dev_limit: '设备上限', reset_on: '每月 {d} 号重置', srv_pause: '暂停这台（上面的账号全部停用）', srv_resume: '恢复这台', no_match: '没有符合条件的用户。',
     sec: '登录安全', totp: '两步验证（2FA）', totp_tip: '开启后，登录时除了密码，还要输入手机验证器 App（Google Authenticator、Microsoft Authenticator、1Password 等）里的 6 位数字。即使密码泄露，他人也无法登录。',
     totp_on: '已开启', totp_off: '未开启', totp_enable: '开启两步验证', totp_disable: '关闭两步验证', totp_scan: '① 用验证器 App 扫码（或手动输入下面的密钥）　② 填入 App 显示的 6 位数字',
-    totp_code: '6 位验证码', totp_need: '请输入验证器 App 里的 6 位数字', totp_pw: '输入管理员密码确认关闭', totp_confirm: '确认开启',
+    totp_code: '6 位验证码', totp_need: '请输入验证器 App 里的 6 位数字', totp_pw: '输入管理员密码确认关闭', pw_again: '为了安全，请再输入一次管理员密码', totp_confirm: '确认开启',
     logins: '最近登录', login_ok: '登录成功', login_fail: '密码错误', login_fail2fa: '验证码错误', sessions: '已登录的设备', logout_others: '退出其他所有设备', no_logins: '还没有记录。',
     routing_custom: '自定义分流', routing_tip: '每行一个域名，自动包含子域名（写 example.com 就包括 www.example.com）。优先级：屏蔽 > 直连 > 走代理，都排在内置规则之前。保存后，App 下次更新订阅时生效。',
     c_direct: '直连（不走代理）', c_proxy: '走代理', c_block: '屏蔽（拒绝连接）', ip_limit_pause: '设备超过上限时暂停 10 分钟（关掉则只提醒）',
@@ -283,7 +283,7 @@ const T = {
     exp_first_days: 'Days after first use', exp_waiting: 'after first use', r_devices: 'too many devices', dev_limit: 'Device limit', reset_on: 'resets on day {d}', srv_pause: 'Pause this server (every account on it is switched off)', srv_resume: 'Resume this server', no_match: 'No users match.',
     sec: 'Sign-in security', totp: 'Two-step verification (2FA)', totp_tip: 'When on, signing in also needs the 6-digit code from an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password …). A leaked password alone is not enough.',
     totp_on: 'on', totp_off: 'off', totp_enable: 'Turn on 2FA', totp_disable: 'Turn off 2FA', totp_scan: '1) Scan with your authenticator app (or type the key below)  2) Enter the 6-digit code it shows',
-    totp_code: '6-digit code', totp_need: 'Enter the 6-digit code from your authenticator app', totp_pw: 'Enter the admin password to turn it off', totp_confirm: 'Turn on',
+    totp_code: '6-digit code', totp_need: 'Enter the 6-digit code from your authenticator app', totp_pw: 'Enter the admin password to turn it off', pw_again: 'For safety, enter the admin password again', totp_confirm: 'Turn on',
     logins: 'Recent sign-ins', login_ok: 'signed in', login_fail: 'wrong password', login_fail2fa: 'wrong code', sessions: 'Signed-in devices', logout_others: 'Sign out all other devices', no_logins: 'Nothing recorded yet.',
     routing_custom: 'Custom routing', routing_tip: 'One domain per line; subdomains are included (example.com covers www.example.com). Block wins over direct, direct over proxy, and all of them come before the built-in rules. Apps pick changes up on their next subscription update.',
     c_direct: 'Direct (no proxy)', c_proxy: 'Through the proxy', c_block: 'Block', ip_limit_pause: 'Pause for 10 minutes when over the device limit (off = warn only)',
@@ -321,8 +321,10 @@ async function api(path, body, opts = {}) {
   let r;
   try {
     r = await fetch('api/' + path, body === undefined ? {credentials: 'same-origin', cache: 'no-store'} : {
-      method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json', 'X-V2V': '1'}, body: JSON.stringify(body)});
+      method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      headers: Object.assign({'Content-Type': 'application/json', 'X-V2V': '1'}, opts.headers || {}), body: JSON.stringify(body)});
   } catch (e) { throw Error(KT.net); }
+  if (opts.blob && r.ok) return r.blob();
   let j = {};
   try { j = await r.json(); } catch (e) { /* empty */ }
   if (r.status === 401 && !opts.quiet) { if (session === S.sessionSeq) renderLogin(); throw Error('login'); }
@@ -330,6 +332,8 @@ async function api(path, body, opts = {}) {
   return j;
 }
 const err = e => { if (e.message !== 'login') toast(e.message, 'err'); };
+// the admin password again, for a backup or a restore (a stolen session alone must not do either)
+const askPassword = title => modal({title, text: t('pw_again'), input: true, type: 'password', confirm: title});
 function dur(s) {
   if (s == null) return '—';
   const d = Math.floor(s / 86400), hh = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
@@ -1794,10 +1798,24 @@ function drawSystem() {
     try {
       if (!await confirmBox(t('q_restore'), t('confirm_restore'), {danger: true, confirm: t('restore')})) return;
       const body = JSON.parse(await f.text());
-      if (!current()) return;
-      await api('restore', body); if (!current()) return; toast(t('restore_ok')); await renderShell();
+      const pw = await askPassword(t('restore'));
+      if (pw == null || !current()) return;
+      await api('restore', body, {headers: {'X-V2V-Password': encodeURIComponent(pw)}}); if (!current()) return; toast(t('restore_ok')); await renderShell();
     } catch (er) { if (current()) err(er); }
     finally { restore.value = ''; }
+  };
+  const backupBtn = h('button', {class: 'btn'}, icon('arrowDown'), t('download_backup'));
+  backupBtn.onclick = async () => {
+    const pw = await askPassword(t('download_backup'));
+    if (pw == null || !current()) return;
+    backupBtn.disabled = true;
+    try {
+      const blob = await api('backup', {password: pw}, {blob: true});
+      if (!current()) return;
+      const n = new Date(), a = h('a', {href: URL.createObjectURL(blob),
+        download: 'vps2vpn-backup-' + localDate(n).replace(/-/g, '') + '-' + pad2(n.getHours()) + pad2(n.getMinutes()) + '.json'});
+      document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    } catch (e) { if (current()) err(e); } finally { backupBtn.disabled = false; }
   };
   const rulesBtn = h('button', {class: 'btn sm'}, icon('refresh'), t('rules_refresh'));
   rulesBtn.onclick = async () => { if (!current()) return; rulesBtn.disabled = true; try { await api('rules-refresh', {}); if (current()) toast('…'); } catch (e) { if (current()) err(e); } finally { rulesBtn.disabled = false; } };
@@ -1822,7 +1840,7 @@ function drawSystem() {
       panel(t('change_pw'), null, null, h('div', {class: 'stack'}, field(t('username'), pw.user), field(t('old_pw'), pw.old), field(t('new_pw'), pw.nw),
         h('div', null, pwBtn))),
       panel(t('backup'), null, null, h('p', {class: 'muted', style: 'margin:0 0 12px;font-size:12.5px;line-height:1.8'}, t('backup_tip')),
-        h('div', {class: 'act-grid'}, h('a', {class: 'btn', href: 'api/backup'}, icon('arrowDown'), t('download_backup')),
+        h('div', {class: 'act-grid'}, backupBtn,
           h('label', {class: 'btn'}, icon('arrowUp'), t('restore'), restore)))),
     panel(t('logs'), [t('rules_age') + ' ' + (d.rules_age == null ? '—' : dur(d.rules_age) + (L === 'zh' ? '' : ' ') + t('ago')), t('version') + ' ' + d.version, d.os].filter(Boolean).join(' · '),
       h('div', {style: 'display:flex;flex-wrap:wrap;gap:8px'}, rulesBtn, restartBtn),   // the English labels need two rows on a phone
