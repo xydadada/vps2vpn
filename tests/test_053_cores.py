@@ -1,6 +1,5 @@
 """Regression tests for cores, jobs, cluster, aicheck, abuse, and system fixes."""
 import argparse
-import copy
 import datetime
 import io
 import json

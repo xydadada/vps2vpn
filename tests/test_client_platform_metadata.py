@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tests import test_unit as tu  # isolate package paths before importing web
+from tests import test_unit as tu  # noqa: F401  isolate package paths before importing web
 from vps2vpn import paths, web
 
 

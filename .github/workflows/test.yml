@@ -42,7 +42,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Lint shell scripts
-        run: shellcheck -S warning install.sh deploy-mac.command tests/vps_acceptance.sh tests/container_install.sh
+        run: shellcheck -S warning install.sh deploy-mac.command tests/vps_acceptance.sh tests/container_install.sh tools/protocol-lab/net.sh
+      - name: Lint Python (ruff.toml)
+        run: pipx run ruff==0.16.9 check --output-format github .
       - name: Lint panel scripts
         run: node --check vps2vpn/static/app.js && node --check vps2vpn/static/kit.js && node --check vps2vpn/static/member.js
       - name: PowerShell deployer parses and builds its window
