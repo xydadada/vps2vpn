@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.57
+
+0.2.56 was prepared but never tagged, so this is the first release since 0.2.55 and carries both sections: what is new since 0.2.56 was written up (below) and the 0.2.56 section after it (panel upgrades, Fix buttons, measured clock). A server on 0.2.55 or older upgrades once with the install command; from 0.2.57 on, upgrades can be done from the panel.
+0.2.56 准备好了但没有单独发布，所以这是 0.2.55 之后的第一个正式版，包含下面两部分：0.2.56 写好之后新增的内容，以及后面 0.2.56 一节（面板一键升级、自动修复、时间实测）。0.2.55 及更早的服务器要运行一次安装命令升级，从 0.2.57 起就可以在面板里升级。
 
 - **Lessons from moving an older panel's users onto vps2vpn (2026-12-05).**
   - New servers put their country's flag in front of server names (where the server measured its own address to be), so "新加坡" and "新加坡2" are told apart at a glance in any app. Servers installed before keep their names (Clash apps remember the picked node by name) and can turn flags on in Settings > Routing. A name that already has a flag keeps it.
@@ -48,6 +51,8 @@
   **升级不再把所有人断开。** 以前每次升级最后都会重启三个内核，在线的人全部断一下，哪怕他们用的东西根本没变。现在只重启程序、systemd 服务文件或生成的配置有变化的内核（以及没在运行的内核）。升级时换了证书或网络调优、体检里的「重装」修复、重装同一版本，仍然全部重启。新增 `vps2vpn apply --restart xray,tuic`：除了有变化的，再额外重启指定的内核。
 - **Panel upgrades check a signature.** The release workflow signs each source tarball with the server release key (Ed25519, a repository secret) and attaches `vps2vpn-<tag>.tar.gz.sig`. Upgrades from the panel, Telegram `/upgrade`, `vps2vpn upgrade`, automatic upgrades and upgrades asked for by the main server install a release only when that signature matches the key built into the running panel, on top of the SHA256 check; a release without its signed tarball is not offered until it has one. The client's update key is not used for this.
   **面板升级要验签名。** 发版 workflow 用服务端发布密钥（Ed25519，存在仓库 Secret 里）给源码包签名，附上 `vps2vpn-<tag>.tar.gz.sig`。面板一键升级、Telegram `/upgrade`、`vps2vpn upgrade`、自动升级和主服务器让子服务器升级，除了核对 SHA256，还要签名对得上面板里内置的公钥才安装；还没附上签名包的版本先不提示升级。客户端的更新密钥不用在这里。
+- **Import links for self-signed servers carry the certificate pin.** Without a trusted certificate the subscription link is plain `http://`, so a man in the middle could swap the subscription and the pin it carries on first use. The vps2vpn app's import link (panel, member center, landing page, `vps2vpn info`) now also carries `pin` and `https_url`, so an app that knows them fetches over HTTPS and trusts only that certificate. Older apps ignore both and behave as before; links with a trusted certificate are unchanged.
+  **自签名证书的服务器，导入链接带上证书指纹。** 没有受信任证书时订阅链接是明文 `http://`，第一次导入时中间人可以把订阅连同里面的指纹一起换掉。现在给 vps2vpn 客户端的导入链接（面板、会员中心、落地页、`vps2vpn info`）多带 `pin` 和 `https_url`，认识它们的客户端改用 HTTPS 下载，只认这一张证书。老客户端忽略这两个参数，行为不变；有受信任证书时链接不变。
 - **TUIC restarts no longer drop someone who is connecting.** A new TUIC account waits for a moment nobody is on TUIC before sing-box restarts (#355). One reading could miss a connection being opened, so a restart could still cut someone off (#384). Now a connection the 2-second sampler saw in the last 30 s also counts; the 10-minute upper limit is unchanged.
   **TUIC 重启不再断掉正在连接的人。** 新加的 TUIC 账号要等到没人用 TUIC 时才重启 sing-box（#355），但只看一次可能漏掉刚开始建立的连接，重启还是会把人断开（#384）。现在过去 30 秒内每 2 秒一次的采样里看到过连接，也算有人在用；最多等 10 分钟不变。
 - **Joined servers are synced at the same time.** One joined server that did not answer used to hold every server after it for up to 15 s each; now up to 8 are asked at once. Answers are still applied one by one, in list order.
@@ -63,7 +68,7 @@
 - Arch: packages are installed with `pacman -Syu` (a bare `-Sy` is the partial upgrade Arch does not support). The install test now also runs on Debian 13, Ubuntu 26.04, AlmaLinux 10, Fedora 43, openSUSE Leap 15.6 and Arch, and the unit tests on Python 3.14.
   Arch 上改用 `pacman -Syu` 安装软件包（只 `-Sy` 属于 Arch 不支持的局部升级）。安装测试新增 Debian 13、Ubuntu 26.04、AlmaLinux 10、Fedora 43、openSUSE Leap 15.6 和 Arch，单元测试新增 Python 3.14。
 
-## 0.2.56
+## 0.2.56 (not released on its own: shipped in 0.2.57)
 
 - **Upgrade from the panel.** The panel checks GitHub twice a day for a new release, shows it on the overview and tells you on Telegram once per version. Health & upkeep → Version & upgrades → "Upgrade to X": the release tarball is checked against its SHA256 like the one-line installer does, a backup is made, and install.sh runs in its own systemd unit (so it outlives the panel it restarts); a new version that does not start is rolled back by install.sh as before. The result (with the installer's log when it failed) shows on the page and on Telegram. Optional "Automatic upgrades" install new releases in the day's quietest hour, measured from the last day's traffic; a version that failed once is not retried by itself. Also `/upgrade` on Telegram and `vps2vpn upgrade`.
   **面板里一键升级。** 面板每天两次查 GitHub 有没有新版本，有就在总览页提示，Telegram 每个版本提醒一次。「体检与维护」→「版本与升级」→「一键升级到 X」：和一键安装命令一样核对 SHA256、先备份，再在单独的 systemd 服务里运行安装脚本（面板重启时它不会被一起停掉）；新版本起不来照旧自动退回旧版本。结果显示在页面上（失败时带安装日志），也发到 Telegram。可选「自动升级」：在每天最空闲的那个小时自动装（按最近一天的流量实测，不是写死的时间），同一个版本失败过就不再自动重试。Telegram 里也可以发 `/upgrade`，服务器上可以运行 `vps2vpn upgrade`。
