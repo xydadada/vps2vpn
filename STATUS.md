@@ -20,6 +20,7 @@
 | `wip/20261128-review-fixes` | 维护者 | #163 #164 #166 #170–#173 | 已在 0.2.53 里，可以删 |
 | `wip/20261129-*` 四个分支 | 外部 Agent | 见 PR #263 | 内容已由 #263 cherry-pick 进 main，可以删 |
 | `claude/project-thread-vfg26r` | 维护者（「傻瓜式做到极致」线程） | #378 #380 已合；0.2.56 版本号提交 | 进行中 |
+| `claude/project-thread-5ial0z` | 维护者（「服务端稳定性和性能」线程） | #384、离线 perf-review 的多服务器并行同步和数据库清理 | PR 待合 |
 | `claude/project-thread-urc2p4` | 维护者（「补齐测试和自动构建」线程） | CI 加 ruff 静态检查、dependabot（只管 Actions） | 进行中，PR 合入后可以删 |
 | 其余 `fix/*`、`docs/*`、`security/*`、`ui/*` 分支 | 未登记（多半是外部 AI） | 未知 | 没审，按下面待办的优先级逐个核对 |
 

@@ -13,6 +13,7 @@ node's panel, authenticated with the key and pinned to the node's certificate (a
 certificate is accepted as well, so routine renewals never break the link).
 """
 import base64
+import concurrent.futures
 import contextlib
 import hashlib
 import http.client
@@ -30,6 +31,7 @@ import urllib.parse
 from . import certs, db, notify, paths, secure, system, upgrade
 
 SYNC_EVERY = 60
+SYNC_PARALLEL = 8          # joined servers asked at the same time in one sync round
 UUID_RE = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 PASS_RE = re.compile(r'^[!-~]{6,128}$')   # printable ASCII, no spaces
 PIN_RE = re.compile(r'^[0-9a-fA-F]{64}$')
@@ -993,17 +995,28 @@ def _sync_all(log):
         gen = _generation[0]
         users = db.users()
         payload = {'master': s['node_name'] or 'main', 'master_id': s['install_id']}
-    # Perform network I/O outside _lock so panel edits/restores never block on slow nodes.
-    results, keys = [], {x['id']: x.get('key') for x in servers}
-    for srv in servers:
-        pushed = _pushed(srv, users)
+    # Perform network I/O outside _lock so panel edits/restores never block on slow nodes. The servers are asked
+    # at the same time: one that does not answer used to hold every server after it for up to 15 s each.
+    # Answers are still applied one by one below, in the order of the server list.
+    keys = {x['id']: x.get('key') for x in servers}
+    asks = [(srv, _pushed(srv, users)) for srv in servers]
+
+    def ask(job):
+        srv, pushed = job
         try:
             ans, got_pin = _request(srv, dict(payload, users=pushed, settled_ack=list(srv.get('settled') or []),
                                               **_upgrade_ask(srv)))
             _validate_sync_answer(ans)
-            results.append((srv['id'], srv.get('url'), ans, got_pin, None, [x['id'] for x in pushed]))
+            return srv['id'], srv.get('url'), ans, got_pin, None, [x['id'] for x in pushed]
         except SyncError as e:
-            results.append((srv['id'], srv.get('url'), None, '', e, ()))
+            return srv['id'], srv.get('url'), None, '', e, ()
+
+    if len(asks) == 1:
+        results = [ask(asks[0])]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(min(SYNC_PARALLEL, len(asks)),
+                                                   thread_name_prefix='server-sync') as pool:
+            results = list(pool.map(ask, asks))
     # Persist traffic + updated server state atomically per-server so a crash never double-counts
     # and concurrent removals/restores are never clobbered.
     alerts = []

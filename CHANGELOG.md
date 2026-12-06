@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **TUIC restarts no longer drop someone who is connecting.** A new TUIC account waits for a moment nobody is on TUIC before sing-box restarts (#355). One reading could miss a connection being opened, so a restart could still cut someone off (#384). Now a connection the 2-second sampler saw in the last 30 s also counts; the 10-minute upper limit is unchanged.
+  **TUIC 重启不再断掉正在连接的人。** 新加的 TUIC 账号要等到没人用 TUIC 时才重启 sing-box（#355），但只看一次可能漏掉刚开始建立的连接，重启还是会把人断开（#384）。现在过去 30 秒内每 2 秒一次的采样里看到过连接，也算有人在用；最多等 10 分钟不变。
+- **Joined servers are synced at the same time.** One joined server that did not answer used to hold every server after it for up to 15 s each; now up to 8 are asked at once. Answers are still applied one by one, in list order.
+  **多服务器同时同步。** 以前一台子服务器连不上，后面每一台都要多等最多 15 秒；现在最多 8 台同时问，结果仍按列表顺序逐台处理。
+- **Services keep restarting after a burst of crashes.** systemd stops restarting a service that failed 5 times in 10 s; the panel and the three cores now never give up (the panel's health check still reports it). The panel's memory: `MALLOC_ARENA_MAX=2` keeps glibc from holding a heap per request thread on small servers.
+  **服务连续崩溃后也会一直自动重启。** systemd 默认 10 秒内失败 5 次就不再重启；现在面板和三个内核都不会放弃（体检照样会报）。面板设了 `MALLOC_ARENA_MAX=2`，小内存服务器上不会每个请求线程各占一块堆内存。
+- **Daily database housekeeping.** Daily traffic rows older than 800 days are removed (the charts show at most 400), and SQLite refreshes its query statistics once a day.
+  **数据库每天整理一次。** 删掉 800 天以前的每日流量记录（图表最多显示 400 天），并让 SQLite 每天更新一次查询统计。
+
 ## 0.2.56
 
 - **Upgrade from the panel.** The panel checks GitHub twice a day for a new release, shows it on the overview and tells you on Telegram once per version. Health & upkeep → Version & upgrades → "Upgrade to X": the release tarball is checked against its SHA256 like the one-line installer does, a backup is made, and install.sh runs in its own systemd unit (so it outlives the panel it restarts); a new version that does not start is rolled back by install.sh as before. The result (with the installer's log when it failed) shows on the page and on Telegram. Optional "Automatic upgrades" install new releases in the day's quietest hour, measured from the last day's traffic; a version that failed once is not retried by itself. Also `/upgrade` on Telegram and `vps2vpn upgrade`.
