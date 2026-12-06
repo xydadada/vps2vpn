@@ -182,8 +182,8 @@ class AutoSkipsCostlyServers(tu.Base):
         sb = subscription.singbox(s, u, 'https://192.0.2.1:1')
         sb_auto = next(o for o in sb['outbounds'] if o['tag'] == g['auto'])['outbounds']
         sr = subscription.shadowrocket(s, u, 'https://192.0.2.1:1')
-        sr_auto = next(line for line in sr.splitlines() if line.startswith(g['auto'] + ' = url-test'))
-        return auto, set(costly) & set(sb_auto), 'Tokyo' in sr_auto
+        sr_auto = next(line for line in sr.splitlines() if line.startswith(g['auto'] + ' = fallback'))
+        return auto, {'Tokyo ×5'} & set(sb_auto), 'Tokyo' in sr_auto
 
     def test_auto_leaves_out_a_x5_server(self):
         auto, sb_costly, sr_costly = self._all()

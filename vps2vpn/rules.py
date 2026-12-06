@@ -55,7 +55,7 @@ OFFICE_CLOUD_DIRECT = ['office.com', 'office.net', 'office365.com', 'microsoft36
                        'icloud.com', 'icloud-content.com', 'apple-cloudkit.com', 'me.com']
 
 # AI services, kept inline so they are routed right even before the rule files are downloaded. They all go to
-# the "AI" group, which stays on one server (see subscription.ai_servers).
+# the "AI" group, which stays on one server until that server is down (see subscription.ai_failover).
 AI_SUFFIX = ['anthropic.com', 'claude.ai', 'claude.com', 'claudeusercontent.com', 'clau.de', 'openai.com',
              'chatgpt.com', 'oaistatic.com', 'oaiusercontent.com', 'sora.com', 'gemini.google.com',
              'aistudio.google.com', 'generativelanguage.googleapis.com', 'notebooklm.google.com',

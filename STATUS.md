@@ -20,7 +20,8 @@
 | `wip/20261128-review-fixes` | 维护者 | #163 #164 #166 #170–#173 | 已在 0.2.53 里，可以删 |
 | `wip/20261129-*` 四个分支 | 外部 Agent | 见 PR #263 | 内容已由 #263 cherry-pick 进 main，可以删 |
 | `claude/project-thread-vfg26r` | 维护者（「傻瓜式做到极致」线程） | #378 #380 已合；0.2.56 版本号提交 | 进行中 |
-| `claude/project-thread-wamtwf` | 维护者（「理顺产品业务逻辑」线程） | 业务逻辑审查 2026-12-06（会员中心剩余、本期加流量、Telegram 批准、子服务器本机账号） | 进行中 |
+| `claude/project-thread-wamtwf` | 维护者（「理顺产品业务逻辑」线程） | 业务逻辑审查 2026-12-06（会员中心剩余、本期加流量、Telegram 批准、子服务器本机账号）；客户端部分另开 PR | #392 合入后可以删 |
+| `claude/project-thread-c0acjq` | 维护者（「排查兼容性和分流逻辑」线程） | HISTORY R-13 服务端部分 | #390 已合，可以删 |
 | `claude/project-thread-5ial0z-upgrade-restart` | 维护者（「服务端稳定性和性能」线程） | 升级后只重启有变化的内核 | #388 已合，可以删 |
 | `claude/project-thread-5ial0z` | 维护者（「服务端稳定性和性能」线程） | #384、离线 perf-review 的多服务器并行同步和数据库清理 | #387 已合，可以删 |
 | `claude/project-thread-b1wj7s` | 维护者（「加固服务端安全」线程） | 面板升级包 Ed25519 签名（CI 签）；自签名时导入链接带指纹 | #385 已合，可以删 |
