@@ -4,9 +4,9 @@ check() asks GitHub for the newest published release (twice a day, or when the o
 updates"). start() downloads that release's source tarball, checks it against the release's .sha256 file (the
 same check the one-line installer makes) and its .sig (the server release key's Ed25519 signature, made by the
 release workflow: a file swapped on GitHub without that key is refused), unpacks it under
-/var/lib/vps2vpn/upgrade-work and runs its install.sh in a transient systemd unit, so the installer outlives the panel it restarts. install.sh does the
-rest exactly as it does on the command line: a snapshot of the database and the code first, and the previous
-version put back by itself when the new one does not start.
+/var/lib/vps2vpn/upgrade-work and runs its install.sh in a transient systemd unit, so the installer outlives the
+panel it restarts. install.sh does the rest exactly as it does on the command line: a snapshot of the database
+and the code first, and the previous version put back by itself when the new one does not start.
 
 The panel that comes up afterwards finishes the record (finish()): it reads the installer's exit status from
 the log, tells the owner on Telegram and shows the result on the maintenance page.
