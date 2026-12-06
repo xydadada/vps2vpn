@@ -3,6 +3,7 @@ and the AI result in the member API.
 
     python -m unittest tests.test_ops
 """
+import os
 import json
 import time
 import unittest
@@ -96,16 +97,16 @@ class AccountExpiry(tu.Base):
         self.assertEqual(jobs.expiry_reminders(now), [('alice', 3)])
         key, text = self.sent[-1]
         self.assertEqual(key, 'uexp3-%d-%d' % (a['id'], at(3)))
-        self.assertIn('alice expires in 3 days (2026-11-23 12:00)', text)
+        self.assertIn('alice 3 天后到期（2026-11-23 12:00）', text)
         self.assertIn('alice 3 天后到期', text)
         self.assertEqual(jobs.expiry_reminders(now + day)[0], ('alice', 3))          # same key: notify dedups
         self.assertEqual(self.sent[-1][0], key)
         self.assertEqual(jobs.expiry_reminders(now + 2 * day), [('alice', 1), ('far', 3)])
         text = [t for k, t in self.sent if k.startswith('uexp1-%d-' % a['id'])][-1]
-        self.assertIn('alice expires tomorrow', text)
+        self.assertIn('alice 明天到期', text)
         self.assertIn('明天', text)
         self.assertIn(('alice', 1), jobs.expiry_reminders(now + 3 * day - 5 * 3600))     # 10:00, ends at 12:00
-        self.assertIn('alice expires today', [t for k, t in self.sent if k.startswith('uexp1-%d-' % a['id'])][-1])
+        self.assertIn('alice 今天到期', [t for k, t in self.sent if k.startswith('uexp1-%d-' % a['id'])][-1])
         # extended: a new date is a new reminder
         db.update_user(a['id'], expire_at=at(33))
         self.assertEqual(jobs.expiry_reminders(now + 30 * day), [('alice', 3)])
@@ -427,6 +428,29 @@ class OpsWeb(tf.MemberWeb):
         self.assertEqual(self.req('GET', base + 'download/vps2vpn-rs-1.11.0-windows-amd64-setup.exe.bak')[0], 404)
 
 
+class AlertLanguage(unittest.TestCase):
+    """Telegram alerts come in the panel's language, not both languages joined in one message."""
+
+    def test_say_follows_the_panel_language(self):
+        from vps2vpn import db, notify
+        old = db.settings
+        try:
+            db.settings = lambda: {'language': 'en'}
+            self.assertEqual(notify.say('Alerts are on', '告警已开启'), 'Alerts are on')
+            db.settings = lambda: {'language': 'zh'}
+            self.assertEqual(notify.say('Alerts are on', '告警已开启'), '告警已开启')
+        finally:
+            db.settings = old
+
+    def test_no_alert_joins_two_languages(self):
+        import glob
+        import re
+        for path in glob.glob(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'vps2vpn', '*.py')):
+            src = open(path, encoding='utf-8').read()
+            for m in re.finditer(r"notify(?:\.send|_fn)\(\s*'[^']*/ [^']*'", src):
+                self.fail('%s: %s' % (os.path.basename(path), m.group(0)))
+
+
 for _name in dir(tf.MemberWeb):          # run only the tests above, not the base class's a second time
     if _name.startswith('test') and _name not in vars(OpsWeb):
         setattr(OpsWeb, _name, None)
@@ -434,3 +458,4 @@ for _name in dir(tf.MemberWeb):          # run only the tests above, not the bas
 
 if __name__ == '__main__':
     unittest.main()
+

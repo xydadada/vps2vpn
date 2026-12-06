@@ -18,7 +18,7 @@ import unittest
 from unittest import mock
 
 from tests import test_unit as tu          # sets VPS2VPN_ROOT / dev mode first
-from vps2vpn import certs, clock, cluster, cores, db, devices, feedback, jobs, nodestatus, notify, secure, subscription, web
+from vps2vpn import certs, clock, cluster, db, devices, feedback, jobs, nodestatus, notify, secure, subscription, web
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SID = 'a1b2c3d4'
@@ -157,7 +157,7 @@ class NodesForTheApp(tu.Base):
         sb = subscription.singbox(s, u, 'https://192.0.2.1:1')
         sb_auto = next(o for o in sb['outbounds'] if o['tag'] == g['auto'])['outbounds']
         sr = subscription.shadowrocket(s, u, 'https://192.0.2.1:1')
-        sr_auto = next(line for line in sr.splitlines() if line.startswith(g['auto'] + ' = url-test'))
+        sr_auto = next(line for line in sr.splitlines() if line.startswith(g['auto'] + ' = fallback'))
         return auto, sb_auto, sr_auto, ai, [p['name'] for p in clash['proxies']]
 
     def test_maintenance_leaves_auto_in_every_format(self):
@@ -171,7 +171,8 @@ class NodesForTheApp(tu.Base):
         self.assertTrue([t for t in sb_auto if t.startswith('Tokyo')])
         self.assertNotIn('Osaka', sr_auto)
         self.assertEqual(names2, names)                                   # names never change: the app matches them
-        self.assertEqual(ai[:2], ['Tokyo', 'Osaka'])                       # AI group: the one in maintenance last
+        # AI group: the one in maintenance last, behind "Proxy": the group never moves there by itself
+        self.assertEqual(ai, ['Tokyo', subscription.names(db.settings())['proxy'], 'Osaka'])
         # until it is over
         st = db.settings()['servers']
         st[0]['status']['until'] = int(time.time()) - 1
@@ -257,6 +258,14 @@ class NodesOverHttps(OverHttps):
         self.assertEqual(st, 200)
         self.assertIs(d['features']['node_status'], False)
         self.assertNotIn('nodes', d)
+
+    def test_requests_feature_tells_the_app_where_to_ask_for_more(self):
+        db.set_settings(member_requests=False)
+        self.assertIs(self.j('GET', self.me)[1]['features']['requests'], False)
+        db.set_settings(member_requests=True)
+        self.assertIs(self.j('GET', self.me)[1]['features']['requests'], True)
+        db.update_user(self.uid, quota_gb=0)                # unlimited: nothing to ask for
+        self.assertIs(self.j('GET', self.me)[1]['features']['requests'], False)
 
     def test_admin_marks_a_server_and_the_app_sees_it(self):
         st, d = self.j('POST', '/adm/api/login', {'username': 'admin', 'password': 'adminpassword'})

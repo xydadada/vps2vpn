@@ -192,7 +192,8 @@ def check(s=None, log=print):
                     db.add_event('abuse', uid, '%s | %s: %s | streams %d, targets %d, ports %d, devices %d' % (
                         key, name, words[f][0], r['streams'], r['targets'], r['ports'], r['devices']))
                     log('abuse guard: %s %s' % (name, words[f][0]))
-                notify.send('%s: %s / %s：%s（不会自动停用，请到面板查看）' % (name, words[f][0], name, words[f][1]),
+                notify.send(notify.say('%s: %s (not paused automatically; see the panel)' % (name, words[f][0]),
+                                       '%s：%s（不会自动停用，请到面板查看）' % (name, words[f][1])),
                             key=key, every=86400)
         return rep
 

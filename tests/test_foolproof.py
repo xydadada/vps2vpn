@@ -1,4 +1,5 @@
 """Panel upgrades, the health check's repairs and the measured clock: python -m unittest tests.test_foolproof -v"""
+import base64
 import hashlib
 import io
 import json
@@ -10,7 +11,20 @@ import time
 from unittest import mock
 
 from tests import test_unit as tu          # sets VPS2VPN_ROOT / dev mode first
-from vps2vpn import VERSION, doctor, jobs, system, upgrade
+from tests import test_features as tf      # _ed25519_sign: a test release key
+from vps2vpn import VERSION, clientsync, doctor, jobs, system, upgrade
+
+SEED = b'\x22' * 32                        # the test release key (the real one only signs in release.yml)
+TEST_KEY = tf._ed25519_sign(SEED, b'')[0]
+
+
+def _sig(name, data, seed=SEED):
+    st = clientsync.statement(name, hashlib.sha256(data).hexdigest(), len(data))
+    return base64.b64encode(tf._ed25519_sign(seed, st)[1]) + b'\n'
+
+
+def _assets(tag, names=('', '.sha256', '.sig')):
+    return [{'name': 'vps2vpn-%s.tar.gz%s' % (tag, x)} for x in names]
 
 
 def _bump(v, by=1):
@@ -54,7 +68,8 @@ class Versions(tu.Base):
         self.assertTrue(upgrade.newer(NEXT))
 
     def test_check_records_the_newest_release(self):
-        rel = {'tag_name': 'v' + NEXT, 'html_url': 'https://github.com/%s/releases/tag/v%s' % (upgrade.REPO, NEXT)}
+        rel = {'tag_name': 'v' + NEXT, 'html_url': 'https://github.com/%s/releases/tag/v%s' % (upgrade.REPO, NEXT),
+               'assets': _assets('v' + NEXT)}
         with mock.patch.object(upgrade, '_get', return_value=json.dumps(rel).encode()):
             st = upgrade.check(log=lambda *_: None)
         self.assertEqual((st['latest'], st['tag']), (NEXT, 'v' + NEXT))
@@ -68,11 +83,27 @@ class Versions(tu.Base):
                 with self.assertRaises(ValueError):
                     upgrade.check(log=lambda *_: None)
         self.assertTrue(upgrade.load().get('check_error'))
-        rel = {'tag_name': 'v' + NEXT, 'html_url': 'https://evil.example/x'}
+        rel = {'tag_name': 'v' + NEXT, 'html_url': 'https://evil.example/x', 'assets': _assets('v' + NEXT)}
         with mock.patch.object(upgrade, '_get', return_value=json.dumps(rel).encode()):
             st = upgrade.check(log=lambda *_: None)
         self.assertEqual(st['notes_url'], 'https://github.com/%s/releases/latest' % upgrade.REPO)
         self.assertNotIn('check_error', st)
+
+    def test_release_without_its_signed_tarball_is_not_offered(self):
+        # the release workflow attaches the files a few minutes after the tag (or failed): wait for them
+        upgrade.save(latest=VERSION, tag='v' + VERSION)
+        for names in ((), ('', '.sha256'), ('.sig',)):
+            rel = {'tag_name': 'v' + NEXT, 'assets': _assets('v' + NEXT, names)}
+            with mock.patch.object(upgrade, '_get', return_value=json.dumps(rel).encode()):
+                st = upgrade.check(log=lambda *_: None)
+            self.assertEqual((st['latest'], st['tag']), (VERSION, 'v' + VERSION))
+            self.assertEqual(st['unsigned'], NEXT)
+            self.assertFalse(upgrade.status()['newer'])
+        rel = {'tag_name': 'v' + NEXT, 'assets': _assets('v' + NEXT)}
+        with mock.patch.object(upgrade, '_get', return_value=json.dumps(rel).encode()):
+            st = upgrade.check(log=lambda *_: None)
+        self.assertEqual(st['latest'], NEXT)
+        self.assertNotIn('unsigned', st)
 
     def test_prerelease_is_not_offered(self):
         rel = {'tag_name': 'v' + NEXT, 'prerelease': True}
@@ -81,16 +112,59 @@ class Versions(tu.Base):
                 upgrade.check(log=lambda *_: None)
 
 
+class ReleaseKey(tu.Base):
+    def test_a_real_release_key_is_built_in(self):
+        # empty or a placeholder would refuse every upgrade (or, for a small-order point, accept forgeries)
+        self.assertEqual(len(upgrade.PUBLIC_KEY), 32)
+        self.assertNotEqual(upgrade.PUBLIC_KEY, bytes(32))
+        self.assertNotEqual(upgrade.PUBLIC_KEY, clientsync.PUBLIC_KEY)
+        self.assertIsNotNone(clientsync._decompress(upgrade.PUBLIC_KEY))
+
+
 class Prepare(tu.Base):
     def setUp(self):
         super().setUp()
         self.work = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.work, True)
+        p = mock.patch.object(upgrade, 'PUBLIC_KEY', TEST_KEY)
+        p.start()
+        self.addCleanup(p.stop)
 
-    def files(self, tgz, digest=None):
+    def files(self, tgz, digest=None, sig=None):
         name = 'vps2vpn-v%s.tar.gz' % NEXT
         line = '%s  %s\n' % (digest or hashlib.sha256(tgz).hexdigest(), name)
-        return {name: tgz, name + '.sha256': line.encode()}
+        return {name: tgz, name + '.sha256': line.encode(), name + '.sig': _sig(name, tgz) if sig is None else sig}
+
+    def prepare(self, files):
+        return upgrade.prepare('v' + NEXT, work=os.path.join(self.work, 'w'), get=_getter(files))
+
+    def test_signature_from_another_key_refused(self):
+        tgz = _tarball('v' + NEXT)
+        name = 'vps2vpn-v%s.tar.gz' % NEXT
+        for sig in (_sig(name, tgz, seed=b'\x33' * 32),          # someone else's key
+                    _sig('vps2vpn-v0.0.1.tar.gz', tgz),           # the release key, but for another file name
+                    _sig(name, tgz + b'x'),                       # for other bytes
+                    b'', b'not base64!\n', base64.b64encode(b'\0' * 64)):
+            with self.assertRaisesRegex(ValueError, 'signature'):
+                self.prepare(self.files(tgz, sig=sig))
+        self.assertFalse(os.path.exists(os.path.join(self.work, 'w', 'src')))   # nothing unpacked
+
+    def test_missing_signature_refused(self):
+        tgz = _tarball('v' + NEXT)
+        files = self.files(tgz)
+        del files['vps2vpn-v%s.tar.gz.sig' % NEXT]
+        with self.assertRaises(OSError):
+            self.prepare(files)
+        self.assertFalse(os.path.exists(os.path.join(self.work, 'w', 'src')))
+
+    def test_client_key_is_not_the_release_key(self):
+        # the client's update key signs app installers by hand; it must never pass a server tarball
+        tgz = _tarball('v' + NEXT)
+        name = 'vps2vpn-v%s.tar.gz' % NEXT
+        self.assertFalse(upgrade.signature_ok(name, tgz, _sig(name, tgz).decode(), public=b''))
+        with mock.patch.object(clientsync, 'PUBLIC_KEY', TEST_KEY), mock.patch.object(upgrade, 'PUBLIC_KEY', b''):
+            with self.assertRaisesRegex(ValueError, 'signature'):
+                self.prepare(self.files(tgz))
 
     def test_checked_and_unpacked(self):
         tgz = _tarball('v' + NEXT)
@@ -181,12 +255,21 @@ class StartAndFinish(tu.Base):
 
     def test_finish_rolled_back(self):
         # install.sh put the old version back: the panel that runs is older than the one asked for
-        self._ran('error: the new version failed to start\nvps2vpn-upgrade-exit=1\n', to=NEXT)
+        # (die() colours "error:" and may add a second, Chinese line: only the first line is the reason)
+        self._ran('==> installing\n\x1b[31merror:\x1b[0m the new version failed to start, so the previous version '
+                  'was restored\n  details\nvps2vpn-upgrade-exit=1\n', to=NEXT)
         with mock.patch.object(upgrade.system, 'unit_active', return_value=False):
             rec = upgrade.finish(log=lambda *_: None)
         self.assertFalse(rec['ok'])
-        self.assertIn('exit status 1', rec['error'])
+        self.assertEqual(rec['error'], 'installer exit status 1: the new version failed to start, so the previous '
+                                       'version was restored')
         self.assertIn('failed to start', rec['log'])
+
+    def test_finish_without_an_installer_message(self):
+        self._ran('Killed\nvps2vpn-upgrade-exit=137\n', to=NEXT)
+        with mock.patch.object(upgrade.system, 'unit_active', return_value=False):
+            rec = upgrade.finish(log=lambda *_: None)
+        self.assertEqual(rec['error'], 'installer exit status 137')
 
     def test_finish_stuck_installer(self):
         self._ran('==> downloading\n', to=NEXT)

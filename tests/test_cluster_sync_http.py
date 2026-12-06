@@ -2,11 +2,22 @@
 
 The main sync loop catches SyncError to keep unrelated nodes running.
 """
+import threading
 import unittest
 from unittest import mock
 
 from tests import test_unit as tu  # sets the isolated test root before imports
 from vps2vpn import cluster, db, subscription
+
+
+def _by_server(replies):
+    """A fake _request answering each server by its id: a round asks its servers at the same time."""
+    def reply(server, body, timeout=15):
+        r = replies[server['id']]
+        if isinstance(r, Exception):
+            raise r
+        return r
+    return reply
 
 
 class NodeSyncHttpErrors(tu.Base):
@@ -76,9 +87,9 @@ class NodeSyncHttpErrors(tu.Base):
         db.set_settings(servers=servers)
         answer = {'ok': True, 'info': {'node_name': 'healthy'},
                   'idmap': {}, 'traffic': {}}
-        with mock.patch.object(cluster, '_request', side_effect=[
-            cluster.SyncError('node answered 503: []'), (answer, 'ab' * 32),
-        ]) as send:
+        with mock.patch.object(cluster, '_request', side_effect=_by_server({
+            '11111111': cluster.SyncError('node answered 503: []'), '22222222': (answer, 'ab' * 32),
+        })) as send:
             cluster.sync_all(log=lambda _: None)
         self.assertEqual(send.call_count, 2)
         final = db.settings()['servers']
@@ -86,6 +97,21 @@ class NodeSyncHttpErrors(tu.Base):
         self.assertEqual(final[1]['info']['node_name'], 'healthy')
         self.assertEqual(final[1]['error'], '')
 
+
+    def test_servers_of_a_round_are_asked_at_the_same_time(self):
+        servers = [{'id': '%08d' % i, 'name': 'n%d' % i, 'url': 'https://n%d.example/panel' % i,
+                    'key': 'k%d' % i, 'pin': '', 'enabled': True} for i in range(3)]
+        db.set_settings(servers=servers)
+        together = threading.Barrier(3, timeout=5)     # broken (an error) unless all three wait here at once
+
+        def reply(server, body, timeout=15):
+            together.wait()
+            return {'ok': True, 'info': {'node_name': server['name']}, 'idmap': {}, 'traffic': {}}, 'ab' * 32
+        with mock.patch.object(cluster, '_request', side_effect=reply):
+            cluster.sync_all(log=lambda _: None)
+        final = db.settings()['servers']
+        self.assertEqual([x['info']['node_name'] for x in final], ['n0', 'n1', 'n2'])      # applied in list order
+        self.assertEqual([x.get('error') for x in final], ['', '', ''])
 
     def test_malformed_mapped_metadata_and_ids_preserve_previous_snapshot(self):
         uid = db.add_user('mapped-user')
@@ -151,7 +177,8 @@ class NodeSyncHttpErrors(tu.Base):
         valid = {'ok': True, 'info': good, 'idmap': {rid: 43},
                  'traffic': {rid: [0, 0]}}
         with mock.patch.object(cluster, '_request',
-                               side_effect=[(broken, 'cc' * 32), (valid, 'dd' * 32)]) as request:
+                               side_effect=_by_server({'11111111': (broken, 'cc' * 32),
+                                                       '22222222': (valid, 'dd' * 32)})) as request:
             cluster.sync_all(log=lambda _: None)
         self.assertEqual(request.call_count, 2)
         saved = db.settings()['servers']

@@ -153,3 +153,17 @@ class SmallerApprovalIsExplained(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class FeedbackHasItsOwnPage(unittest.TestCase):
+    """Feedback is a support inbox, not part of invites and quota requests: its own page, its own badge, open first."""
+
+    def test_page_badge_and_order(self):
+        js = read('vps2vpn', 'static', 'app.js')
+        self.assertIn("['feedback', 'inbox', 'nav_feedback']", js)
+        self.assertIn('feedback: drawFeedback', js)
+        members = js[js.index('async function drawMembers'):js.index('async function drawFeedback')]
+        self.assertNotIn("api('feedback')", members)
+        self.assertIn("v === 'feedback' ? (S.data.open_feedback || 0)", js)
+        self.assertIn("(a.status === 'open' ? 0 : 1) - (b.status === 'open' ? 0 : 1)", js)
+        self.assertIn("go('feedback')", js)

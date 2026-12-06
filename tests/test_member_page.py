@@ -123,7 +123,11 @@ class ReservedQuota(Server):
         with self.assertRaises(members.Refused):
             members.register(code['code'], 'friend', 'goodpassword')
         src = member_js()
-        self.assertIn("q - used - (me.reserved_gb || 0) * GB", src)
+        # "left" is what the server still lets the account use (the apps say the same); the reservation is
+        # explained in the invite panel instead of being taken off a second time
+        self.assertIn("fmt.bytes(Math.max(0, q - used))", src)
+        self.assertNotIn("q - used - (me.reserved_gb", src)
+        self.assertIn("t('reserved_tip')", src)
         self.assertIn("i.void ? chip('bad', t('st_void'))", src)
 
 
@@ -215,24 +219,24 @@ class TrafficRankSwitch(Server):
 
     def test_off_by_default(self):
         self.assertIs(db.settings()['client_traffic_rank'], False)
-        self.assertEqual(self.features(), {'traffic_rank': False, 'node_status': False, 'feedback': False, 'devices': False, 'feedback_receipts': False, 'feedback_seen_versions': False})
+        self.assertEqual(self.features(), {'traffic_rank': False, 'node_status': False, 'feedback': False, 'devices': False, 'feedback_receipts': False, 'feedback_seen_versions': False, 'requests': True})
 
     def test_admin_switch_reaches_the_app(self):
         changes = web.validate_settings({'client_traffic_rank': True}, db.settings())
         self.assertEqual(changes, {'client_traffic_rank': True})
         db.set_settings(**changes)
-        self.assertEqual(self.features(), {'traffic_rank': True, 'node_status': False, 'feedback': False, 'devices': False, 'feedback_receipts': False, 'feedback_seen_versions': False})
+        self.assertEqual(self.features(), {'traffic_rank': True, 'node_status': False, 'feedback': False, 'devices': False, 'feedback_receipts': False, 'feedback_seen_versions': False, 'requests': True})
         st, _ = self.j('POST', '/mem/api/login', {'name': 'tia', 'password': 'tiapassword'})
         self.assertEqual(st, 200)
         st, d = self.j('GET', '/mem/api/me')
-        self.assertEqual((st, d['features']), (200, {'traffic_rank': True, 'node_status': False, 'feedback': False, 'devices': False, 'feedback_receipts': False, 'feedback_seen_versions': False}))
+        self.assertEqual((st, d['features']), (200, {'traffic_rank': True, 'node_status': False, 'feedback': False, 'devices': False, 'feedback_receipts': False, 'feedback_seen_versions': False, 'requests': True}))
         db.set_settings(**web.validate_settings({'client_traffic_rank': 'false'}, db.settings()))
-        self.assertEqual(self.features(), {'traffic_rank': False, 'node_status': False, 'feedback': False, 'devices': False, 'feedback_receipts': False, 'feedback_seen_versions': False})
+        self.assertEqual(self.features(), {'traffic_rank': False, 'node_status': False, 'feedback': False, 'devices': False, 'feedback_receipts': False, 'feedback_seen_versions': False, 'requests': True})
 
     def test_only_a_real_true_turns_it_on(self):
         self.assertIsInstance(web.validate_settings({'client_traffic_rank': 'maybe'}, db.settings()), str)
         db.set_settings(client_traffic_rank='false')          # e.g. from a hand-edited backup
-        self.assertEqual(self.features(), {'traffic_rank': False, 'node_status': False, 'feedback': False, 'devices': False, 'feedback_receipts': False, 'feedback_seen_versions': False})
+        self.assertEqual(self.features(), {'traffic_rank': False, 'node_status': False, 'feedback': False, 'devices': False, 'feedback_receipts': False, 'feedback_seen_versions': False, 'requests': True})
 
     def test_admin_page_has_the_switch(self):
         with open(os.path.join(ROOT, 'vps2vpn', 'static', 'app.js'), encoding='utf-8') as f:

@@ -1,6 +1,5 @@
 """Regression tests for cores, jobs, cluster, aicheck, abuse, and system fixes."""
 import argparse
-import copy
 import datetime
 import io
 import json
@@ -314,7 +313,7 @@ class NotificationReliability(tu.Base):
         with mock.patch.object(notify, 'send', side_effect=lambda text, **kw: sent.append(text) or True):
             got = jobs.expiry_reminders(now_plus)
         self.assertEqual(got, [('tz-plus', 1)])
-        self.assertIn('tz-plus expires today (2026-12-01 23:59)', sent[0])
+        self.assertIn('tz-plus 今天到期（2026-12-01 23:59）', sent[0])
         self.assertIn('今天到期（2026-12-01 23:59）', sent[0])
 
         # Reverse offset: UTC-8. At 2026-12-01 02:00 UTC it is still 2026-11-30 18:00 UTC-8 ("tomorrow").
@@ -328,7 +327,7 @@ class NotificationReliability(tu.Base):
         with mock.patch.object(notify, 'send', side_effect=lambda text, **kw: sent.append(text) or True):
             got = jobs.expiry_reminders(now_minus)
         self.assertEqual(got, [('tz-plus', 1)])
-        self.assertIn('tz-plus expires tomorrow (2026-12-01 23:59)', sent[0])
+        self.assertIn('tz-plus 明天到期（2026-12-01 23:59）', sent[0])
 
     def test_send_backup_returns_result_and_scheduler_retries_when_verified(self):
         with tempfile.NamedTemporaryFile(delete=False) as tf:

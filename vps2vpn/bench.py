@@ -156,7 +156,7 @@ def download(proxy=None, streams=1, seconds=10, size=50 << 20, timeout=15, diagn
                                 measured[0] += len(b)
             except (OSError, http.client.HTTPException) as exc:
                 reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-                # socket.timeout is TimeoutError only from Python 3.10 on (Ubuntu 20.04 runs 3.8)
+                # socket.timeout is TimeoutError only from Python 3.10; Ubuntu 20.04 has 3.8
                 if time.perf_counter() >= stop and isinstance(reason, (TimeoutError, socket.timeout)):
                     return
                 if retries and time.perf_counter() < stop:

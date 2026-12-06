@@ -220,7 +220,7 @@ bash "$(ls -d /var/lib/vps2vpn/upgrade-snapshots/*-v*/ | tail -1)restore.sh"   #
 
 回滚会把数据库也退回快照时的样子：快照之后新加的使用者、用掉的流量都会回到那时。
 
-**换服务器 / 整台丢了**：面板「体检与维护」→「下载备份」得到一个 JSON 文件，在新服务器装好后「从备份恢复」。想让大家的订阅链接不用换，要有域名，新服务器还要用旧的面板端口安装（`V2V_PANEL_PORT=<旧端口>`），步骤见 [docs/move-main-server.md](docs/move-main-server.md)。服务器每天自动备份到 `/var/lib/vps2vpn/backups`（保留 14 天）；连了 Telegram 的话，每天的备份也会发给你。备份里有密钥，自己收好。
+**换服务器 / 整台丢了**：面板「体检与维护」→「下载备份」得到一个 JSON 文件，在新服务器装好后「从备份恢复」（下载和恢复都要再输一次管理员密码，恢复时输新服务器的）。想让大家的订阅链接不用换，要有域名，新服务器还要用旧的面板端口安装（`V2V_PANEL_PORT=<旧端口>`），步骤见 [docs/move-main-server.md](docs/move-main-server.md)。服务器每天自动备份到 `/var/lib/vps2vpn/backups`（保留 14 天）；连了 Telegram 的话，每天的备份也会发给你。备份里有密钥，自己收好。
 
 ---
 
@@ -477,13 +477,14 @@ bash <(curl -fsSL https://raw.githubusercontent.com/xydadada/vps2vpn/main/instal
 
 ```bash
 python tools/run_tests.py                 # 全部离线测试（多进程，约 1 分钟）
+pipx run ruff==0.16.9 check .            # Python 静态检查（规则在 ruff.toml，只查错误不管风格）
 python tests/dev_server.py 8443           # 本机跑面板（开发模式，不动系统）
 python tests/e2e_local.py ./bins          # 真程序端到端测试
 sudo bash tests/vps_acceptance.sh --full  # 在一台可以随便折腾的真 VPS 上做验收（含重装、卸载再装）
 V2V_REF=main bash install.sh              # 装开发分支（不校验，只用于测试）
 ```
 
-`.github/workflows/test.yml` 在 GitHub 上自动跑：Python 3.8 / 3.12 单元测试、shellcheck 和部署器检查、Linux 上的真程序端到端测试，以及在全新 Ubuntu 上真正运行安装脚本再跑验收。
+`.github/workflows/test.yml` 在 GitHub 上自动跑：Python 3.8 / 3.12 单元测试、ruff、shellcheck 和部署器检查、Linux 上的真程序端到端测试，以及在全新 Ubuntu 上真正运行安装脚本再跑验收。
 
 面板只用 Python 标准库；前端是不依赖框架的原生 JavaScript。
 
@@ -549,7 +550,7 @@ Force a format with `?format=clash|singbox|shadowrocket|links`. Apps refresh eve
 
 ### Upgrade and roll back
 
-Easiest: in the panel. A new release shows on the overview (and on Telegram); Health & upkeep → Version & upgrades → Upgrade, about 1–2 minutes, or send `/upgrade` to the bot, or run `vps2vpn upgrade`. With "Automatic upgrades" on, new releases install themselves in the day's quietest hour, measured from the last day's traffic (a version that failed once is not retried by itself). It does the same as the installer below. Or re-run the one-line installer as root. It installs the latest tagged release, checks its SHA256, never downgrades silently (`V2V_ALLOW_DOWNGRADE=1` to force), snapshots the database and code to `/var/lib/vps2vpn/upgrade-snapshots/` (last 3 kept) and puts the old version back if the new one fails to start. Roll back: `bash /var/lib/vps2vpn/upgrade-snapshots/<snapshot>/restore.sh` (the database goes back too). Moving servers: download a backup in the panel and restore it on the new one (to keep everyone's subscription links, use a domain and install the new server with the old panel port, `V2V_PANEL_PORT=<port>`; see docs/move-main-server.md); daily backups are in `/var/lib/vps2vpn/backups` (14 days) and, with Telegram, sent to you.
+Easiest: in the panel. A new release shows on the overview (and on Telegram); Health & upkeep → Version & upgrades → Upgrade, about 1–2 minutes, or send `/upgrade` to the bot, or run `vps2vpn upgrade`. With "Automatic upgrades" on, new releases install themselves in the day's quietest hour, measured from the last day's traffic (a version that failed once is not retried by itself). It does the same as the installer below. Or re-run the one-line installer as root. It installs the latest tagged release, checks its SHA256, never downgrades silently (`V2V_ALLOW_DOWNGRADE=1` to force), snapshots the database and code to `/var/lib/vps2vpn/upgrade-snapshots/` (last 3 kept) and puts the old version back if the new one fails to start. Roll back: `bash /var/lib/vps2vpn/upgrade-snapshots/<snapshot>/restore.sh` (the database goes back too). Moving servers: download a backup in the panel and restore it on the new one (both ask for the admin password again: on the new server, its own; to keep everyone's subscription links, use a domain and install the new server with the old panel port, `V2V_PANEL_PORT=<port>`; see docs/move-main-server.md); daily backups are in `/var/lib/vps2vpn/backups` (14 days) and, with Telegram, sent to you.
 
 ### Several servers
 

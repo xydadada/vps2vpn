@@ -13,6 +13,7 @@ node's panel, authenticated with the key and pinned to the node's certificate (a
 certificate is accepted as well, so routine renewals never break the link).
 """
 import base64
+import concurrent.futures
 import contextlib
 import hashlib
 import http.client
@@ -30,6 +31,7 @@ import urllib.parse
 from . import certs, db, notify, paths, secure, system, upgrade
 
 SYNC_EVERY = 60
+SYNC_PARALLEL = 8          # joined servers asked at the same time in one sync round
 UUID_RE = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 PASS_RE = re.compile(r'^[!-~]{6,128}$')   # printable ASCII, no spaces
 PIN_RE = re.compile(r'^[0-9a-fA-F]{64}$')
@@ -849,7 +851,7 @@ def _record_sync_error(server, e):
     # network, the usual reason every server looks down) would otherwise never be tried again. notify.send's
     # key keeps it to one message per 6 hours while the server stays down.
     if server['fail_count'] >= 5:
-        return ('server %s unreachable: %s / 子服务器 %s 连不上了' % (server['name'], e, server['name']),
+        return (notify.say('Server %s unreachable: %s' % (server['name'], e), '子服务器 %s 无法连接：%s' % (server['name'], e)),
                 'node-down-' + server['id'])
     return None
 
@@ -860,8 +862,8 @@ def _alert(pending):
     downs = [(t, k) for t, k in pending if k.startswith('node-down-')]
     rest = [(t, k) for t, k in pending if not k.startswith('node-down-')]
     if len(downs) > 1:
-        rest.append(('%d servers unreachable / %d 台子服务器连不上了：\n%s' % (len(downs), len(downs),
-                                                                    '\n'.join(t for t, _ in downs)),
+        rest.append((notify.say('%d servers unreachable:' % len(downs), '%d 台子服务器无法连接：' % len(downs))
+                     + '\n' + '\n'.join(t for t, _ in downs),
                      'node-down-' + ','.join(sorted(k[10:] for _, k in downs))))
     else:
         rest += downs
@@ -972,10 +974,11 @@ def _release_leaving(log=print):
                 db.set_settings(servers_leaving=rest)
                 _leave_next.pop(rec['id'], None)
                 log('removed server %s never answered in %d days; no longer trying' % (rec['name'], LEAVE_DAYS))
-                alerts.append(('server %s was removed %d days ago and never answered: the accounts it got from here '
-                               'may still work there. On its own panel click "New join code". / 子服务器 %s 已移除 %d 天，'
-                               '一直无法连接，没能通知它删除账号：从这里同步过去的账号在那边可能仍然可用。请到那台服务器面板的'
-                               '「多服务器」页点击「更换加入码」。' % (rec['name'], LEAVE_DAYS, rec['name'], LEAVE_DAYS),
+                alerts.append((notify.say(
+                    'Server %s was removed %d days ago and never answered: the accounts it got from here may still '
+                    'work there. On its own panel click "New join code".' % (rec['name'], LEAVE_DAYS),
+                    '子服务器 %s 已移除 %d 天，一直无法连接，没能通知它删除账号：从这里同步过去的账号在那边可能仍然可用。'
+                    '请到那台服务器面板的「多服务器」页点击「更换加入码」。' % (rec['name'], LEAVE_DAYS)),
                                'leave-' + rec['id']))
             else:
                 target['error'] = str(err)[:200]
@@ -993,17 +996,28 @@ def _sync_all(log):
         gen = _generation[0]
         users = db.users()
         payload = {'master': s['node_name'] or 'main', 'master_id': s['install_id']}
-    # Perform network I/O outside _lock so panel edits/restores never block on slow nodes.
-    results, keys = [], {x['id']: x.get('key') for x in servers}
-    for srv in servers:
-        pushed = _pushed(srv, users)
+    # Perform network I/O outside _lock so panel edits/restores never block on slow nodes. The servers are asked
+    # at the same time: one that does not answer used to hold every server after it for up to 15 s each.
+    # Answers are still applied one by one below, in the order of the server list.
+    keys = {x['id']: x.get('key') for x in servers}
+    asks = [(srv, _pushed(srv, users)) for srv in servers]
+
+    def ask(job):
+        srv, pushed = job
         try:
             ans, got_pin = _request(srv, dict(payload, users=pushed, settled_ack=list(srv.get('settled') or []),
                                               **_upgrade_ask(srv)))
             _validate_sync_answer(ans)
-            results.append((srv['id'], srv.get('url'), ans, got_pin, None, [x['id'] for x in pushed]))
+            return srv['id'], srv.get('url'), ans, got_pin, None, [x['id'] for x in pushed]
         except SyncError as e:
-            results.append((srv['id'], srv.get('url'), None, '', e, ()))
+            return srv['id'], srv.get('url'), None, '', e, ()
+
+    if len(asks) == 1:
+        results = [ask(asks[0])]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(min(SYNC_PARALLEL, len(asks)),
+                                                   thread_name_prefix='server-sync') as pool:
+            results = list(pool.map(ask, asks))
     # Persist traffic + updated server state atomically per-server so a crash never double-counts
     # and concurrent removals/restores are never clobbered.
     alerts = []

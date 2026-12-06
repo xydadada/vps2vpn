@@ -70,7 +70,7 @@ const T = {
     tg_repair: '旧版或从备份恢复的 Telegram 收件人尚未验证，告警和备份已暂停。请向原机器人私聊发送下面的配对命令，再点击「连接」；如果沿用原 token，可以留空。',
     refresh: '刷新', syncing: '同步中…', synced: '已同步', theme_auto: '跟随系统', theme_light: '浅色', theme_dark: '深色',
     no_users: '还没有用户，点击右上角添加。', proto_one: '至少要开一种协议',
-    copy_btn: '复制', nav_members: '会员与邀请', nav_servers: '多服务器', nav_monitor: '监控与风控', k_members: '管理面板', k_servers: '管理面板', k_monitor: '管理面板',
+    copy_btn: '复制', nav_feedback: '用户反馈', tab_feedback: '反馈', k_feedback: '管理面板', nav_members: '会员与邀请', nav_servers: '多服务器', nav_monitor: '监控与风控', k_members: '管理面板', k_servers: '管理面板', k_monitor: '管理面板',
     tab_home: '总览', tab_users: '用户', tab_members: '会员', tab_servers: '服务器', tab_monitor: '监控', tab_settings: '设置', tab_system: '体检',
     online_now: '在线', devices: '个设备', shared_out: '分给邀请的人', extra_now: '本期临时加量（下次重置或手动清零时取消）', extra_gone: '本期临时加量也会一起取消。', invited_by: '邀请人', eff_quota: '实际可用额度', plan: '套餐', history: '每日用量', history_sub: '近 30 天',
     member_login: '会员中心登录', member_login_tip: '设置密码后，该用户可以用用户名和密码登录会员中心（查看用量、申请流量、邀请朋友）。不设密码也能通过订阅链接看到同样的页面。',
@@ -133,14 +133,19 @@ const T = {
     exp_first_days: '首次使用后多少天到期', exp_waiting: '首用后', r_devices: '设备超限', dev_limit: '设备上限', reset_on: '每月 {d} 号重置', srv_pause: '暂停这台（上面的账号全部停用）', srv_resume: '恢复这台', no_match: '没有符合条件的用户。',
     sec: '登录安全', totp: '两步验证（2FA）', totp_tip: '开启后，登录时除了密码，还要输入手机验证器 App（Google Authenticator、Microsoft Authenticator、1Password 等）里的 6 位数字。即使密码泄露，他人也无法登录。',
     totp_on: '已开启', totp_off: '未开启', totp_enable: '开启两步验证', totp_disable: '关闭两步验证', totp_scan: '① 用验证器 App 扫码（或手动输入下面的密钥）　② 填入 App 显示的 6 位数字',
-    totp_code: '6 位验证码', totp_need: '请输入验证器 App 里的 6 位数字', totp_pw: '输入管理员密码确认关闭', totp_confirm: '确认开启',
+    totp_code: '6 位验证码', totp_need: '请输入验证器 App 里的 6 位数字', totp_pw: '输入管理员密码确认关闭', pw_again: '为了安全，请再输入一次管理员密码', totp_confirm: '确认开启',
     logins: '最近登录', login_ok: '登录成功', login_fail: '密码错误', login_fail2fa: '验证码错误', sessions: '已登录的设备', logout_others: '退出其他所有设备', no_logins: '还没有记录。',
     routing_custom: '自定义分流', routing_tip: '每行一个域名，自动包含子域名（写 example.com 就包括 www.example.com）。优先级：屏蔽 > 直连 > 走代理，都排在内置规则之前。保存后，App 下次更新订阅时生效。',
     c_direct: '直连（不走代理）', c_proxy: '走代理', c_block: '屏蔽（拒绝连接）', ip_limit_pause: '设备超过上限时暂停 10 分钟（关掉则只提醒）',
     tg_bot: '接受机器人命令', tg_backup: '每天把备份发到 Telegram', tg_cmds: '在 Telegram 里给机器人发：/status 服务器状态 · /users 每人用量 · /user 名字 · /doctor 体检 · /fix 自动修复 · /upgrade 升级 · /ai AI 可用性 · /expiring 快到期或流量快用完的人 · /backup 立即要一份备份。只回复你自己的聊天。',
     sys24: '服务器负载', sys24_sub: 'CPU、内存 · 24 小时', net24: '服务器网络', net24_sub: '24 小时 · 每分钟一个点', cpu: 'CPU', no_hist: '每分钟记录一次，稍后再来看。', dev_events: '设备超限记录',
     q_reset: '清零本期流量？', q_rotate: '更换订阅链接？', q_del: n => `删除「${n}」？`, q_bulk_del: n => `删除这 ${n} 个用户？`, q_bulk_rotate: n => `更换这 ${n} 个用户的订阅链接？`,
-    q_bulk_extend: n => `给 ${n} 个用户延期`, q_bulk_addgb: n => `提高 ${n} 个用户的流量上限`,
+    q_bulk_extend: n => `给 ${n} 个用户延期`, q_bulk_addgb: n => `提高 ${n} 个用户的流量上限`, q_bulk_addextra: n => `给 ${n} 个用户本期加流量`,
+    b_addextra: '本期加流量', add_extra_q: '这一期多给多少 GB（到下次重置日自动取消，不改套餐；不限量的用户不受影响）', add_extra_one: '这一期多给多少 GB（到下次重置日自动取消，不改套餐）', add_extra_nr: '多给多少 GB（这个用户不按月重置，会一直保留到手动清零流量；不改套餐）',
+    q_add_extra: n => `给 ${n} 本期加流量`, q_extend: n => `给 ${n} 延期`, extend_one: '往后延多少天（已经过期的从今天算起）', extended: '已延期', added: '已加上',
+    req_from: '有一条流量申请：', req_open: '待处理',
+    local_accts: '这台服务器由主服务器「{m}」管理，但还有 {n} 个本机自己的账号（{names}）。它们照样能连，可主服务器看不到它们，流量也不计入主服务器。用户请在主服务器上添加。',
+    local_del: '删除本机账号', q_local_del: n => `删除 ${n} 个本机账号？`, local_del_tip: '只删除这台服务器自己的账号，从主服务器同步来的不受影响。用这些账号订阅链接的设备会马上断开。',
     q_revoke: '撤销这个邀请码？', revoke_tip: c => `撤销后，${c} 不能再用来注册；已经注册的账号不受影响。`, fb_del_tip: '删除后不能恢复。',
     q_remove: n => `移除「${n}」？`, q_forget: n => `不再等待「${n}」？`, q_reset_key: '更换加入码？', q_restore: '从备份恢复？',
     q_restart: '重启代理服务？', restart_tip: '使用中的连接会断开几秒，之后自动重新连接。', restart_ok: '重启',
@@ -215,7 +220,7 @@ const T = {
     tg_repair: 'This legacy or restored Telegram recipient is unverified. Alerts and backups are paused. Send the pairing command below to your bot in a private chat, then reconnect. Leave the token blank to reuse the existing bot.',
     refresh: 'Refresh', syncing: 'Syncing…', synced: 'Synced', theme_auto: 'System', theme_light: 'Light', theme_dark: 'Dark',
     no_users: 'No users yet. Add one with the button above.', proto_one: 'Turn on at least one protocol',
-    copy_btn: 'Copy', nav_members: 'Members & invites', nav_servers: 'Servers', nav_monitor: 'Monitor & abuse', k_members: 'MEMBERS', k_servers: 'SERVERS', k_monitor: 'MONITOR',
+    copy_btn: 'Copy', nav_feedback: 'Feedback', tab_feedback: 'Feedback', k_feedback: 'FEEDBACK', nav_members: 'Members & invites', nav_servers: 'Servers', nav_monitor: 'Monitor & abuse', k_members: 'MEMBERS', k_servers: 'SERVERS', k_monitor: 'MONITOR',
     tab_home: 'Home', tab_users: 'Users', tab_members: 'Members', tab_servers: 'Servers', tab_monitor: 'Monitor', tab_settings: 'Settings', tab_system: 'Health',
     online_now: 'online', devices: 'devices', devices_1: 'device', shared_out: 'Shared with invitees', extra_now: 'Top-up this period (ends at the next reset or manual reset)', extra_gone: 'The top-up for this period ends too.', invited_by: 'Invited by', eff_quota: 'Effective quota', plan: 'plan', history: 'Daily usage', history_sub: 'last 30 days',
     member_login: 'Member center sign-in', member_login_tip: 'With a password this user can sign in to the member center by name (usage, asking for more, inviting friends). Without one, their subscription link shows the same page.',
@@ -278,14 +283,19 @@ const T = {
     exp_first_days: 'Days after first use', exp_waiting: 'after first use', r_devices: 'too many devices', dev_limit: 'Device limit', reset_on: 'resets on day {d}', srv_pause: 'Pause this server (every account on it is switched off)', srv_resume: 'Resume this server', no_match: 'No users match.',
     sec: 'Sign-in security', totp: 'Two-step verification (2FA)', totp_tip: 'When on, signing in also needs the 6-digit code from an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password …). A leaked password alone is not enough.',
     totp_on: 'on', totp_off: 'off', totp_enable: 'Turn on 2FA', totp_disable: 'Turn off 2FA', totp_scan: '1) Scan with your authenticator app (or type the key below)  2) Enter the 6-digit code it shows',
-    totp_code: '6-digit code', totp_need: 'Enter the 6-digit code from your authenticator app', totp_pw: 'Enter the admin password to turn it off', totp_confirm: 'Turn on',
+    totp_code: '6-digit code', totp_need: 'Enter the 6-digit code from your authenticator app', totp_pw: 'Enter the admin password to turn it off', pw_again: 'For safety, enter the admin password again', totp_confirm: 'Turn on',
     logins: 'Recent sign-ins', login_ok: 'signed in', login_fail: 'wrong password', login_fail2fa: 'wrong code', sessions: 'Signed-in devices', logout_others: 'Sign out all other devices', no_logins: 'Nothing recorded yet.',
     routing_custom: 'Custom routing', routing_tip: 'One domain per line; subdomains are included (example.com covers www.example.com). Block wins over direct, direct over proxy, and all of them come before the built-in rules. Apps pick changes up on their next subscription update.',
     c_direct: 'Direct (no proxy)', c_proxy: 'Through the proxy', c_block: 'Block', ip_limit_pause: 'Pause for 10 minutes when over the device limit (off = warn only)',
     tg_bot: 'Answer bot commands', tg_backup: 'Send the daily backup to Telegram', tg_cmds: 'Send your bot: /status server status · /users usage per person · /user NAME · /doctor health check · /fix repair · /upgrade upgrade · /ai AI availability · /expiring who ends or runs out soon · /backup a backup now. Only your own chat is answered.',
     sys24: 'Server load', sys24_sub: 'CPU, memory · 24 hours', net24: 'Server network', net24_sub: '24 hours · one point a minute', cpu: 'CPU', no_hist: 'Recorded once a minute; check back soon.', dev_events: 'Device limit events',
     q_reset: 'Reset usage?', q_rotate: 'Change the subscription link?', q_del: n => `Delete “${n}”?`, q_bulk_del: n => `Delete ${n} ${n === 1 ? 'user' : 'users'}?`, q_bulk_rotate: n => `Change the links of ${n} ${n === 1 ? 'user' : 'users'}?`,
-    q_bulk_extend: n => `Extend ${n} ${n === 1 ? 'user' : 'users'}`, q_bulk_addgb: n => `Raise the quota of ${n} ${n === 1 ? 'user' : 'users'}`,
+    q_bulk_extend: n => `Extend ${n} ${n === 1 ? 'user' : 'users'}`, q_bulk_addgb: n => `Raise the quota of ${n} ${n === 1 ? 'user' : 'users'}`, q_bulk_addextra: n => `Add data for this period to ${n} ${n === 1 ? 'user' : 'users'}`,
+    b_addextra: 'Add data', add_extra_q: 'GB to add for this period only (it ends at the next reset day; the plan is unchanged; unlimited users are unchanged)', add_extra_one: 'GB to add for this period only (it ends at the next reset day; the plan is unchanged)', add_extra_nr: 'GB to add (this user has no reset day, so it stays until a manual usage reset; the plan is unchanged)',
+    q_add_extra: n => `Add data for ${n}`, q_extend: n => `Extend ${n}`, extend_one: 'Days to add (an expired account counts from today)', extended: 'Extended', added: 'Added',
+    req_from: 'Asks for more data: ', req_open: 'Pending',
+    local_accts: 'This server is managed by the main server "{m}", but {n} accounts of its own are still here ({names}). They keep working, yet the main server neither sees nor bills them. Add users on the main server.',
+    local_del: 'Delete local accounts', q_local_del: n => `Delete ${n} local ${n === 1 ? 'account' : 'accounts'}?`, local_del_tip: 'Only this server\'s own accounts are deleted; the ones synced from the main server are not touched. Devices using their links disconnect at once.',
     q_revoke: 'Revoke this invite code?', revoke_tip: c => `${c} can no longer be used to sign up. Accounts already created stay.`, fb_del_tip: 'This cannot be undone.',
     q_remove: n => `Remove “${n}”?`, q_forget: n => `Stop waiting for “${n}”?`, q_reset_key: 'Change the join code?', q_restore: 'Restore from backup?',
     q_restart: 'Restart proxy services?', restart_tip: 'Connections in use drop for a few seconds, then reconnect by themselves.', restart_ok: 'Restart',
@@ -311,8 +321,10 @@ async function api(path, body, opts = {}) {
   let r;
   try {
     r = await fetch('api/' + path, body === undefined ? {credentials: 'same-origin', cache: 'no-store'} : {
-      method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json', 'X-V2V': '1'}, body: JSON.stringify(body)});
+      method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      headers: Object.assign({'Content-Type': 'application/json', 'X-V2V': '1'}, opts.headers || {}), body: JSON.stringify(body)});
   } catch (e) { throw Error(KT.net); }
+  if (opts.blob && r.ok) return r.blob();
   let j = {};
   try { j = await r.json(); } catch (e) { /* empty */ }
   if (r.status === 401 && !opts.quiet) { if (session === S.sessionSeq) renderLogin(); throw Error('login'); }
@@ -320,6 +332,8 @@ async function api(path, body, opts = {}) {
   return j;
 }
 const err = e => { if (e.message !== 'login') toast(e.message, 'err'); };
+// the admin password again, for a backup or a restore (a stolen session alone must not do either)
+const askPassword = title => modal({title, text: t('pw_again'), input: true, type: 'password', confirm: title});
 function dur(s) {
   if (s == null) return '—';
   const d = Math.floor(s / 86400), hh = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
@@ -480,13 +494,13 @@ function renderLogin() {
 }
 
 /* ---------------- shell: sidebar + pages, same layout as the original console ---------------- */
-const VIEWS = [['home', 'home', 'nav_home'], ['users', 'users', 'nav_users'], ['members', 'key', 'nav_members'],
+const VIEWS = [['home', 'home', 'nav_home'], ['users', 'users', 'nav_users'], ['members', 'key', 'nav_members'], ['feedback', 'inbox', 'nav_feedback'],
   ['servers', 'server', 'nav_servers'], ['monitor', 'globe', 'nav_monitor'], ['settings', 'sliders', 'nav_settings'], ['system', 'pulse', 'nav_system']];
-const waiting = () => S.data ? (S.data.pending_requests || 0) + (S.data.open_feedback || 0) : 0;
-const badge = () => waiting() ? h('span', {class: 'badge', 'data-req-badge': '1'}, waiting()) : h('span', {'data-req-badge': '1', hidden: true});
+// each page counts what waits on it: requests on Members, open feedback on Feedback
+const waiting = v => !S.data ? 0 : v === 'members' ? (S.data.pending_requests || 0) : v === 'feedback' ? (S.data.open_feedback || 0) : 0;
+const badge = v => waiting(v) ? h('span', {class: 'badge', 'data-req-badge': v}, waiting(v)) : h('span', {'data-req-badge': v, hidden: true});
 function updateReqBadges() {
-  const n = waiting();
-  for (const rb of document.querySelectorAll('[data-req-badge]')) { rb.textContent = n || ''; rb.hidden = !n; rb.className = n ? 'badge' : ''; }
+  for (const rb of document.querySelectorAll('[data-req-badge]')) { const n = waiting(rb.dataset.reqBadge); rb.textContent = n || ''; rb.hidden = !n; rb.className = n ? 'badge' : ''; }
 }
 // A visit can return to the same page; a render can replace another render in that visit.
 function pageCurrent(name, rendering = false) {
@@ -525,13 +539,13 @@ async function renderShell() {
   await Promise.all([load(), loadDays()]);
   if (session !== S.sessionSeq) return;
   const doLogout = async btn => { btn.disabled = true; try { await api('logout', {}); location.reload(); } catch (e) { err(e); btn.disabled = false; } };
-  const nav = v => h('button', {class: 'nav-item', 'data-view': v[0], onclick: () => go(v[0])}, icon(v[1]), t(v[2]), v[0] === 'members' ? badge() : null);
+  const nav = v => h('button', {class: 'nav-item', 'data-view': v[0], onclick: () => go(v[0])}, icon(v[1]), t(v[2]), badge(v[0]));
   const themeBtn = (v, ic, k) => h('button', {'data-theme-btn': v, title: t(k)}, icon(ic));
   const sideLogout = h('button', {class: 'btn ghost'}, icon('out'), t('logout'));
   sideLogout.onclick = () => doLogout(sideLogout);
   const side = h('aside', {class: 'side'}, brand(),
-    h('nav', {class: 'nav'}, h('div', {class: 'nav-label'}, t('nav_main')), nav(VIEWS[0]), nav(VIEWS[1]), nav(VIEWS[2]),
-      h('div', {class: 'nav-label'}, t('nav_infra')), nav(VIEWS[3]), nav(VIEWS[4]), nav(VIEWS[5]), nav(VIEWS[6])),
+    h('nav', {class: 'nav'}, h('div', {class: 'nav-label'}, t('nav_main')), nav(VIEWS[0]), nav(VIEWS[1]), nav(VIEWS[2]), nav(VIEWS[3]),
+      h('div', {class: 'nav-label'}, t('nav_infra')), nav(VIEWS[4]), nav(VIEWS[5]), nav(VIEWS[6]), nav(VIEWS[7])),
     h('div', {class: 'side-foot'}, h('div', {class: 'seg', role: 'group'}, themeBtn('auto', 'auto', 'theme_auto'), themeBtn('light', 'sun', 'theme_light'), themeBtn('dark', 'moon', 'theme_dark')),
       sideLogout, h('div', {class: 'ver'}, 'v' + S.data.version)));
   const mobTheme = h('button', {class: 'btn icon mob-only', title: t('theme_' + Theme.get())}, icon(Theme.get() === 'light' ? 'sun' : Theme.get() === 'dark' ? 'moon' : 'auto'));
@@ -546,7 +560,7 @@ async function renderShell() {
       mobTheme, mobLogout,
       h('button', {class: 'btn', onclick: () => refresh(true)}, icon('refresh'), t('refresh')),
       h('button', {class: 'btn primary', id: 'newBtn', onclick: () => editUser(null)}, icon('plus'), t('add_user'))));
-  const tabbar = h('nav', {class: 'tabbar'}, VIEWS.map(v => h('button', {'data-view': v[0], onclick: () => go(v[0])}, icon(v[1]), t('tab_' + v[0]), v[0] === 'members' ? badge() : null)));
+  const tabbar = h('nav', {class: 'tabbar'}, VIEWS.map(v => h('button', {'data-view': v[0], onclick: () => go(v[0])}, icon(v[1]), t('tab_' + v[0]), badge(v[0]))));
   const drawer = h('aside', {class: 'drawer', id: 'drawer', 'aria-hidden': 'true'});
   const scrim = h('div', {class: 'scrim', id: 'scrim', onclick: closeDrawer});
   document.body.replaceChildren(h('div', {class: 'app'}, side, h('main', {class: 'main'}, top, h('div', {id: 'view'}))), tabbar, scrim, drawer);
@@ -590,7 +604,7 @@ function go(v, how) {
   $('viewTitle').textContent = t(vv[2]); $('viewKicker').textContent = t('k_' + v);
   S.charts = {};
   S.fresh = true; setTimeout(() => { S.fresh = false; }, 400);     // only a page change fades in, not a refresh
-  ({home: drawHome, users: drawUsers, members: drawMembers, servers: drawServers, monitor: drawMonitor, settings: drawSettings, system: drawSystem})[v]();
+  ({home: drawHome, users: drawUsers, members: drawMembers, feedback: drawFeedback, servers: drawServers, monitor: drawMonitor, settings: drawSettings, system: drawSystem})[v]();
 }
 
 async function refresh(manual) {
@@ -773,7 +787,7 @@ function updateHome() {
   const quota = d.users.filter(u => !u.enabled && u.disabled_reason === 'quota').length;
   if (quota) al.push(h('div', {class: 'alert'}, icon('gauge'), quota + ' · ' + t('r_quota'), h('button', {class: 'btn sm', onclick: () => go('users')}, t('users'))));
   if (d.pending_requests) al.push(h('div', {class: 'alert'}, icon('inbox'), d.pending_requests + ' · ' + t('requests'), h('button', {class: 'btn sm', onclick: () => go('members')}, t('nav_members'))));
-  if (d.open_feedback) al.push(h('div', {class: 'alert'}, icon('inbox'), d.open_feedback + ' · ' + t('fb'), h('button', {class: 'btn sm', onclick: () => go('members')}, t('nav_members'))));
+  if (d.open_feedback) al.push(h('div', {class: 'alert'}, icon('inbox'), d.open_feedback + ' · ' + t('fb'), h('button', {class: 'btn sm', onclick: () => go('feedback')}, t('nav_feedback'))));
   const sm = d.server_month || {}, cap = d.settings.server_cap_gb * GB, smu = (sm.rx || 0) + (sm.tx || 0);
   if (cap && smu >= cap * .8) al.push(h('div', {class: 'alert' + (smu >= cap ? ' bad' : '')}, icon('gauge'), t('server_month') + ' ' + fmt.bytes(smu) + ' / ' + fmt.bytes(cap), h('button', {class: 'btn sm', onclick: () => go('servers')}, t('nav_servers'))));
   for (const r of d.line_trouble || [])
@@ -839,9 +853,10 @@ async function bulk(action) {
   if (!current()) return;
   const ids = [...S.sel]; if (!ids.length) return;
   let value = 0;
-  if (action === 'extend' || action === 'add_gb') {
-    const v = await modal({title: t(action === 'extend' ? 'q_bulk_extend' : 'q_bulk_addgb')(ids.length), text: t(action === 'extend' ? 'extend_days' : 'add_gb_q'),
-      input: true, type: 'number', value: action === 'extend' ? '30' : '50', confirm: t(action === 'extend' ? 'b_extend' : 'b_addgb')});
+  if (action === 'extend' || action === 'add_gb' || action === 'add_extra') {
+    const k = {extend: ['q_bulk_extend', 'extend_days', '30', 'b_extend'], add_gb: ['q_bulk_addgb', 'add_gb_q', '50', 'b_addgb'],
+      add_extra: ['q_bulk_addextra', 'add_extra_q', '20', 'b_addextra']}[action];
+    const v = await modal({title: t(k[0])(ids.length), text: t(k[1]), input: true, type: 'number', value: k[2], confirm: t(k[3])});
     if (v == null) return; value = Number(v);
   }
   if (action === 'delete' && !await confirmBox(t('q_bulk_del')(ids.length), t('confirm_bulk_del'), {danger: true, confirm: t('del')})) return;
@@ -896,11 +911,27 @@ function renderUsersList() {
   });
   const bb = (a, ic, k, cls) => h('button', {class: 'btn sm' + (cls ? ' ' + cls : ''), onclick: () => bulk(a)}, icon(ic), t(k));
   const bulkBar = S.sel.size ? h('div', {class: 'bulk-bar'}, h('b', null, t('selected') + ' ' + S.sel.size),
-    h('div', {class: 'bulk-acts'}, bb('enable', 'play', 'enable'), bb('disable', 'pause', 'disable'), bb('extend', 'clock', 'b_extend'), bb('add_gb', 'plus', 'b_addgb'),
+    h('div', {class: 'bulk-acts'}, bb('enable', 'play', 'enable'), bb('disable', 'pause', 'disable'), bb('extend', 'clock', 'b_extend'), bb('add_extra', 'plus', 'b_addextra'), bb('add_gb', 'plus', 'b_addgb'),
       bb('reset', 'refresh', 'b_reset'), bb('rotate', 'key', 'b_rotate'), bb('delete', 'x', 'del', 'danger')),
     h('button', {class: 'btn sm ghost', onclick: () => { S.sel.clear(); renderUsersList(); }}, t('clear_sel'))) : null;
-  body.replaceChildren(chips, ...[bulkBar].filter(Boolean),
+  body.replaceChildren(...[localNotice(us)].filter(Boolean), chips, ...[bulkBar].filter(Boolean),
     h('div', {class: 'panel'}, head, ...(rows.length ? rows : [h('div', {class: 'empty'}, us.length ? t('no_match') : t('no_users'))])));
+}
+// A server managed by a main server still has the accounts made on it before (the setup wizard's first user) and
+// any added here since. They work, but the main server neither sees nor bills them: say so, and offer to remove them.
+function localNotice(us) {
+  if (!S.data.node_master) return null;
+  const local = us.filter(u => !u.remote_id);
+  if (!local.length) return null;
+  const b = h('button', {class: 'btn sm danger'}, icon('x'), t('local_del'));
+  b.onclick = async () => {
+    if (!await confirmBox(t('q_local_del')(local.length), t('local_del_tip'), {danger: true, confirm: t('local_del')})) return;
+    b.disabled = true;
+    try { await api('users-bulk', {ids: local.map(u => u.id), action: 'delete', value: 0}); toast(t('saved')); await load(); drawUsers(); }
+    catch (e) { err(e); b.disabled = false; }
+  };
+  return h('div', {class: 'alert warn'}, icon('server'), h('div', {style: 'flex:1'},
+    t('local_accts').replace('{m}', S.data.node_master).replace('{n}', local.length).replace('{names}', local.slice(0, 5).map(u => u.name).join('、') + (local.length > 5 ? '…' : ''))), b);
 }
 function drawUsers() {
   if (S.view !== 'users' || !$('view')) return;
@@ -979,7 +1010,7 @@ async function openUser(id, first) {
   if (!current() || !$('drawer')) return;
   const used = u.used_up + u.used_down, q = quotaBytes(u);
   const histBox = h('div', {class: 'chart h160'});
-  const devBox = h('div');
+  const devBox = h('div'), reqBox = h('div');
   const pwIn = h('input', {type: 'password', autocomplete: 'new-password', placeholder: t('pw_ph'), 'aria-label': t('pw_ph')});
   const ringBox = h('div', {class: 'ring-box'}, h('div', {class: 'chart'}), h('div', {class: 'lbl'}, h('b', null, q ? fmt.pct(used / q) : '∞'), h('small', null, t('used'))));
   const act = async (btn, fn, ok) => {
@@ -1007,6 +1038,7 @@ async function openUser(id, first) {
         h('div', {class: 'import-grid', style: 'margin-top:8px'}, [['Clash', imp.clash], [L === 'zh' ? '小火箭' : 'Shadowrocket', imp.shadowrocket], ['Hiddify', imp.hiddify], ['sing-box', imp.singbox]].map(([n, href]) =>
           h('a', {class: 'btn', href}, t('import_to') + ' ' + n))),
         h('p', {class: 'muted', style: 'font-size:12px;margin:10px 0 0'}, t('apps_hint'))),
+      reqBox,
       h('div', {class: 'dr-sec'}, h('h4', null, t('usage'), h('span', {class: 'right'}, userState(u))),
         h('div', {class: 'usage-hero'}, ringBox, h('div', {class: 'mini-stats'},
           h('div', null, h('small', null, t('used')), h('b', null, fmt.bytes(used))), h('div', null, h('small', null, q && u.quota_eff != null && u.quota_eff !== u.quota_gb ? t('eff_quota') : t('quota').split(/[（(]/)[0]), h('b', null, q ? fmt.bytes(q) : t('unlimited'), q && u.quota_eff != null && u.quota_eff !== u.quota_gb ? h('small', {class: 'muted'}, ' (' + t('plan') + ' ' + u.quota_gb + ' GB)') : null)),
@@ -1031,6 +1063,13 @@ async function openUser(id, first) {
         S.data.member_url ? h('div', {class: 'muted', style: 'font-size:12px;margin-top:8px;word-break:break-all'}, t('member_centre') + sep + S.data.member_url) : null),
       u.remote_id && S.data.node_master ? h('div', {class: 'dr-sec'}, h('div', {class: 'alert'}, icon('server'), t('remote_user').replace('{m}', S.data.node_master))) :
       h('div', {class: 'dr-sec'}, h('h4', null, t('actions')), h('div', {class: 'act-grid'},
+        // the two things an owner does most for one person: more data this month, a later end date
+        u.quota_gb ? actBtn('btn', 'plus', t('b_addextra'), async b => {
+          const v = await modal({title: t('q_add_extra')(u.name), text: t(u.reset_day ? 'add_extra_one' : 'add_extra_nr'), input: true, type: 'number', value: '20', confirm: t('b_addextra')});
+          if (v != null) await act(b, () => api('users-bulk', {ids: [u.id], action: 'add_extra', value: Number(v)}), t('added')); }) : null,
+        u.expire_at ? actBtn('btn', 'clock', t('b_extend'), async b => {
+          const v = await modal({title: t('q_extend')(u.name), text: t('extend_one'), input: true, type: 'number', value: '30', confirm: t('b_extend')});
+          if (v != null) await act(b, () => api('users-bulk', {ids: [u.id], action: 'extend', value: Number(v)}), t('extended')); }) : null,
         h('button', {class: 'btn', onclick: () => { closeDrawer(); editUser(u); }}, icon('edit'), t('edit')),
         actBtn('btn', u.enabled ? 'pause' : 'play', u.enabled ? t('disable') : t('enable'), b => act(b, () => api(`users/${u.id}/save`, {enabled: !u.enabled}))),
         actBtn('btn', 'refresh', t('reset'), async b => { if (await confirmBox(t('q_reset'), t('confirm_reset') + (u.extra_gb ? ' ' + t('extra_gone') : ''), {confirm: t('reset')})) await act(b, () => api(`users/${u.id}/reset`, {})); }),
@@ -1047,6 +1086,18 @@ async function openUser(id, first) {
         return deviceRow(x, t('dv_seen'), [x.revoked ? chip('bad', t('dv_revoked')) : null, b]); }) : [h('div', {class: 'empty', style: 'padding:12px'}, t('dv_none'))]))));
   }).catch(() => {});
   if (!u.remote_id) drawDevices();
+  // A request waiting for this person is decided here too: the owner looking at them should not have to know
+  // it sits on another page.
+  if (!u.remote_id && S.data.pending_requests) api('requests').then(r => {
+    const mine = r.requests.filter(x => x.user_id === u.id && x.status === 'pending');
+    if (seq !== S.drawerSeq || !reqBox.isConnected || !mine.length) return;
+    reqBox.replaceChildren(h('div', {class: 'dr-sec'}, ...mine.map(x => h('div', {class: 'alert warn'}, icon('inbox'),
+      h('div', {style: 'flex:1'}, t('req_from'), h('b', {class: 'num'}, '+' + x.add_gb + ' GB'), x.reason ? h('div', {class: 'muted', style: 'font-size:12.5px'}, x.reason) : null),
+      h('span', {class: 'tl-acts'}, actBtn('btn sm primary', 'check', t('approve'), b => act(b, () => api(`requests/${x.id}/approve`, {}), t('saved'))),
+        actBtn('btn sm', null, t('reject'), async b => {
+          const ans = await modal({title: t('reject') + ' · ' + u.name, input: true, placeholder: t('answer'), confirm: t('reject'), danger: true});
+          if (ans != null) await act(b, () => api(`requests/${x.id}/reject`, {answer: ans})); }))))));
+  }).catch(() => {});
   api('users/' + u.id + '/history?days=30').then(r => {
     if (seq === S.drawerSeq && histBox.isConnected) new DayBars(histBox).set(r.days.map(x => ({day: x.day, upload: x.up, download: x.down})), last30(r.today));
   }).catch(() => {});
@@ -1137,8 +1188,8 @@ async function drawMembers() {
   const redraw = () => { if (current()) return drawMembers(); };
   const s = S.data.settings, view = $('view');
   view.replaceChildren(h('div', {class: 'skeleton', style: 'height:200px'}));
-  let inv, req, fb;
-  try { [inv, req, fb] = await Promise.all([api('invites'), api('requests'), api('feedback').catch(() => null)]); }
+  let inv, req;
+  try { [inv, req] = await Promise.all([api('invites'), api('requests')]); }
   catch (e) { if (current()) { view.replaceChildren(retryBox(e.message, redraw)); err(e); } return; }
   if (!current()) return;
   const pend = req.requests.filter(r => r.status === 'pending'), done = req.requests.filter(r => r.status !== 'pending').slice(0, 10);
@@ -1192,6 +1243,35 @@ async function drawMembers() {
       i.status === 'unused' ? h('button', {class: 'btn sm', title: t('copy_link'), onclick: () => copyText(i.register_url || i.code, t('copy_link'))}, icon('link')) : null,
       i.status === 'unused' ? h('button', {class: 'btn sm', onclick: async e => { const b = e.currentTarget; if (await confirmBox(t('q_revoke'), t('revoke_tip')(i.code), {danger: true, confirm: t('revoke')})) { if (!current()) return; b.disabled = true; try { await api(`invites/${i.id}/revoke`, {}); redraw(); } catch (er) { if (current()) err(er); b.disabled = false; } } }}, t('revoke')) : null)));
   const cb = k => { const e = h('input', {type: 'checkbox', checked: !!s[k]}); e.onchange = () => saveSettings({[k]: e.checked}); return check(t(k), e); };
+  view.replaceChildren(h('section', {class: 'page'},
+    h('div', {class: 'grid g-2-1'},
+      panel(t('requests'), null, pend.length ? chip('warn', pend.length + ' ' + t('pending')) : null,
+        h('div', {class: 'tl'}, ...(reqRows.length ? reqRows : [h('div', {class: 'empty', style: 'padding:18px'}, t('req_none'))])),
+        histRows.length ? h('div', {class: 'tl', style: 'margin-top:14px;opacity:.8'}, ...histRows) : null),
+      panel(t('member_centre'), null, null, h('div', {class: 'stack'}, cb('member_enabled'), cb('member_invites'), cb('member_requests'),
+        (() => { const ta = h('textarea', {rows: '3', maxlength: '500', style: 'width:100%;resize:vertical'}, s.member_notice || '');
+          return h('div', null, field(t('member_notice'), ta), h('button', {class: 'btn sm', style: 'margin-top:8px', onclick: () => saveSettings({member_notice: ta.value})}, t('save_notice'))); })(),
+        S.data.member_url ? h('div', null, h('div', {class: 'muted', style: 'font-size:12px;margin-bottom:6px'}, t('member_url')), h('div', {class: 'creds'}, S.data.member_url),
+          h('button', {class: 'btn sm', style: 'margin-top:8px', onclick: () => copyText(S.data.member_url, t('member_centre'))}, icon('copy'), t('copy_btn'))) : null))),
+    panel(t('invites'), null, null, tip(t('inv_tip')), h('div', {class: 'stack'},
+      h('div', {class: 'form-grid g3'}, field(t('inv_quota'), f.quota), field(t('inv_life'), f.life), field(t('inv_uses'), f.uses), field(t('inv_valid'), f.valid),
+        field(t('inv_reset'), f.reset), field(t('note'), f.note), field(t('speed_mbps'), f.speed), field(t('throttle_mbps'), f.slow), shaperNote(), pick.el),
+      h('div', null, mk),
+      h('div', {class: 'tl'}, ...(invRows.length ? invRows : [h('div', {class: 'empty', style: 'padding:18px'}, t('inv_none'))]))))));
+}
+
+/* ---------------- feedback: what members send from the app or the member center ---------------- */
+async function drawFeedback() {
+  const current = pageCurrent('feedback', true);
+  if (!current()) return;
+  const redraw = () => { if (current()) return drawFeedback(); };
+  const s = S.data.settings, view = $('view');
+  view.replaceChildren(h('div', {class: 'skeleton', style: 'height:200px'}));
+  let fb;
+  try { fb = await api('feedback'); }
+  catch (e) { if (current()) { view.replaceChildren(retryBox(e.message, redraw)); err(e); } return; }
+  if (!current()) return;
+  const cb = k => { const e = h('input', {type: 'checkbox', checked: !!s[k]}); e.onchange = () => saveSettings({[k]: e.checked}, redraw); return check(t(k), e); };
   const fbAct = async (x, a, body) => { if (!current()) return; try { await api(`feedback/${x.id}/${a}`, body || {}); if (!current()) return; toast(t('saved')); await load(); if (!current()) return; updateReqBadges(); redraw(); } catch (e) { if (current()) err(e); } };
   const fbDetail = async (x, box, btn) => {
     if (!current()) return;
@@ -1216,34 +1296,21 @@ async function drawMembers() {
         x.status === 'open' ? h('button', {class: 'btn sm', onclick: () => fbAct(x, 'done')}, t('fb_mark')) : h('button', {class: 'btn sm', onclick: () => fbAct(x, 'reopen')}, t('fb_reopen')),
         h('button', {class: 'btn sm danger', onclick: async () => { if (await confirmBox(t('fb_del_q'), t('fb_del_tip'), {danger: true, confirm: t('fb_del')})) fbAct(x, 'delete'); }}, icon('x'), t('fb_del')))));
   };
-  const fbRows = fb ? fb.items.map(x => {
+  // open ones first (newest first within each), so what still needs an answer is on top
+  const items = fb.items.slice().sort((a, b) => (a.status === 'open' ? 0 : 1) - (b.status === 'open' ? 0 : 1) || b.created_at - a.created_at);
+  const fbRows = items.map(x => {
     const box = h('div'), btn = h('button', {class: 'btn sm'}, t('fb_view'));
     btn.onclick = () => fbDetail(x, box, btn);
     const c = x.client || {};
     return h('div', null, h('div', {class: 'tl-row'}, h('b', null, x.name),
       h('span', {class: 'muted', style: 'overflow-wrap:anywhere'}, fmt.time(x.created_at) + ' · ' + [PLATFORM_NAMES[c.platform] || c.platform, c.version].filter(Boolean).join(' ') + (x.text ? ' · ' + x.text : '')),
       h('span', {class: 'tl-acts'}, chip(x.status === 'open' ? 'warn' : 'ok', t(x.status === 'open' ? 'fb_open' : 'fb_done')), btn)), box);
-  }) : [];
-  const fbOpen = fb ? fb.items.filter(x => x.status === 'open').length : 0;
-  const fbPanel = fb ? panel(t('fb'), null, fbOpen ? chip('warn', fbOpen + ' ' + t('fb_open')) : null, tip(t('fb_tip')), h('div', {class: 'stack'},
+  });
+  const fbOpen = fb.items.filter(x => x.status === 'open').length;
+  const fbPanel = panel(t('fb'), null, fbOpen ? chip('warn', fbOpen + ' ' + t('fb_open')) : null, tip(t('fb_tip')), h('div', {class: 'stack'},
     cb('client_feedback'),
-    h('div', {class: 'tl'}, ...(fbRows.length ? fbRows : [h('div', {class: 'empty', style: 'padding:18px'}, t('fb_none'))])))) : null;
-  view.replaceChildren(h('section', {class: 'page'},
-    fbPanel,
-    h('div', {class: 'grid g-2-1'},
-      panel(t('requests'), null, pend.length ? chip('warn', pend.length + ' ' + t('pending')) : null,
-        h('div', {class: 'tl'}, ...(reqRows.length ? reqRows : [h('div', {class: 'empty', style: 'padding:18px'}, t('req_none'))])),
-        histRows.length ? h('div', {class: 'tl', style: 'margin-top:14px;opacity:.8'}, ...histRows) : null),
-      panel(t('member_centre'), null, null, h('div', {class: 'stack'}, cb('member_enabled'), cb('member_invites'), cb('member_requests'),
-        (() => { const ta = h('textarea', {rows: '3', maxlength: '500', style: 'width:100%;resize:vertical'}, s.member_notice || '');
-          return h('div', null, field(t('member_notice'), ta), h('button', {class: 'btn sm', style: 'margin-top:8px', onclick: () => saveSettings({member_notice: ta.value})}, t('save_notice'))); })(),
-        S.data.member_url ? h('div', null, h('div', {class: 'muted', style: 'font-size:12px;margin-bottom:6px'}, t('member_url')), h('div', {class: 'creds'}, S.data.member_url),
-          h('button', {class: 'btn sm', style: 'margin-top:8px', onclick: () => copyText(S.data.member_url, t('member_centre'))}, icon('copy'), t('copy_btn'))) : null))),
-    panel(t('invites'), null, null, tip(t('inv_tip')), h('div', {class: 'stack'},
-      h('div', {class: 'form-grid g3'}, field(t('inv_quota'), f.quota), field(t('inv_life'), f.life), field(t('inv_uses'), f.uses), field(t('inv_valid'), f.valid),
-        field(t('inv_reset'), f.reset), field(t('note'), f.note), field(t('speed_mbps'), f.speed), field(t('throttle_mbps'), f.slow), shaperNote(), pick.el),
-      h('div', null, mk),
-      h('div', {class: 'tl'}, ...(invRows.length ? invRows : [h('div', {class: 'empty', style: 'padding:18px'}, t('inv_none'))]))))));
+    h('div', {class: 'tl'}, ...(fbRows.length ? fbRows : [h('div', {class: 'empty', style: 'padding:18px'}, t('fb_none'))]))));
+  view.replaceChildren(h('section', {class: 'page'}, fbPanel));
 }
 
 /* ---------------- servers: join code, joined servers, monthly traffic ---------------- */
@@ -1731,10 +1798,24 @@ function drawSystem() {
     try {
       if (!await confirmBox(t('q_restore'), t('confirm_restore'), {danger: true, confirm: t('restore')})) return;
       const body = JSON.parse(await f.text());
-      if (!current()) return;
-      await api('restore', body); if (!current()) return; toast(t('restore_ok')); await renderShell();
+      const pw = await askPassword(t('restore'));
+      if (pw == null || !current()) return;
+      await api('restore', body, {headers: {'X-V2V-Password': encodeURIComponent(pw)}}); if (!current()) return; toast(t('restore_ok')); await renderShell();
     } catch (er) { if (current()) err(er); }
     finally { restore.value = ''; }
+  };
+  const backupBtn = h('button', {class: 'btn'}, icon('arrowDown'), t('download_backup'));
+  backupBtn.onclick = async () => {
+    const pw = await askPassword(t('download_backup'));
+    if (pw == null || !current()) return;
+    backupBtn.disabled = true;
+    try {
+      const blob = await api('backup', {password: pw}, {blob: true});
+      if (!current()) return;
+      const n = new Date(), a = h('a', {href: URL.createObjectURL(blob),
+        download: 'vps2vpn-backup-' + localDate(n).replace(/-/g, '') + '-' + pad2(n.getHours()) + pad2(n.getMinutes()) + '.json'});
+      document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    } catch (e) { if (current()) err(e); } finally { backupBtn.disabled = false; }
   };
   const rulesBtn = h('button', {class: 'btn sm'}, icon('refresh'), t('rules_refresh'));
   rulesBtn.onclick = async () => { if (!current()) return; rulesBtn.disabled = true; try { await api('rules-refresh', {}); if (current()) toast('…'); } catch (e) { if (current()) err(e); } finally { rulesBtn.disabled = false; } };
@@ -1759,7 +1840,7 @@ function drawSystem() {
       panel(t('change_pw'), null, null, h('div', {class: 'stack'}, field(t('username'), pw.user), field(t('old_pw'), pw.old), field(t('new_pw'), pw.nw),
         h('div', null, pwBtn))),
       panel(t('backup'), null, null, h('p', {class: 'muted', style: 'margin:0 0 12px;font-size:12.5px;line-height:1.8'}, t('backup_tip')),
-        h('div', {class: 'act-grid'}, h('a', {class: 'btn', href: 'api/backup'}, icon('arrowDown'), t('download_backup')),
+        h('div', {class: 'act-grid'}, backupBtn,
           h('label', {class: 'btn'}, icon('arrowUp'), t('restore'), restore)))),
     panel(t('logs'), [t('rules_age') + ' ' + (d.rules_age == null ? '—' : dur(d.rules_age) + (L === 'zh' ? '' : ' ') + t('ago')), t('version') + ' ' + d.version, d.os].filter(Boolean).join(' · '),
       h('div', {style: 'display:flex;flex-wrap:wrap;gap:8px'}, rulesBtn, restartBtn),   // the English labels need two rows on a phone

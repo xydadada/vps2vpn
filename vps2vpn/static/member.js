@@ -14,7 +14,7 @@ const T = {
     logout: '退出登录', wrong: '用户名或密码错误', mismatch: '两次输入的密码不一致',
     used: '已用', quota: '总额度', left: '剩余', unlimited: '不限量', expires: '到期', never: '永久', reset: '下次重置', none: '不重置',
     down: '下行', up_: '上行', status: '状态', ok: '正常', paused: '已停用', r_quota: '流量已用完', r_expired: '已到期', r_manual: '已被管理员停用', r_remote: '已被主服务器停用', r_devices: '同时在线设备过多',
-    shared: '分给受邀人', invited_by: '邀请人', online: '在线', online_now: '正在使用', devices: '个设备', offline: '当前未连接',
+    shared: '分给受邀人', invited_by: '邀请人', online: '在线', online_now: '正在使用', devices: '个设备', offline: '暂无设备在线',
     import: '导入到 App', import_tip: '手机上直接点击按钮；电脑上复制链接，在 App 中选择「从 URL 导入」。订阅会自动更新。', copy: '复制订阅链接',
     sr_full: '小火箭', sr_full_tip: '「小火箭」导入完整配置：节点 + 分流 + DNS。', sr_nodes: '小火箭（只导入节点）', scan: '手机扫码导入',
     apps: '装哪个 App', open_app: '在 vps2vpn 客户端中打开', get_app: '还没有安装 vps2vpn 客户端？点击此处免费下载',
@@ -27,7 +27,7 @@ const T = {
     invites: '邀请朋友', invites_tip: '从你的额度中分出一部分给朋友。朋友注册后，你每月的额度会立即减去分给对方的部分，直到对方的账号到期或被删除；对方的用量只从这部分中扣除。未使用的邀请码可以随时撤销；要收回已注册用户的额度，请联系管理员。你自己至少保留 1 GB。',
     can_share: '可分出', quota_each: '每人多少 GB', uses: '可用次数', valid: '邀请码有效天数', note: '备注（可选）', make: '生成邀请码',
     no_share: '不限量账号不能分出额度；如需邀请码，请联系管理员。', share_paused: '账号停用或到期期间不能生成邀请码。', share_none: '可分出的额度不足 0.1 GB（你自己至少保留 1 GB），暂时不能生成邀请码。', inv_none: '还没有生成过邀请码。', revoke: '撤销', revoked: '已撤销', q_revoke: '撤销这个邀请码？', revoke_tip: '撤销后，{c} 不能再用来注册；已经注册的账号不受影响。', q_rotate: '更换订阅链接？',
-    st_unused: '可用', st_used: '已用完', st_revoked: '已撤销', st_expired: '已过期', st_void: '已失效：你的额度不足', reserved: '已预留给邀请码', used_by: '已注册', send_link: '复制注册链接',
+    st_unused: '可用', st_used: '已用完', st_revoked: '已撤销', st_expired: '已过期', st_void: '已失效：你的额度不足', reserved: '已预留给邀请码', reserved_tip: '还没人用的邀请码预留了 {gb}。这部分你自己也能用，用掉后这些邀请码会失效。', used_by: '已注册', send_link: '复制注册链接',
     invitees: '你邀请的人', pw: '登录密码', pw_tip: '设置密码后，可以用用户名和密码登录会员中心，忘记订阅链接时也能登录。', pw_tip_link: '通过专属链接打开此页时，无需输入旧密码即可设置新密码（链接本身就是凭证）。', pw_set: '设置密码', pw_change: '修改密码', pw_old: '当前密码',
     saved: '已保存', member_link: '会员中心网址', link_mode: '这是你的专属页面，链接即凭证，请勿发给他人。', days: '天',
     dv: '我的设备', dv_tip: '这里列出用 vps2vpn 客户端（1.0.29 及以上）连接过的设备；其他软件的设备不在列表中，但计入「同时在线」。「移除」只对 vps2vpn 客户端有效；要让所有设备都无法连接，请使用下方的「更换订阅链接」。',
@@ -58,7 +58,7 @@ const T = {
     logout: 'Sign out', wrong: 'Wrong name or password', mismatch: 'Passwords do not match',
     used: 'Used', quota: 'Quota', left: 'Left', unlimited: 'unlimited', expires: 'Expires', never: 'never', reset: 'Next reset', none: 'never',
     down: 'down', up_: 'up', status: 'Status', ok: 'active', paused: 'paused', r_quota: 'quota used up', r_expired: 'expired', r_manual: 'paused by the admin', r_remote: 'paused by the main server', r_devices: 'too many devices',
-    shared: 'Shared with invitees', invited_by: 'Invited by', online: 'Online', online_now: 'in use now', devices: 'devices', devices_1: 'device', offline: 'not connected',
+    shared: 'Shared with invitees', invited_by: 'Invited by', online: 'Online', online_now: 'in use now', devices: 'devices', devices_1: 'device', offline: 'no device online',
     import: 'Import into an app', import_tip: 'On a phone, tap a button; on a computer, copy the link and choose "Import from URL" in the app. The subscription updates itself.', copy: 'Copy subscription link',
     sr_full: 'Shadowrocket', sr_full_tip: '"Shadowrocket" imports the full config: nodes + routing + DNS.', sr_nodes: 'Shadowrocket (nodes only)', scan: 'Scan with your phone',
     apps: 'Which app', open_app: 'Open in the vps2vpn app', get_app: 'No vps2vpn app yet? Download it here (free)',
@@ -71,7 +71,7 @@ const T = {
     invites: 'Invite friends', invites_tip: 'Share part of your quota. As soon as a friend registers, your monthly quota drops by their share until their account expires or is deleted; what they use only comes out of that share. You can revoke a code nobody has used yet; taking a share back from someone who already registered needs the admin. You always keep at least 1 GB.',
     can_share: 'You can share', quota_each: 'GB per person', uses: 'Uses', valid: 'Code valid (days)', note: 'Note (optional)', make: 'Create code',
     no_share: 'Unlimited accounts cannot share quota; ask the admin for invite codes.', share_paused: 'A paused or expired account cannot create invite codes.', share_none: 'Less than 0.1 GB left to share (you always keep at least 1 GB), so no invite code for now.', inv_none: 'No invite codes yet.', revoke: 'Revoke', revoked: 'Revoked', q_revoke: 'Revoke this invite code?', revoke_tip: '{c} can no longer be used to sign up. Accounts already created stay.', q_rotate: 'Change your subscription link?',
-    st_unused: 'usable', st_used: 'used up', st_revoked: 'revoked', st_expired: 'expired', st_void: 'void: not enough quota left', reserved: 'Kept for invite codes', used_by: 'Registered', send_link: 'Copy sign-up link',
+    st_unused: 'usable', st_used: 'used up', st_revoked: 'revoked', st_expired: 'expired', st_void: 'void: not enough quota left', reserved: 'Kept for invite codes', reserved_tip: 'Your unused invite codes hold {gb}. You can still use it yourself; once you do, those codes stop working.', used_by: 'Registered', send_link: 'Copy sign-up link',
     invitees: 'People you invited', pw: 'Password', pw_tip: 'With a password you can sign in to the member center by name (handy if you lose the link).', pw_tip_link: 'Opened from your personal link, you can set a new password without the old one (the link itself is the key).', pw_set: 'Set password', pw_change: 'Change password', pw_old: 'Current password',
     saved: 'Saved', member_link: 'Member center', link_mode: 'This is your personal page. The link is the key: do not share it.', days: 'days',
     dv: 'My devices', dv_tip: 'Devices that connected with the vps2vpn app (1.0.29 or later) are listed here; devices using other apps are not, but they count as online. "Remove" works on the vps2vpn app only; to cut off every device, use "New subscription link" below.',
@@ -283,8 +283,10 @@ async function renderHome() {
       on ? chip('info', t('online_now') + (dev ? ' · ' + dev + ' ' + tn('devices', dev) : '')) : chip('off', t('offline'))),
     h('div', {class: 'usage-hero'}, ringBox, h('div', {class: 'mini-stats m-stats'},
       stat(t('used'), fmt.bytes(used)), stat(t('quota'), q != null ? fmt.bytes(q) : t('unlimited')),
-      stat(t('left'), q != null ? fmt.bytes(Math.max(0, q - used - (me.reserved_gb || 0) * GB)) : t('unlimited')),
-      me.reserved_gb ? stat(t('reserved'), me.reserved_gb + ' GB') : null, stat(t('expires'), !me.expire_at && me.expire_after_days ? t('first_use').replace('{n}', me.expire_after_days) : dateStr(me.expire_day || me.expire_at)),
+      // what the server lets this account still use, as the apps show it: unused invite codes do not stop it
+      // (using their share only voids them, #373), so they are explained by the invite panel, not taken off here
+      stat(t('left'), q != null ? fmt.bytes(Math.max(0, q - used)) : t('unlimited')),
+      stat(t('expires'), !me.expire_at && me.expire_after_days ? t('first_use').replace('{n}', me.expire_after_days) : dateStr(me.expire_day || me.expire_at)),
       me.extra_gb ? stat(t('extra'), '+' + me.extra_gb + ' GB') : null,
       stat('↓ ' + t('down'), fmt.bytes(me.used_down)), stat('↑ ' + t('up_'), fmt.bytes(me.used_up)),
       stat(t('reset'), me.next_reset ? dateStr(me.next_reset_day || me.next_reset) : t('none')),
@@ -439,8 +441,9 @@ function invitesPanel() {
       await renderHome();
     } catch (e) { err(e); b.disabled = false; }
   };
-  return panel(t('invites'), null, chip('info plain', t('can_share') + ' ' + me.capacity + ' GB'), h('div', {class: 'stack'},
+  return panel(t('invites'), null, chip('info plain', t('can_share') + ' ' + fmt.bytes(me.capacity * GB)), h('div', {class: 'stack'},
     h('p', {class: 'muted m-tip'}, t('invites_tip')),
+    me.reserved_gb ? h('p', {class: 'muted m-tip'}, t('reserved_tip').replace('{gb}', fmt.bytes(me.reserved_gb * GB))) : null,
     h('div', {class: 'form-grid'}, field(t('quota_each'), f.gb), field(t('uses'), f.uses), field(t('valid'), f.days), field(t('note'), f.note)),
     h('div', null, b), invList()));
 }

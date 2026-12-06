@@ -1,7 +1,6 @@
 """Outside review, round 8 (base v0.2.26): S8-05 (web side), S8-06, S8-07, S8-10, S8-11.
     python -m unittest tests.test_audit8 -v"""
 import os
-import re
 import subprocess
 import tempfile
 import shutil
@@ -124,7 +123,6 @@ class MemberPageZeroQuota(unittest.TestCase):
 
 from tests import test_member_page as tm          # noqa: E402  (sets VPS2VPN_ROOT / dev mode first)
 from vps2vpn import cluster, db, notify, qr, web  # noqa: E402
-import json                                       # noqa: E402
 import threading                                  # noqa: E402
 import time                                       # noqa: E402
 
@@ -242,7 +240,7 @@ class MemberQrAndRequests(tm.Server):
         st, d = self.j('POST', self.base + 'api/request', {'add_gb': '10' + nl * 3, 'reason': 'more'})
         self.assertEqual(st, 200, d)
         self.assertEqual(len(sent), 1)
-        self.assertIn('+10 GB', sent[0])
+        self.assertIn('申请增加 10 GB', sent[0])
         self.assertNotIn(nl, sent[0])
 
 

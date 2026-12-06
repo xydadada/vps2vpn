@@ -7,7 +7,6 @@ H3-06 (#364)  ufw and firewalld kept every port the panel ever opened: a line mo
        are never touched.
 H3-07 (#364)  restoring a backup (how an owner moves to a new server) opens the backup's ports on this server's firewall
 """
-import json
 import os
 import shutil
 import subprocess
@@ -19,6 +18,8 @@ from tests import test_features as tf
 from tests.test_deploy import INSTALL_SH, TEST_BASH, _posix
 from tests.test_deploy_review import SETTINGS
 from vps2vpn import db, paths, system
+
+PW = {'X-V2V-Password': 'adminpassword'}     # a restore asks for the admin password again
 
 
 class FakeUfw:
@@ -140,7 +141,7 @@ class Uninstall(unittest.TestCase):
         stubs = os.path.join(tmp, 'stubs')
         os.makedirs(stubs)
         for name, body in (('ufw', ufw_stub), ('firewall-cmd', fwd_stub), ('iptables', '#!/bin/sh\nexit 1\n'),
-                           ('ip6tables', '#!/bin/sh\nexit 1\n')):
+                           ('ip6tables', '#!/bin/sh\nexit 1\n'), ('nft', '#!/bin/sh\nexit 1\n')):
             with open(os.path.join(stubs, name), 'w', encoding='utf-8', newline='\n') as f:
                 f.write(body)
             os.chmod(os.path.join(stubs, name), 0o755)
@@ -179,7 +180,7 @@ class RestoreOpensPorts(tf.MemberWeb):
         data['settings']['tuic_port'] = 31999
         seen = []
         with mock.patch.object(system, 'open_firewall', side_effect=lambda s, **kw: seen.append(s['tuic_port']) or []):
-            st, body, _ = self.req('POST', '/adm/api/restore', data)
+            st, body, _ = self.req('POST', '/adm/api/restore', data, headers=PW)
         self.assertEqual(st, 200, body)
         self.assertIn(31999, seen)
 

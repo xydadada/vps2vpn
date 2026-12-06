@@ -9,10 +9,13 @@ import sqlite3
 import threading
 import time
 import unittest
+import urllib.parse
 from unittest import mock
 
 from tests import test_unit as tu          # sets VPS2VPN_ROOT / dev mode first
 from vps2vpn import certs, db, jobs, notify, rules, secure, subscription, web
+
+PW = {'X-V2V-Password': 'adminpassword'}     # a restore asks for the admin password again
 
 GIB = 1 << 30
 
@@ -183,6 +186,58 @@ class TelegramCommands(tu.Base):
         self.assertEqual([p['text'] for p in sent], ['reply to /help'])
         self.assertEqual(sent[0]['chat_id'], '42')
         self.assertEqual(calls[1][1]['offset'], 2)                       # old update acknowledged, not answered
+
+    def test_request_buttons_only_from_the_owner_and_only_once(self):
+        db.set_settings(tg_token='1:x', tg_chat='42', tg_verified=True, setup_done=True, tg_bot=True)
+        uid = db.add_user('bea', 10, used_down=12 * GIB, enabled=0, disabled_reason='quota')
+        rid = db.add_request(uid, 5, 'exams')
+        stop = threading.Event()
+        press = lambda frm, chat_type='private', data='req:%d:a' % rid: {'id': 'q%d' % frm, 'data': data, 'from': {'id': frm},
+            'message': {'message_id': 5, 'text': 'bea asks', 'chat': {'id': 42, 'type': chat_type}}}
+        batches = [{'result': []},                                                   # priming
+                   {'result': [{'update_id': 2, 'callback_query': press(7)},          # a stranger
+                               {'update_id': 3, 'callback_query': press(9, 'group')},
+                               {'update_id': 4, 'callback_query': press(42)},         # the owner
+                               {'update_id': 5, 'callback_query': press(42)}]}]       # pressed twice
+        calls = []
+
+        def fake_call(token, method, params=None, timeout=10):
+            calls.append((method, dict(params or {})))
+            if method == 'getUpdates':
+                if not batches:
+                    stop.set()
+                    return {'result': []}
+                return batches.pop(0)
+            return {'ok': True}
+        real, enforce = notify._call, jobs.enforce
+        notify._call, jobs.enforce = fake_call, lambda *a, **k: None
+        try:
+            notify.bot_loop(stop, lambda text: '', lambda m: None, jobs.tg_press)
+        finally:
+            notify._call, jobs.enforce = real, enforce
+        self.assertIn('callback_query', calls[0][1]['allowed_updates'])
+        answers = [p['text'] for m, p in calls if m == 'answerCallbackQuery']
+        self.assertEqual(len(answers), 2)                                  # strangers get nothing
+        self.assertIn('5 GB', answers[0])
+        self.assertIn('已经处理过', answers[1])
+        self.assertEqual(db.request_by_id(rid)['status'], 'approved')
+        u = db.user(uid)
+        self.assertEqual((u['extra_gb'], u['enabled']), (5, 1))            # 15 GB now cover the 12 used
+        self.assertEqual(jobs.tg_press('req:x:a'), '')                     # not ours: no answer
+
+    def test_buttons_only_while_the_command_bot_runs(self):
+        db.set_settings(tg_token='1:x', tg_chat='42', tg_verified=True, tg_bot=False)
+        sent = []
+        real = notify._call
+        notify._call = lambda token, method, params=None, timeout=10: (sent.append(params), {'ok': True})[1]
+        try:
+            notify.send('a', buttons=[[('Approve', 'req:1:a')]])
+            db.set_settings(tg_bot=True)
+            notify.send('b', buttons=[[('Approve', 'req:1:a')]])
+        finally:
+            notify._call = real
+        self.assertNotIn('reply_markup', sent[0])
+        self.assertEqual(json.loads(sent[1]['reply_markup'])['inline_keyboard'][0][0]['callback_data'], 'req:1:a')
 
     def test_day_scale_reminder_is_not_repeated_after_a_restart(self):
         db.set_settings(tg_token='1:x', tg_chat='42', tg_verified=True)
@@ -407,7 +462,7 @@ class AdminWeb(tu.Base):
         before = db.export_all()
         damaged = json.loads(json.dumps(before))
         damaged['invites'][0]['used_by'] = 'not-an-id'
-        status, body, _ = self.req('POST', '/adm/api/restore', damaged)
+        status, body, _ = self.req('POST', '/adm/api/restore', damaged, headers=PW)
         self.assertEqual(status, 400, body)
         self.assertEqual(db.export_all(), before)
         self.assertEqual(self.req('GET', '/adm/api/invites')[0], 200)
@@ -416,15 +471,15 @@ class AdminWeb(tu.Base):
                              ('valid_until', None), ('max_uses', 0), ('reset_day', 40), ('status', 'odd')):
             damaged = json.loads(json.dumps(before))
             damaged['invites'][0][field] = value
-            status, body, _ = self.req('POST', '/adm/api/restore', damaged)
+            status, body, _ = self.req('POST', '/adm/api/restore', damaged, headers=PW)
             self.assertEqual(status, 400, (field, value, body))
         damaged = json.loads(json.dumps(before))
         damaged['invites'].append(dict(damaged['invites'][0], id=damaged['invites'][0]['id'] + 1))
-        self.assertEqual(self.req('POST', '/adm/api/restore', damaged)[0], 400)    # duplicate code
+        self.assertEqual(self.req('POST', '/adm/api/restore', damaged, headers=PW)[0], 400)    # duplicate code
         self.assertEqual(db.export_all(), before)
         # a good restore forgets the old install's alert history (its keys name other users)
         db.x('INSERT OR REPLACE INTO alerts_sent(key, at) VALUES(?, ?)', ('old-key', int(time.time())))
-        self.assertEqual(self.req('POST', '/adm/api/restore', before)[0], 200)
+        self.assertEqual(self.req('POST', '/adm/api/restore', before, headers=PW)[0], 200)
         self.assertEqual(db.q('SELECT COUNT(*) AS n FROM alerts_sent')[0]['n'], 0)
 
     def test_speed_limits_servers_and_traffic_rate_over_https(self):
@@ -1041,7 +1096,7 @@ class AuthHardening(tu.Base):
         backup = db.export_all()
         backup['settings']['stats_secret'] = ''
         backup['settings']['node_key'] = ''
-        st, body, _ = self.req('POST', '/adm/api/restore', backup)
+        st, body, _ = self.req('POST', '/adm/api/restore', backup, headers=PW)
         self.assertEqual(st, 200, body)
         s = db.settings()
         self.assertTrue(s['stats_secret'] and s['node_key'])
@@ -1206,7 +1261,7 @@ class AuthHardening(tu.Base):
                 self.assertIsNone(db.member_session(self.cookie.split('=', 1)[1]))
 
     def test_revoked_member_authority_cannot_finish_noncredential_writes(self):
-        from vps2vpn import devices, feedback, members
+        from vps2vpn import devices, members
         did = '11111111-1111-4111-8111-111111111111'
         for by_link in (False, True):
             for endpoint in ('request', 'invite', 'invite-revoke', 'feedback', 'report', 'device',
@@ -1349,6 +1404,57 @@ class AuthHardening(tu.Base):
             self.assertIn("base-uri 'self'", csp)
             self.assertIn("form-action 'self'", csp)
             self.assertIn("object-src 'none'", csp)
+
+
+class PasswordAgain(AdminWeb):
+    """A backup holds the password hash, the 2FA secret and every key, and a restore replaces the admin's password
+    and 2FA: a session cookie alone (stolen, or a browser left signed in) must not do either."""
+
+    def test_backup_needs_the_password(self):
+        self.login()
+        self.assertEqual(self.req('GET', '/adm/api/backup')[0], 405)          # no plain download link any more
+        for body in ({}, {'password': ''}, {'password': 'wrong-password'}, {'password': 'x' * 129}):
+            st, data, _ = self.req('POST', '/adm/api/backup', body)
+            self.assertEqual(st, 403, body)
+            self.assertTrue(json.loads(data)['password_required'])
+        st, data, r = self.req('POST', '/adm/api/backup', {'password': 'adminpassword'})
+        self.assertEqual(st, 200, data)
+        self.assertEqual(json.loads(data)['format'], 'vps2vpn-backup-1')
+        self.assertIn('attachment', r.getheader('Content-Disposition'))
+
+    def test_restore_needs_the_password_before_the_backup_is_read(self):
+        self.login()
+        before = db.export_all()
+        changed = json.loads(json.dumps(before))
+        changed['settings']['admin_hash'] = secure.hash_password('attacker-password')
+        changed['settings']['admin_totp'] = ''
+        for headers in ({}, {'X-V2V-Password': 'wrong-password'}, {'X-V2V-Password': '%FF%FE'}):
+            st, data, _ = self.req('POST', '/adm/api/restore', changed, headers=headers)
+            self.assertEqual(st, 403, (headers, data))
+        self.assertEqual(db.export_all(), before)
+        # percent-encoded UTF-8, as the panel sends it
+        db.set_settings(admin_hash=secure.hash_password('密码-password'))
+        st, data, _ = self.req('POST', '/adm/api/restore', before,
+                               headers={'X-V2V-Password': urllib.parse.quote('密码-password')})
+        self.assertEqual(st, 200, data)
+
+    def test_wrong_passwords_are_rate_limited(self):
+        self.login()
+        for _ in range(web.FAIL_PER_ADDRESS):
+            self.assertEqual(self.req('POST', '/adm/api/backup', {'password': 'wrong-password'})[0], 403)
+        self.assertEqual(self.req('POST', '/adm/api/backup', {'password': 'adminpassword'})[0], 429)
+        self.assertEqual(self.req('POST', '/adm/api/restore', db.export_all(), headers=PW)[0], 429)
+
+    def test_panel_asks_for_the_password(self):
+        with open(os.path.join(os.path.dirname(web.__file__), 'static', 'app.js'), encoding='utf-8') as f:
+            src = f.read()
+        self.assertNotIn("href: 'api/backup'", src)
+        self.assertIn("api('backup', {password: pw}, {blob: true})", src)
+        self.assertIn("'X-V2V-Password': encodeURIComponent(pw)", src)
+
+
+for _name in [n for n in vars(AdminWeb) if n.startswith('test_')]:
+    setattr(PasswordAgain, _name, None)       # AdminWeb's own tests run once, in AdminWeb
 
 
 if __name__ == '__main__':

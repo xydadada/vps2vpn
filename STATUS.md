@@ -8,7 +8,7 @@
 
 - **Latest：v0.2.55**（tag 指向 `099232c`，2026-12-03 发布）。**准备发 v0.2.56**：版本号提交见第 2 节步骤，内容是 `CHANGELOG.md` 的 0.2.56 一节（面板一键升级 #378、主面板升级子服务器 #380、体检自动修复、时间实测校准、两轮逻辑审查 #372 #376 #377、#283 小火箭 HY2 混淆）。发版说明草稿在项目文件 `release/vps2vpn-v0.2.56-notes.md`。
 - **测试服务器**（地址只写在用户电脑上，不进仓库）：2026-12-04 升到 main `bc8e47b` 并验证通过。改动前先 `sudo vps2vpn backup`。
-- **0.2.56 发版后要做**：在测试服务器上用面板「一键升级」或 `vps2vpn upgrade --reinstall` 真跑一遍升级流程（systemd-run → install.sh → 面板重启 → 记录结果），这条路还没在真服务器上走过。
+- **面板一键升级已在测试服务器上验证（2026-12-06）**：用本地模拟的版本（只替换 GitHub 下载，其余全是真流程，经面板 `/api/upgrade` 发起）跑了两轮：正常升级约 31–36 秒、面板中断不到 5 秒；故意做坏的版本自动回滚并在面板记录失败；签名不对的版本被拒；只换面板版本时三个核心不重启（#388，PID 不变、在线连接不断）。测试工具在用户电脑 `C:\actions-runner\vps2vpn-lab\upgrade-e2e\`（不进仓库），以后发版前可重跑。0.2.56 正式发版后，再用真实 GitHub 发布确认一次签名链路。
 - 当前方向（2026-12-04 用户）：把服务端「傻瓜式」做到极致，新手全程不用碰命令行。
 
 ### 进行中的分支（开工先登记，收工更新）
@@ -20,6 +20,13 @@
 | `wip/20261128-review-fixes` | 维护者 | #163 #164 #166 #170–#173 | 已在 0.2.53 里，可以删 |
 | `wip/20261129-*` 四个分支 | 外部 Agent | 见 PR #263 | 内容已由 #263 cherry-pick 进 main，可以删 |
 | `claude/project-thread-vfg26r` | 维护者（「傻瓜式做到极致」线程） | #378 #380 已合；0.2.56 版本号提交 | 进行中 |
+| `claude/project-thread-wamtwf` | 维护者（「理顺产品业务逻辑」线程） | 业务逻辑审查 2026-12-06（会员中心剩余、本期加流量、Telegram 批准、子服务器本机账号）；客户端部分另开 PR | #392 合入后可以删 |
+| `claude/project-thread-c0acjq` | 维护者（「排查兼容性和分流逻辑」线程） | HISTORY R-13 服务端部分 | #390 已合，可以删 |
+| `claude/project-thread-5ial0z-upgrade-restart` | 维护者（「服务端稳定性和性能」线程） | 升级后只重启有变化的内核 | #388 已合，可以删 |
+| `claude/project-thread-5ial0z` | 维护者（「服务端稳定性和性能」线程） | #384、离线 perf-review 的多服务器并行同步和数据库清理 | #387 已合，可以删 |
+| `claude/project-thread-b1wj7s` | 维护者（「加固服务端安全」线程） | #385、#395 和登录凭据只存哈希都已合 | 可以删 |
+| `claude/project-thread-urc2p4` | 维护者（「补齐测试和自动构建」线程） | CI 加 ruff 静态检查、dependabot（只管 Actions） | 进行中，PR 合入后可以删 |
+| `claude/project-thread-3upwfj` | 维护者（「提升服务端安装兼容性」线程） | 容器沙箱、nftables 防火墙、发行版矩阵 | 进行中 |
 | 其余 `fix/*`、`docs/*`、`security/*`、`ui/*` 分支 | 未登记（多半是外部 AI） | 未知 | 没审，按下面待办的优先级逐个核对 |
 
 - **下一步**：版本号提交合入 main、`test` 全绿后，按第 2 节打 tag v0.2.56（要用户在线程里亲手打字确认，经用户电脑操作）；然后在测试服务器上验证一键升级。
@@ -37,6 +44,7 @@ PYTHONIOENCODING=utf-8 V2V_TEST_BASH="C:\Program Files\Git\usr\bin\bash.exe" pyt
 2. 提交时只 add 自己改的文件。
 3. 先 `git push origin main`，等 `test` workflow 全绿（容器里的安装和卸载只有 CI 能测）。
 4. 再 `git tag vX.Y.Z && git push origin vX.Y.Z`，等 `release` workflow 通过。自 0.2.51 起，`release` 先调用 `test.yml`，在 tag 指向的提交上重跑完整测试；`source` 通过 `needs: tests` 等测试成功后才发布。第 3 步仍要做：先确认主分支测试通过，再打 tag。
+   `source` 任务会用仓库 Secret `SERVER_RELEASE_SIGNING_KEY`（服务端发布密钥，2026-12-06 用户定为放 GitHub、CI 自动签）给源码包签名，附上 `.sig`。没有这个 Secret 或签名对不上 `vps2vpn/upgrade.py` 的 `PUBLIC_KEY`，什么都不发布。面板升级只装带正确 `.sig` 的版本。密钥用 `tools/new_release_key.sh` 生成，只生成一次：换密钥后，装着旧公钥的服务器没法在面板里升级到新密钥签的版本，要在那台上运行一次安装命令。
 5. 用 `gh release edit vX.Y.Z --notes-file 说明.md` 写中英双语说明。
 6. 用 `gh api repos/xydadada/vps2vpn/releases/latest` 确认它是 Latest。
 

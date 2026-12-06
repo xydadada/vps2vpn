@@ -553,20 +553,27 @@ def decide(rid, approve, add_gb=None, answer=''):
             db.decide_request(rid, 'rejected', answer)
             return
         gb = r['add_gb'] if explicit_gb is None else explicit_gb
-        if u['quota_gb']:                         # unlimited stays unlimited
-            # A request is "more for now" ("exams this month"): a top-up for the current period, dropped at the
-            # account's next traffic reset. Raising the plan itself is the owner's edit, not an approval.
-            db.update_user(u['id'], extra_gb=extra(u) + gb)
-        if u['disabled_reason'] == 'quota' or u['throttled']:
-            # Switch it back on (or back to full speed) only if the new quota really covers what was used;
-            # otherwise the next enforce pass would pause it again and tell the owner a second time.
-            fresh = db.user(u['id'])
-            now = time.time()
-            quota = effective_quota(fresh, None, now)
-            expired = bool(fresh['expire_at']) and fresh['expire_at'] <= now
-            if not expired and (not fresh['quota_gb'] or fresh['used_up'] + fresh['used_down'] < quota * (1 << 30)):
-                upd = {'throttled': 0}
-                if u['disabled_reason'] == 'quota':
-                    upd.update(enabled=1, disabled_reason='')
-                db.update_user(u['id'], **upd)
+        top_up(u, gb)
         db.decide_request(rid, 'approved', answer, gb)
+
+
+def top_up(u, gb):
+    """`gb` more for the current period ("exams this month"), dropped at the account's next traffic reset. Raising
+    the plan itself is the owner's edit. An approved request and the owner's own "Add data" both come here.
+    Call it inside a transaction; returns True when the account had a quota to add to (unlimited stays so)."""
+    if not u['quota_gb']:
+        return False
+    db.update_user(u['id'], extra_gb=extra(u) + gb)
+    if u['disabled_reason'] == 'quota' or u['throttled']:
+        # Switch it back on (or back to full speed) only if the new quota really covers what was used;
+        # otherwise the next enforce pass would pause it again and tell the owner a second time.
+        fresh = db.user(u['id'])
+        now = time.time()
+        quota = effective_quota(fresh, None, now)
+        expired = bool(fresh['expire_at']) and fresh['expire_at'] <= now
+        if not expired and fresh['used_up'] + fresh['used_down'] < quota * (1 << 30):
+            upd = {'throttled': 0}
+            if u['disabled_reason'] == 'quota':
+                upd.update(enabled=1, disabled_reason='')
+            db.update_user(u['id'], **upd)
+    return True
