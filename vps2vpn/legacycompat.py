@@ -9,7 +9,8 @@ owner deletes the file (or turns it off in the panel) and nothing here does anyt
     {"hy2_bare": true,                       # Hysteria 2: the bare password (old apps) is accepted too
      "tuic": {"<account uuid>": {"uuid": "...", "password": "..."}},   # each account's old TUIC login
      "cert": {"crt": "/etc/vps2vpn/cert/legacy.crt", "key": "/etc/vps2vpn/cert/legacy.key",
-              "sni": "old-panel.internal"}}   # Hysteria 2 / TUIC keep the old certificate apps pinned
+              "sni": "old-panel.internal"},   # Hysteria 2 / TUIC keep the old certificate apps pinned
+     "tunnels": {"203.0.113.5:2053": 42001}}  # older form of a joined server's `via` (vps2vpn server-via)
 
 An older name of the same file, legend-compat.json, is read when the new name is missing.
 Accounts are matched by their Reality UUID, which the import keeps and which is the same on every server.
@@ -34,7 +35,13 @@ _last_old = {}            # kind -> time of the last login made the old way, sin
 
 
 def _clean(raw):
-    out = {'hy2_bare': raw.get('hy2_bare') is True, 'tuic': {}, 'cert': None}
+    out = {'hy2_bare': raw.get('hy2_bare') is True, 'tuic': {}, 'cert': None, 'tunnels': {}}
+    tunnels = raw.get('tunnels')
+    if isinstance(tunnels, dict):
+        for k, v in tunnels.items():
+            if (isinstance(k, str) and re.fullmatch(r'[0-9A-Fa-f.:\[\]]{3,64}:\d{1,5}', k) and type(v) is int
+                    and 1024 <= v <= 65535):
+                out['tunnels'][k.lower()] = v
     tuic = raw.get('tuic')
     if isinstance(tuic, dict):
         for k, v in tuic.items():
@@ -58,7 +65,7 @@ def load():
         st = os.stat(path)
         key = (path, st.st_mtime_ns, st.st_size, st.st_ino)
     except OSError:
-        return {'hy2_bare': False, 'tuic': {}, 'cert': None}
+        return _clean({})
     with _lock:
         if _cache['key'] == key:
             return _cache['data']
@@ -89,6 +96,12 @@ def tuic_login(u):
 def cert():
     """{'crt', 'key', 'sni'} of the old certificate Hysteria 2 / TUIC keep presenting, or None."""
     return load()['cert']
+
+
+def tunnel(host, port):
+    """The 127.0.0.1 port of an SSH forward to this joined server's panel (older form of its `via`), or None."""
+    h = host if ':' not in host else '[%s]' % host
+    return load()['tunnels'].get(('%s:%d' % (h, port)).lower())
 
 
 def note_old_login(kind):
