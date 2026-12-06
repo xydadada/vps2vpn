@@ -128,8 +128,9 @@ class Installer(unittest.TestCase):
 
     def apply_args(self, prev, new, restart, extra=''):
         """The `vps2vpn apply` arguments do_install ends an install with."""
-        # the python stub: `-m vps2vpn init` prints the result line, `-c <reads setup_done>` says 1
-        self.stub('fakepy', 'case "$*" in *apply*) echo "$@" >> "$T/applied" ;; *setup_done*) echo 1 ;; '
+        # the python stub: `-m vps2vpn init` prints the result line, `-c <reads setup_done>` says 1 after reading
+        # its input like python does (exiting first made printf in that pipe die of SIGPIPE: setup_done 0, no apply)
+        self.stub('fakepy', 'case "$*" in *apply*) echo "$@" >> "$T/applied" ;; *setup_done*) cat >/dev/null; echo 1 ;; '
                             '*init*) echo \'{"setup_done": true}\' ;; esac\nexit 0\n')
         self.stub('systemctl', 'case "$1" in show) echo active ;; esac\nexit 0\n')
         self.bash('LIB="$T/lib"; PY="$STUBS/fakepy"; SNAPSHOT=""\n'

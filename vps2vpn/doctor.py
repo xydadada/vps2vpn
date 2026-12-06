@@ -262,6 +262,11 @@ def rule_mirror():
     st = rules.mirror_status()
     age = st['age']
     fix = 'press "Update routing rules now"; the server needs to reach github.com'
+    if (not st['present'] or st['missing'] or age is None or age >= 3 * 86400) and joined_only():
+        # Apps take their rule files from the main server's address: a server that only serves the main server's
+        # accounts never hands one out, and a missing file here was shown in red for nothing.
+        return [_check('rules', True, 'not needed: a joined server, apps get the rules from the main server',
+                       '', 'rules_joined')]
     if not st['present']:
         return [_check('rules', False, 'never', fix, 'rules_never')]
     if st['missing']:
@@ -271,6 +276,13 @@ def rule_mirror():
     return [_check('rules', age is not None and age < 3 * 86400,
                    'updated %s hours ago' % (age // 3600),
                    fix, 'rules_age', h=age // 3600)]
+
+
+def joined_only():
+    """A server another (main) server has joined, with no accounts of its own: no app ever uses its links."""
+    if not db.settings().get('node_master'):
+        return False
+    return all(u.get('remote_id') for u in db.users())
 
 
 def speed_limits():
@@ -492,6 +504,7 @@ ZH_DETAIL = {
     'rules_age': _hours_zh,
     'rules_partial': '只下载了一部分（{present}/{expected}，缺少 {missing} 个文件）',
     'rules_never': '从未更新',
+    'rules_joined': '不需要：这是加入到主服务器的服务器，软件从主服务器下载规则',
     'limits_ok': '{n} 个账号在网卡 {dev} 上限速',
     'limits_partial': '限速没有完全生效（网卡 {dev}）',
     'limits_err': '限速设置失败',

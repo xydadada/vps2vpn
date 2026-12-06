@@ -5,6 +5,26 @@
 0.2.56 was prepared but never tagged, so this is the first release since 0.2.55 and carries both sections: what is new since 0.2.56 was written up (below) and the 0.2.56 section after it (panel upgrades, Fix buttons, measured clock). A server on 0.2.55 or older upgrades once with the install command; from 0.2.57 on, upgrades can be done from the panel.
 0.2.56 准备好了但没有单独发布，所以这是 0.2.55 之后的第一个正式版，包含下面两部分：0.2.56 写好之后新增的内容，以及后面 0.2.56 一节（面板一键升级、自动修复、时间实测）。0.2.55 及更早的服务器要运行一次安装命令升级，从 0.2.57 起就可以在面板里升级。
 
+- **Lessons from moving an older panel's users onto vps2vpn (2026-12-05).**
+  - Server names get their country's flag in front (where the server measured its own address to be), so "新加坡" and "新加坡2" are told apart at a glance in any app. A name that already has a flag keeps it; Settings > Routing can turn flags off.
+  - New setting: with several servers, "Proxy" can list the servers only instead of every line of every server too (a short list in plain Clash / FlClash, like most subscriptions). Off by default, because the vps2vpn app marks single lines in that list.
+  - New setting: "Auto" may also move to a server with a higher rate, after every cheaper one is down. Off by default.
+  - A server's own group now picks its line by measurement (url-test with the usual tolerance) also without IPv6 copies: a fallback group kept members on Hysteria 2 while their network only slowed UDP down. "TCP first" still keeps the owner's order.
+  - The owner's own domain lists: a list longer than 100 domains is no longer written into every subscription but served as a rule file the apps download (mihomo text, sing-box source, Shadowrocket list), at an address that changes with the list. An imported list of ~8000 domains made each subscription about 1 MB, every app's DNS policy thousands of entries long, and the panel rebuilt all of it for each api/me request.
+  - `install.sh` sets `umask 022`: run from another root script with umask 077, the library folder came out root-only, the cores (running as vps2vpn) could not start and the lines stayed down.
+  - Health check: a joined server that only serves the main server's accounts no longer shows the routing rules in red; apps take the rule files from the main server.
+  - For a day after a server is added or removed, subscriptions ask apps to refresh hourly (Profile-Update-Interval), so plain apps show the new server within the hour instead of up to 12 hours later.
+  - `vps2vpn add-server <join code> [--name] [--rate] [--via 127.0.0.1:PORT]` joins a server from the command line. `--via` reaches it through an SSH forward on this machine, so its panel port needs no opening in a cloud firewall.
+  **从旧面板把用户迁到 vps2vpn 时发现的问题（2026-12-05）。**
+  - 服务器名前面自动加国旗（按服务器自己测到的所在国家），「新加坡」「新加坡2」在任何软件里都一眼分得清。名字里已经有国旗的不再加；「分流」设置里可以关掉。
+  - 新设置：多台服务器时，「节点选择」可以只列出各台服务器，不再把每台的每个节点都列一遍（普通 Clash / FlClash 里列表短得多，和多数订阅一样）。默认关，因为 vps2vpn 客户端会在这个列表里标出单个节点的推荐和状态。
+  - 新设置：低倍率服务器都连不上时，「自动选择」也可以换到高倍率服务器。默认关。
+  - 每台服务器自己的分组，没有 IPv6 节点时也改成按测速挑（url-test，带容差）：以前的 fallback 在网络只把 UDP 限速时，会一直停在 Hysteria 2 上。开了「TCP 优先」的仍按管理员的顺序。
+  - 管理员自己的域名名单超过 100 条时，不再写进每份订阅，改成软件单独下载的规则文件（mihomo 文本、sing-box source、小火箭 list），地址随名单变化。导入的约 8000 条名单曾让每份订阅约 1 MB、软件的 DNS 策略几千条，面板每次处理 api/me 都要重算一遍。
+  - `install.sh` 设 `umask 022`：被别的 root 脚本以 umask 077 调用时，程序目录变成只有 root 能进，内核（以 vps2vpn 用户运行）起不来，节点全断。
+  - 体检：只服务主服务器账号的子服务器，不再把「分流规则」标红；软件是从主服务器下载规则文件的。
+  - 加入或移除服务器后的一天内，订阅让软件每小时更新一次（Profile-Update-Interval），普通软件一小时内就能看到新服务器，不用等最长 12 小时。
+  - 新命令 `vps2vpn add-server <加入码> [--name] [--rate] [--via 127.0.0.1:端口]`：在命令行加入服务器。`--via` 通过本机的 SSH 转发连接那台，它的面板端口不用在云防火墙里放行。
 - **Feedback has its own page.** Members' feedback sat at the top of "Members & invites", mixed with invite codes and quota requests. It is now "Feedback" in the sidebar with its own count; open items come first. The Members badge counts only quota requests.
   **「用户反馈」单独一页。** 会员的反馈以前挤在「会员与邀请」最上面，和邀请码、流量申请混在一起。现在侧栏有单独的「用户反馈」，有自己的待处理数，待处理的排在前面；「会员与邀请」的数字只算流量申请。
 - Sign-in cookies (admin panel and member centre) are stored in the database only as their SHA-256, so a copy of the database holds no cookie anyone could sign in with. Browsers already signed in stay signed in: their sessions are converted when the panel starts.
