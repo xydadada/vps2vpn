@@ -180,13 +180,18 @@ def _open(req, timeout):
 
 
 @contextlib.contextmanager
-def urlopen(req, deadline, timeout=None, context=None):
+def urlopen(req, deadline, timeout=None, context=None, proxy=None):
     """Like `with urllib.request.urlopen(req, timeout) as r:`, but the whole call, body reads inside the with
     block included, ends within `deadline` seconds: past it, the block fails with socket.timeout (an OSError),
-    even if a short read had already returned. An HTTPError's body (up to 64 KB) is read before it is raised."""
+    even if a short read had already returned. An HTTPError's body (up to 64 KB) is read before it is raised.
+    `proxy` ('http://host:port') sends the request through that HTTP proxy (CONNECT for https); None keeps
+    urllib's usual behaviour (the http_proxy / https_proxy environment variables, if set)."""
     dl = Deadline(deadline)
     try:
-        _current.opener = urllib.request.build_opener(_HTTP(dl), _HTTPS(dl, context))
+        handlers = [_HTTP(dl), _HTTPS(dl, context)]
+        if proxy:
+            handlers.insert(0, urllib.request.ProxyHandler({'http': proxy, 'https': proxy}))
+        _current.opener = urllib.request.build_opener(*handlers)
         try:
             resp = _open(req, dl.bound(timeout if timeout is not None else deadline))
         except urllib.error.HTTPError as e:

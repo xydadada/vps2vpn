@@ -2608,7 +2608,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         def go():
             try:
-                certs.issue(host, s['acme_email'], log=jobs.log)
+                certs.issue(host, s['acme_email'], log=jobs.log, proxy=s.get('acme_proxy') or 'auto')
                 db.set_settings(cert_status='ok')
                 apply_async(force=True)
             except Exception as e:
@@ -2912,6 +2912,12 @@ def validate_settings(d, s):
         out['acme_email'] = e
     if 'cert_mode' in d:
         out['cert_mode'] = 'self' if d['cert_mode'] == 'self' else 'auto'
+    if 'acme_proxy' in d:
+        v = str(d['acme_proxy'] or '').strip() or 'auto'
+        err = certs.proxy_setting_error(v)
+        if err:
+            return err
+        out['acme_proxy'] = v
     if 'reality_target' in d:
         t = str(d['reality_target']).strip().lower()
         if not HOST_RE.match(t):
