@@ -878,14 +878,31 @@ def render(fmt, s, u, base_url, quota_gb=None):
     return 'text/plain; charset=utf-8', links_base64(s, u), headers
 
 
-def import_links(sub_url, name):
-    """One-tap import URLs for common apps."""
+def link_pin(s, sub_url):
+    """The panel certificate's SHA-256 when `sub_url` is a plain-http link (no trusted certificate), else ''.
+    Carried in the vps2vpn app's import link so the app can fetch over HTTPS and trust the self-signed
+    certificate by this pin, from a link handed over out of band, instead of a pin read from a plain-http answer."""
+    if not str(sub_url).startswith('http://'):
+        return ''
+    try:
+        return tls_info(s)['pin']
+    except (OSError, KeyError, ValueError):
+        return ''
+
+
+def import_links(sub_url, name, pin=''):
+    """One-tap import URLs for common apps. With `pin` (link_pin()), the vps2vpn app's link also carries
+    `pin` and `https_url`, the same subscription over HTTPS on the same port: apps that know them fetch it
+    there and trust only that certificate; older ones ignore both and use `url` as before."""
     q = urllib.parse.quote(sub_url, safe='')
     qn = urllib.parse.quote(name, safe='')
     b64 = base64.b64encode(sub_url.encode()).decode()
+    own = 'vps2vpn://install-config?url=%s&name=%s' % (urllib.parse.quote(sub_url + '?format=clash', safe=''), qn)
+    if pin and re.fullmatch(r'[0-9a-f]{64}', pin) and sub_url.startswith('http://'):
+        own += '&pin=%s&https_url=%s' % (pin, urllib.parse.quote('https://' + sub_url[7:] + '?format=clash', safe=''))
     return {
         # our own client (Windows): opens it and imports in one click
-        'vps2vpn': 'vps2vpn://install-config?url=%s&name=%s' % (urllib.parse.quote(sub_url + '?format=clash', safe=''), qn),
+        'vps2vpn': own,
         'clash': 'clash://install-config?url=%s&name=%s' % (urllib.parse.quote(sub_url + '?format=clash', safe=''), qn),
         'shadowrocket': 'shadowrocket://add/sub://%s?remark=%s' % (b64, qn),
         # the full config (nodes + routing + DNS), not just a node list
