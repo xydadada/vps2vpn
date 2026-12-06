@@ -245,7 +245,8 @@ class AIRouting(tu.Base):
         self.assertIn('DOMAIN-SUFFIX,claude.ai,AI服务', c['rules'])
         self.assertIn('DOMAIN-SUFFIX,anthropic.com,AI服务', c['rules'])
         sb = subscription.singbox(s, u, 'https://e.org')
-        self.assertIn({'domain_suffix': ['claude.ai'], 'outbound': 'AI服务'}, sb['route']['rules'])
+        self.assertTrue(any('claude.ai' in r.get('domain_suffix', ()) and r.get('outbound') == 'AI服务'
+                            for r in sb['route']['rules']))
         sr = subscription.shadowrocket(s, u, 'https://e.org')
         self.assertIn('DOMAIN-SUFFIX,claude.ai,AI服务', sr)
         # turned off: no AI group, no AI lines

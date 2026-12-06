@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Routing fixes from comparing the old panel's rules with vps2vpn's** (12-06):
+  - Chinese banks and payment (ICBC, CCB, Ping An, UnionPay, Alipay, Tenpay and others, 44 names) always go direct, are looked up by the Chinese resolver and get their real address, never a fake one; several are .com names that went through the proxy before. The owner's own lists still come first.
+  - What AI sites load from other companies (sign-in, captchas, Stripe, Statsig, Sentry, Intercom, more Gemini names) and Anthropic's address ranges follow the AI group, so one session no longer leaves from two servers.
+  - All of Windows Update and Office downloads go direct (`windowsupdate.com`, `update.microsoft.com`, `delivery.mp.microsoft.com`, `officecdn.microsoft.com`).
+  - sing-box subscriptions write a run of names going to the same place as one rule.
+  - `tools/legend_import.py` leaves out old rules vps2vpn's own rules already route the same way (checked against the server's rule files; `--keep-all-rules` keeps them), whole top-level domains like `cn`, and blocks of the built-in exceptions (Google Analytics and the like). An old template of ~7800 rules had put them all ahead of every built-in correction.
+  **对比旧面板分流后的修正**（12-06）：
+  - 国内银行和支付（工行、建行、平安、银联、支付宝、财付通等 44 个域名）一律直连，用国内 DNS 解析，拿真实 IP，不用虚拟 IP；其中好几个是 .com 域名，以前会走代理。自己的名单仍然优先。
+  - AI 网站用到的第三方服务（登录、验证码、Stripe、Statsig、Sentry、Intercom、更多 Gemini 域名）和 Anthropic 的 IP 段都跟「AI」分组走，同一次使用不再从两台服务器出去。
+  - Windows 更新和 Office 下载全部直连（`windowsupdate.com`、`update.microsoft.com`、`delivery.mp.microsoft.com`、`officecdn.microsoft.com`）。
+  - sing-box 订阅里去向相同的连续域名合成一条规则。
+  - `tools/legend_import.py` 不再导入和内置规则去向相同的旧规则（对照服务器上的规则文件判断；要全部保留加 `--keep-all-rules`），也不导入管整个顶级域（如 `cn`）的规则和拦截内置例外（Google Analytics 这类）的规则。旧模板约 7800 条规则以前全排在内置修正前面。
 - **Own routing lists take keywords and IP addresses.** Besides domains, a line can be an IP address or block (`203.0.113.0/24`, `2001:db8::/32`; it matches connections made straight to that address, no lookup for every name) or `keyword:word` (any name containing the word). A list with more than 100 addresses goes out as its own rule file, like long domain lists. `tools/legend_import.py` now carries an older panel's `DOMAIN-KEYWORD` and `IP-CIDR` rules over instead of dropping them, keeping their first-match order; `GEOIP` / `IP-ASN` rules are still left out (#407).
   **自定义名单能写关键词和 IP。** 除了域名，一行还可以写 IP 或 IP 段（`203.0.113.0/24`、`2001:db8::/32`，只管直接连这个 IP 的连接，不会为每个域名先查 IP），或者 `keyword:关键词`（域名里带这个词就算）。IP 超过 100 条时和长域名名单一样，单独做成规则文件下发。`tools/legend_import.py` 现在把旧面板的 `DOMAIN-KEYWORD` 和 `IP-CIDR` 规则照原来的先后顺序导进来，不再丢掉；`GEOIP`、`IP-ASN` 规则仍不导入（#407）。
 - `tools/legend_import.py` can keep the old panel's own billing rate (`--rate 2`) and its admin address, user name and password (`--admin-path admin --admin-user NAME --admin-password-file FILE`), so the owner signs in where and as before. Accounts limited to some old nodes are listed with those nodes (#407).
