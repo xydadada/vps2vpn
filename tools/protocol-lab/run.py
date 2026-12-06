@@ -15,7 +15,7 @@ The client is the app's pinned mihomo (./mihomo) inside netns labc; requests go 
   python3 run.py e224f [--quick]        # #224 follow-up: fresh vs shifted connection, server PMTUD on/off (~25 min)
   python3 run.py summarize        # results/*.jsonl -> results/summary.md
 """
-import http.client, json, os, random, re, shutil, signal, socket, statistics, struct, subprocess, sys, threading, time, urllib.request
+import http.client, json, os, random, re, signal, socket, statistics, struct, subprocess, sys, threading, time, urllib.request
 
 LAB = os.path.dirname(os.path.abspath(__file__))
 RES = os.path.join(LAB, 'results'); LOGS = os.path.join(LAB, 'logs'); RUN = os.path.join(LAB, 'run')
@@ -664,7 +664,7 @@ def e224f():
         for pm in random.sample([True, False], 2):
             for mtu, mode in ((1400, 'both'), (1280, 'both'), (1400, 'blackhole'), (1280, 'blackhole')):
                 netem(60, 0, mtu, mode); time.sleep(1)
-                core = hysteria(cp, pm); cli = mihomo('f-hy2', 'hysteria2', cp, mp)
+                core = hysteria(cp, pm); _cli = mihomo('f-hy2', 'hysteria2', cp, mp)
                 down_burst(mp, 100, 20); time.sleep(3)          # handshake + a few PMTUD rounds
                 res = {sz: down_burst(mp, sz) for sz in sizes}
                 cap = Capture(cp, 'down'); r10 = down_burst(mp, 1400); wire = cap.stop()
@@ -672,7 +672,7 @@ def e224f():
                 w(**rec); log('e224f', rec); stop_all()
             for mtu, mode in ((1400, 'blackhole'), (1280, 'blackhole'), (1400, 'both')):
                 netem(60, 0, 1500); time.sleep(1)
-                core = hysteria(cp, pm); cli = mihomo('f-hy2', 'hysteria2', cp, mp)
+                core = hysteria(cp, pm); _cli = mihomo('f-hy2', 'hysteria2', cp, mp)
                 warm = down_burst(mp, 1400, 300)                 # 0.6 s of big datagrams + time for PMTUD
                 time.sleep(5); down_burst(mp, 1400, 50)
                 netem(60, 0, mtu, mode); time.sleep(1)
@@ -683,7 +683,7 @@ def e224f():
         for mtu in (1500, 1400):
             for pm in random.sample([True, False], 2):
                 netem(40, 0, mtu); time.sleep(1)
-                core = hysteria(cp, pm); cli = mihomo('f-hy2', 'hysteria2', cp, mp)
+                core = hysteria(cp, pm); _cli = mihomo('f-hy2', 'hysteria2', cp, mp)
                 http_get(mp, timeout=10)
                 c0 = proc_stat(core.pid).get('cpu_ticks', 0)
                 one, _, e1 = download(mp, 15, 1, 3)

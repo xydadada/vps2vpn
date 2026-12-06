@@ -551,9 +551,13 @@ install_units() {
 Description=vps2vpn panel
 After=network-online.target
 Wants=network-online.target
+# never give up restarting after a burst of crashes (the default stops after 5 in 10 s for good)
+StartLimitIntervalSec=0
 
 [Service]
 Environment=PYTHONPATH=$LIB/app PYTHONUNBUFFERED=1
+# glibc gives each thread its own heap arena: dozens of request threads would hold many idle MB on a small VPS
+Environment=MALLOC_ARENA_MAX=2
 ExecStart=$PY -m vps2vpn serve
 Restart=always
 RestartSec=3
@@ -575,6 +579,8 @@ EOF
 Description=vps2vpn Xray (VLESS + REALITY)
 After=network-online.target
 Wants=network-online.target
+# never give up restarting after a burst of crashes (the default stops after 5 in 10 s for good)
+StartLimitIntervalSec=0
 
 [Service]
 User=vps2vpn
@@ -613,6 +619,8 @@ EOF
 Description=vps2vpn Hysteria 2
 After=network-online.target
 Wants=network-online.target
+# never give up restarting after a burst of crashes (the default stops after 5 in 10 s for good)
+StartLimitIntervalSec=0
 
 [Service]
 User=vps2vpn
@@ -650,6 +658,8 @@ EOF
 Description=vps2vpn sing-box (TUIC v5)
 After=network-online.target
 Wants=network-online.target
+# never give up restarting after a burst of crashes (the default stops after 5 in 10 s for good)
+StartLimitIntervalSec=0
 
 [Service]
 User=vps2vpn
@@ -686,12 +696,17 @@ EOF
   systemctl daemon-reload
 }
 
+unit_for_process() {  # unit file -> its lines that only a restart applies (comments and StartLimit* go:
+  # systemd applies those on daemon-reload, so adding one is no reason to cut everyone off)
+  sed -e '/^#/d' -e '/^StartLimit/d' "$1"
+}
+
 note_changed_units() {  # dir of the old unit files (named xray, hysteria, tuic), unit dir -> RESTART_CORES += changed ones
   local core
   for core in xray hysteria tuic; do
     # no cmp: minimal images may lack diffutils. A missing file on either side counts as changed.
     if [ ! -s "$1/$core" ] || [ ! -f "$2/vps2vpn-$core.service" ] \
-        || [ "$(cat "$1/$core")" != "$(cat "$2/vps2vpn-$core.service")" ]; then
+        || [ "$(unit_for_process "$1/$core")" != "$(unit_for_process "$2/vps2vpn-$core.service")" ]; then
       RESTART_CORES="$RESTART_CORES $core"
     fi
   done

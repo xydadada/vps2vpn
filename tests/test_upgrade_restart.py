@@ -140,6 +140,19 @@ class Installer(unittest.TestCase):
         out = self.bash('RESTART_CORES=""; note_changed_units "$T/old" "$T/new"; echo "[$RESTART_CORES]"\n')
         self.assertEqual(out.strip(), '[ hysteria tuic]')
 
+    def test_settings_systemd_applies_on_reload_restart_nothing(self):
+        # 0.2.57 adds StartLimitIntervalSec=0 (and a comment) to every core unit: no reason to cut anyone off
+        old, new = os.path.join(self.tmp, 'old'), os.path.join(self.tmp, 'new')
+        os.makedirs(old)
+        os.makedirs(new)
+        for core in ('xray', 'hysteria', 'tuic'):
+            with open(os.path.join(old, core), 'w') as f:
+                f.write('[Unit]\nDescription=x\n\n[Service]\nExecStart=/bin/true\n')
+            with open(os.path.join(new, 'vps2vpn-%s.service' % core), 'w') as f:
+                f.write('[Unit]\nDescription=x\n# never give up\nStartLimitIntervalSec=0\n\n[Service]\nExecStart=/bin/true\n')
+        out = self.bash('RESTART_CORES=""; note_changed_units "$T/old" "$T/new"; echo "[$RESTART_CORES]"\n')
+        self.assertEqual(out.strip(), '[]')
+
     def test_cores_already_at_their_versions_are_not_noted(self):
         self.stub('curl', 'echo "no download expected: $*" >&2; exit 1\n')
         out = self.bash('LIB="$T/lib"; mkdir -p "$LIB"\n'

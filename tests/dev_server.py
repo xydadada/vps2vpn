@@ -12,7 +12,7 @@ os.environ.setdefault('VPS2VPN_ROOT', os.path.join(HERE, '.dev'))
 os.environ['VPS2VPN_DEV'] = '1'
 sys.path.insert(0, HERE)
 
-from vps2vpn import certs, db, paths, secure, web  # noqa: E402
+from vps2vpn import certs, db, paths, web  # noqa: E402
 
 port = int(sys.argv[1]) if len(sys.argv) > 1 else 8443
 paths.ensure_dirs()

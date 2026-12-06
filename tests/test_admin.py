@@ -1206,7 +1206,7 @@ class AuthHardening(tu.Base):
                 self.assertIsNone(db.member_session(self.cookie.split('=', 1)[1]))
 
     def test_revoked_member_authority_cannot_finish_noncredential_writes(self):
-        from vps2vpn import devices, feedback, members
+        from vps2vpn import devices, members
         did = '11111111-1111-4111-8111-111111111111'
         for by_link in (False, True):
             for endpoint in ('request', 'invite', 'invite-revoke', 'feedback', 'report', 'device',
