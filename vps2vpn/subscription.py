@@ -365,6 +365,21 @@ def update_hours(s):
     return v if 1 <= v <= 168 else UPDATE_HOURS_DEFAULT
 
 
+RECENT_CHANGE = 86400              # after a server is added or removed, apps ask hourly for this long
+
+
+def refresh_hours(s, now=None):
+    """Profile-Update-Interval for a working account: hourly for a day after a server was added or removed (a
+    newly joined server only appears in plain apps once they fetch the subscription again, 12 hours later by
+    default), else the owner's setting. The vps2vpn app notices sooner through api/me's config_version."""
+    now = time.time() if now is None else now
+    stamps = [x.get('added_at') for x in s.get('servers') or []] + \
+        [x.get('removed_at') for x in s.get('servers_leaving') or []]
+    if any(isinstance(t, (int, float)) and not isinstance(t, bool) and 0 <= now - t < RECENT_CHANGE for t in stamps):
+        return min(PAUSED_UPDATE_HOURS, update_hours(s))
+    return update_hours(s)
+
+
 def placeholder_name(u):
     """Name of the unusable entry a disabled account sees in its app, or '' while it works."""
     st = status_text(u)
@@ -942,7 +957,7 @@ def render(fmt, s, u, base_url, quota_gb=None):
     # the end of a device pause). Apps that go by this header would keep the empty profile for the whole interval
     # (12 hours by default) after that: a paused one asks again every hour.
     headers = {'Subscription-Userinfo': userinfo_header(u, quota_gb),
-               'Profile-Update-Interval': str(PAUSED_UPDATE_HOURS if st else update_hours(s)),
+               'Profile-Update-Interval': str(PAUSED_UPDATE_HOURS if st else refresh_hours(s)),
                'Content-Disposition': "attachment; filename*=UTF-8''%s" % qname,
                'Profile-Title': header_b64(title),
                # the person's own page (usage, requests); a browser opening the subscription link gets it

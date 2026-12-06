@@ -115,6 +115,19 @@ class ServerList(_SubBase):
         self.assertEqual(sb[g['auto']]['outbounds'], ['Tokyo', dear])
 
 
+class RefreshAfterServerChange(unittest.TestCase):
+    def test_hourly_for_a_day(self):
+        now = 1_800_000_000
+        self.assertEqual(subscription.refresh_hours({'sub_update_hours': 6}, now), 6)
+        s = {'sub_update_hours': 6, 'servers': [{'added_at': now - 3600}]}
+        self.assertEqual(subscription.refresh_hours(s, now), 1)
+        s = {'sub_update_hours': 6, 'servers': [{'added_at': now - 2 * 86400}],
+             'servers_leaving': [{'removed_at': now - 60}]}
+        self.assertEqual(subscription.refresh_hours(s, now), 1)
+        s = {'servers': [{'added_at': now - 2 * 86400}, {'added_at': True}, {}]}
+        self.assertEqual(subscription.refresh_hours(s, now), subscription.UPDATE_HOURS_DEFAULT)
+
+
 class OwnListsAsFiles(_SubBase):
     def _big(self, n=rules.CUSTOM_INLINE_MAX + 1):
         return ['site%d.example' % i for i in range(n)]
