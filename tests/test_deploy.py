@@ -417,7 +417,7 @@ class Installer(unittest.TestCase):
             self.assertIn('V2V_PANEL_PORT', out)
             self.assertNotIn('fine', out)
         with open(INSTALL_SH, encoding='utf-8') as f:
-            self.assertIn('-m vps2vpn init --acme $auto $port |', f.read())
+            self.assertIn('-m vps2vpn init --acme $auto $port --from "$PREV_VERSION" |', f.read())
 
     def test_latest_release_is_verified(self):
         self.api('v9.9.9')
