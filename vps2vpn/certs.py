@@ -218,22 +218,61 @@ def ensure_self_signed(host):
         paths.write_atomic(marker, h, 0o644)
 
 
+_valid_lock = threading.Lock()
+_valid_cache = {}
+_na_lock = threading.Lock()
+_na_cache = {}
+_fp_lock = threading.Lock()
+_fp_cache = {}
+
+
 def acme_valid(min_hours=24):
     """True when a Let's Encrypt certificate exists and is good for at least `min_hours`."""
-    if not (os.path.exists(paths.ACME_CRT) and os.path.exists(paths.ACME_KEY)):
+    try:
+        crt_st = os.stat(paths.ACME_CRT)
+        key_st = os.stat(paths.ACME_KEY)
+    except OSError:
         return False
+    stamp = (paths.ACME_CRT, crt_st.st_dev, crt_st.st_ino, crt_st.st_mtime_ns, crt_st.st_size,
+             paths.ACME_KEY, key_st.st_dev, key_st.st_ino, key_st.st_mtime_ns, key_st.st_size)
+    cache_key = (stamp, min_hours, int(time.monotonic() // 60))
+    with _valid_lock:
+        cached = _valid_cache.get(cache_key)
+    if cached is not None:
+        return cached
     try:
         out = _openssl('x509', '-in', paths.ACME_CRT, '-noout', '-checkend', str(min_hours * 3600))
-        return b'will not expire' in out
+        ok = b'will not expire' in out
     except RuntimeError:
         return False
+    with _valid_lock:
+        if len(_valid_cache) > 16:
+            _valid_cache.clear()
+        _valid_cache[cache_key] = ok
+    return ok
 
 
 def not_after(path):
     """The certificate's last valid day as 'YYYY-MM-DD' (UTC)."""
+    try:
+        st = os.stat(path)
+        stamp = (path, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        stamp = None
+    if stamp is not None:
+        with _na_lock:
+            cached = _na_cache.get(path)
+            if cached is not None and cached[0] == stamp:
+                return cached[1]
     out = _openssl('x509', '-in', path, '-noout', '-enddate').decode().strip()
     when = time.strptime(out.split('=', 1)[1].replace('  ', ' '), '%b %d %H:%M:%S %Y %Z')
-    return time.strftime('%Y-%m-%d', when)
+    day = time.strftime('%Y-%m-%d', when)
+    if stamp is not None:
+        with _na_lock:
+            if len(_na_cache) > 64:
+                _na_cache.clear()
+            _na_cache[path] = (stamp, day)
+    return day
 
 
 _names_lock = threading.Lock()
@@ -314,12 +353,23 @@ def current(host=None):
 
 def fingerprint(cert_path):
     """SHA-256 of the leaf certificate (hex), what clients pin for a self-signed cert."""
+    st = os.stat(cert_path)
+    stamp = (cert_path, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    with _fp_lock:
+        cached = _fp_cache.get(cert_path)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
     with open(cert_path, encoding='utf-8') as f:
         pem = f.read()
     m = _FIRST_CERT_RE.search(pem)
     leaf = m.group(0) if m else pem
     der = ssl.PEM_cert_to_DER_cert(leaf)
-    return hashlib.sha256(der).hexdigest()
+    fp = hashlib.sha256(der).hexdigest()
+    with _fp_lock:
+        if len(_fp_cache) > 64:
+            _fp_cache.clear()
+        _fp_cache[cert_path] = (stamp, fp)
+    return fp
 
 
 # --- ACME -------------------------------------------------------------------------
@@ -538,6 +588,14 @@ def issue(host, email='', staging=False, log=print):
             if not staging:
                 with _trust_lock:
                     _trust_cache.clear()
+                with _names_lock:
+                    _names_cache.clear()
+                with _valid_lock:
+                    _valid_cache.clear()
+                with _na_lock:
+                    _na_cache.clear()
+                with _fp_lock:
+                    _fp_cache.clear()
         log('ACME: certificate installed for %s%s' % (h, ' (staging)' if staging else ''))
         return True
 

@@ -4,6 +4,7 @@ Rule data comes from MetaCubeX/meta-rules-dat (built from v2fly domain-list-comm
 GeoIP data): `.mrs` files for Clash/mihomo, `.srs` files for sing-box, and `.list` text files that are
 rewritten into Shadowrocket's rule-set syntax (DOMAIN-SUFFIX / DOMAIN / IP-CIDR lines).
 """
+import functools
 import hashlib
 import http.client
 import ipaddress
@@ -83,17 +84,39 @@ def entry_kind(entry):
     return 'ip' if '/' in entry else 'domain'
 
 
+def _custom_tuples(s):
+    return tuple(tuple(d for d in (s.get(k) or ()) if isinstance(d, str)) for k, _ in CUSTOM_TARGET)
+
+
+@functools.lru_cache(maxsize=32)
+def _split_custom_cached(block_t, direct_t, proxy_t):
+    seen = set()
+    domains, keywords, ips, digests = {}, {}, {}, {}
+    for (key, _), raw in zip(CUSTOM_TARGET, (block_t, direct_t, proxy_t)):
+        d_list, k_list, i_list = [], [], []
+        for d in raw:
+            if d not in seen:
+                seen.add(d)
+                kind = entry_kind(d)
+                if kind == 'keyword':
+                    k_list.append(d[len(KEYWORD):])
+                elif kind == 'ip':
+                    i_list.append(d)
+                else:
+                    d_list.append(d)
+        domains[key] = tuple(d_list)
+        keywords[key] = tuple(k_list)
+        ips[key] = tuple(i_list)
+        digests[(key, False)] = custom_digest(domains[key])
+        digests[(key, True)] = custom_digest(ips[key])
+    return domains, keywords, ips, digests
+
+
 def custom_lists(s, kind='domain'):
     """{setting key: [entries of this kind]} in rule order, each entry only in the first list that names it."""
-    seen, out = set(), {}
-    for key, _ in CUSTOM_TARGET:
-        out[key] = []
-        for d in s.get(key) or []:
-            if isinstance(d, str) and d not in seen:
-                seen.add(d)
-                if entry_kind(d) == kind:
-                    out[key].append(d[len(KEYWORD):] if kind == 'keyword' else d)
-    return out
+    domains, keywords, ips, _ = _split_custom_cached(*_custom_tuples(s))
+    src = keywords if kind == 'keyword' else (ips if kind == 'ip' else domains)
+    return {k: list(v) for k, v in src.items()}
 
 
 def custom_name(key, ip=False):
@@ -111,8 +134,21 @@ def custom_digest(domains):
 def custom_path(s, key, fmt, ip=False):
     """'/rules/custom-direct[-ip]-<digest>.<ext>' for one of the owner's lists, served by the panel."""
     ext = {'clash': 'txt', 'singbox': 'json', 'shadowrocket': 'list'}[fmt]
-    entries = custom_lists(s, 'ip' if ip else 'domain')[key]
-    return '/rules/%s-%s.%s' % (custom_name(key, ip), custom_digest(entries), ext)
+    _, _, _, digests = _split_custom_cached(*_custom_tuples(s))
+    return '/rules/%s-%s.%s' % (custom_name(key, ip), digests[(key, bool(ip))], ext)
+
+
+@functools.lru_cache(maxsize=32)
+def _render_custom_file(entries_t, ip, ext):
+    if ext == 'txt':          # mihomo rule provider, format text: "+." = the name and below; ipcidr: one block a line
+        return 'text/plain; charset=utf-8', ''.join(('%s\n' if ip else '+.%s\n') % d for d in entries_t).encode()
+    if ext == 'json':         # sing-box source rule set
+        rule = {'ip_cidr': list(entries_t)} if ip else {'domain_suffix': list(entries_t)}
+        return 'application/json', json.dumps({'version': 1, 'rules': [rule]}, separators=(',', ':')).encode()
+    if ext == 'list':         # Shadowrocket RULE-SET
+        return 'text/plain; charset=utf-8', ''.join(
+            ('%s,%s\n' % (cidr_rule(d), d)) if ip else 'DOMAIN-SUFFIX,%s\n' % d for d in entries_t).encode()
+    return None
 
 
 def custom_file(s, name, digest, ext):
@@ -121,18 +157,11 @@ def custom_file(s, name, digest, ext):
     if found is None:
         return None
     key, ip = found
-    entries = custom_lists(s, 'ip' if ip else 'domain')[key]
-    if len(entries) <= CUSTOM_INLINE_MAX or digest != custom_digest(entries):
+    domains, _, ips, digests = _split_custom_cached(*_custom_tuples(s))
+    entries = (ips if ip else domains)[key]
+    if len(entries) <= CUSTOM_INLINE_MAX or digest != digests[(key, ip)]:
         return None
-    if ext == 'txt':          # mihomo rule provider, format text: "+." = the name and below; ipcidr: one block a line
-        return 'text/plain; charset=utf-8', ''.join(('%s\n' if ip else '+.%s\n') % d for d in entries).encode()
-    if ext == 'json':         # sing-box source rule set
-        rule = {'ip_cidr': entries} if ip else {'domain_suffix': entries}
-        return 'application/json', json.dumps({'version': 1, 'rules': [rule]}, separators=(',', ':')).encode()
-    if ext == 'list':         # Shadowrocket RULE-SET
-        return 'text/plain; charset=utf-8', ''.join(
-            ('%s,%s\n' % (cidr_rule(d), d)) if ip else 'DOMAIN-SUFFIX,%s\n' % d for d in entries).encode()
-    return None
+    return _render_custom_file(entries, ip, ext)
 
 
 def cidr_rule(net):
@@ -140,33 +169,12 @@ def cidr_rule(net):
     return 'IP-CIDR6' if ':' in net else 'IP-CIDR'
 
 
-def dns_plan(s):
-    """[(domain, 'local' | 'remote')] for the domains route_plan names, in its order (first match wins): names
-    sent direct are looked up by the Chinese resolver, names sent through the proxy by the remote one. Built
-    from route_plan itself, so a domain the owner moved to the other list is looked up where its traffic goes
-    (the cn list's catch-all would otherwise ask a Chinese resolver about Google's .cn names)."""
-    return [(v, 'local' if to in ('direct', 'cn') else 'remote') for kind, v, to in route_plan(s)
-            if kind == 'suffix' and to in ('direct', 'cn', 'proxy')]
-
-
-def dns_files(s):
-    """[(rule file name, 'local' | 'remote')] for the owner's lists that go out as rule files (see dns_plan)."""
-    return [(custom_name(v), 'local' if to == 'direct' else 'remote') for kind, v, to in route_plan(s)
-            if kind == 'custom' and to in ('direct', 'proxy')]
-
-
-def route_plan(s):
-    """Ordered (match, target) pairs shared by every client format.
-
-    match: ('set', name) | ('suffix', domain) | ('keyword', word) | ('cidr', address block) |
-           ('custom', setting key: its domains as a rule file) | ('custom-ip', setting key: its address blocks as a
-           rule file) | ('final', None). Address blocks only match connections made to an address (no lookup).
-    target: 'proxy' | 'direct' | 'reject' | 'ai' | 'cn' | 'final'
-    """
+@functools.lru_cache(maxsize=32)
+def _plan_bundle_cached(block_t, direct_t, proxy_t, block_ads, ai_group):
     plan = [('set', 'private', 'direct'), ('set', 'private-ip', 'direct')]
     # The owner's own lists come first: block, then direct, then proxy (a domain in two lists: first wins).
     seen = set()
-    own, words, nets = custom_lists(s), custom_lists(s, 'keyword'), custom_lists(s, 'ip')
+    own, words, nets, _ = _split_custom_cached(block_t, direct_t, proxy_t)
     for key, to in CUSTOM_TARGET:
         seen.update(own[key])
         if len(own[key]) > CUSTOM_INLINE_MAX:
@@ -178,7 +186,7 @@ def route_plan(s):
             plan.append(('custom-ip', key, to))
         else:
             plan += [('cidr', n, to) for n in nets[key]]
-    if s.get('block_ads', True):          # exceptions only matter when the ad list is in use
+    if block_ads:          # exceptions only matter when the ad list is in use
         for d in AD_EXCEPTIONS_PROXY:
             if d not in seen:
                 seen.add(d)
@@ -187,14 +195,14 @@ def route_plan(s):
         if d not in seen:
             seen.add(d)
             plan.append(('suffix', d, 'proxy'))
-    if s.get('ai_group', True):
+    if ai_group:
         for d in AI_SUFFIX:
             if d not in seen:
                 seen.add(d)
                 plan.append(('suffix', d, 'ai'))
-    if s.get('block_ads', True):
+    if block_ads:
         plan.append(('set', 'ads', 'reject'))
-    if s.get('ai_group', True):
+    if ai_group:
         plan.append(('set', 'ai', 'ai'))
     for d in CN_DIRECT_SUFFIX + OFFICE_CLOUD_DIRECT:
         if d not in seen:                 # the owner's own lists win over the built-in direct list
@@ -203,11 +211,45 @@ def route_plan(s):
     plan += [('set', 'cn-download', 'cn'), ('set', 'steam-cn', 'cn'), ('set', 'apple-cn', 'cn'),
              ('set', 'microsoft-cn', 'cn'), ('set', 'telegram', 'proxy'), ('set', 'telegram-ip', 'proxy'),
              ('set', 'proxy', 'proxy'), ('set', 'cn', 'cn'), ('set', 'cn-ip', 'cn'), ('final', None, 'final')]
-    return plan
+    plan_t = tuple(plan)
+    dp_t = tuple((v, 'local' if to in ('direct', 'cn') else 'remote') for kind, v, to in plan_t
+                 if kind == 'suffix' and to in ('direct', 'cn', 'proxy'))
+    df_t = tuple((custom_name(v), 'local' if to == 'direct' else 'remote') for kind, v, to in plan_t
+                 if kind == 'custom' and to in ('direct', 'proxy'))
+    sets_t = tuple(m[1] for m in plan_t if m[0] == 'set')
+    return plan_t, dp_t, df_t, sets_t
+
+
+def _plan_bundle(s):
+    return _plan_bundle_cached(*_custom_tuples(s), bool(s.get('block_ads', True)), bool(s.get('ai_group', True)))
+
+
+def dns_plan(s):
+    """[(domain, 'local' | 'remote')] for the domains route_plan names, in its order (first match wins): names
+    sent direct are looked up by the Chinese resolver, names sent through the proxy by the remote one. Built
+    from route_plan itself, so a domain the owner moved to the other list is looked up where its traffic goes
+    (the cn list's catch-all would otherwise ask a Chinese resolver about Google's .cn names)."""
+    return list(_plan_bundle(s)[1])
+
+
+def dns_files(s):
+    """[(rule file name, 'local' | 'remote')] for the owner's lists that go out as rule files (see dns_plan)."""
+    return list(_plan_bundle(s)[2])
+
+
+def route_plan(s):
+    """Ordered (match, target) pairs shared by every client format.
+
+    match: ('set', name) | ('suffix', domain) | ('keyword', word) | ('cidr', address block) |
+           ('custom', setting key: its domains as a rule file) | ('custom-ip', setting key: its address blocks as a
+           rule file) | ('final', None). Address blocks only match connections made to an address (no lookup).
+    target: 'proxy' | 'direct' | 'reject' | 'ai' | 'cn' | 'final'
+    """
+    return list(_plan_bundle(s)[0])
 
 
 def used_sets(s):
-    return [m[1] for m in route_plan(s) if m[0] == 'set']
+    return list(_plan_bundle(s)[3])
 
 
 FORMATS = ('clash', 'singbox', 'shadowrocket')

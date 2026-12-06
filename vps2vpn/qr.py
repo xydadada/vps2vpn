@@ -3,6 +3,7 @@
 Enough for subscription links (up to ~1.2 KB of text). Standard library only, so the panel
 never has to load a script from a third-party CDN.
 """
+import functools
 import re
 
 # (total codewords, ec codewords per block, blocks in group 1, data cw g1, blocks g2, data cw g2) for level M
@@ -258,6 +259,7 @@ def matrix(text, mask=None):
     return min((_apply(base, reserved, k, ver) for k in range(8)), key=_penalty)
 
 
+@functools.lru_cache(maxsize=128)
 def svg(text, scale=4, border=4):
     m = matrix(text)
     n = len(m)

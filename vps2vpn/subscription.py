@@ -2,9 +2,11 @@
 (sing-box apps, Hiddify, Karing...), a native Shadowrocket config (nodes + routing + DNS in one file)
 and plain share links (v2rayN, NekoBox...). Entries of joined servers (see cluster.py) are included."""
 import base64
+import collections
 import hashlib
 import json
 import re
+import threading
 import time
 import urllib.parse
 
@@ -104,7 +106,7 @@ def server_nodes(s, tls, label, local_id, u):
     return out
 
 
-def nodes(s, u):
+def nodes(s, u, _tls=None):
     """Protocol-neutral description of this user's proxies: this server first, then joined servers."""
     from . import aicheck, cluster, cores, shaper
     # a slowed-down account gets only the servers that hold it to its speed: elsewhere it is switched off
@@ -113,8 +115,9 @@ def nodes(s, u):
     main_label = rate_label(flagged(s, s['node_name'] or 'vps2vpn', own_country()), main_rate)
     out = []
     if db.allowed_on(u, db.MAIN_SERVER) and not (slowed and not cores.can_slow_here(s)):
+        tls = _tls if _tls is not None else tls_info(s)
         out = _ordered(s, server_nodes(dict(s, hy2_hop=system.hopping_listed(s), shaping=shaper.active()),
-                                       tls_info(s), main_label, u['id'], u))
+                                       tls, main_label, u['id'], u))
     # a server the owner marked "maintenance" (and announces: client_node_status) is left out of "Auto"
     from . import nodestatus
     marked = nodestatus.on(s)
@@ -461,10 +464,11 @@ HY2_CLIENT_WINDOWS = {
 }
 
 
-def clash(s, u, base_url):
+def clash(s, u, base_url, _tls=None):
     g = names(s)
     proxies = []
-    ns = nodes(s, u)
+    tls = _tls if _tls is not None else tls_info(s)
+    ns = nodes(s, u, _tls=tls)
     for n in ns:
         if n['type'] == 'hy2':
             p = {'name': n['name'], 'type': 'hysteria2', 'server': n['server'], 'port': n['port'],
@@ -581,7 +585,7 @@ def clash(s, u, base_url):
         return dict({'mixed-port': 7890, 'allow-lan': False, 'mode': 'rule',
                      'log-level': 'warning', 'dns': {'enable': False},
                      'proxies': dead, 'proxy-groups': groups, 'rule-providers': {},
-                     'rules': ['MATCH,REJECT']}, **_panel_pin(s))
+                     'rules': ['MATCH,REJECT']}, **_panel_pin(s, _tls=tls))
     cn_dns = ['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']
     remote_dns = ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query']
     # in route_plan's order (first match wins): the named domains, then the Chinese lists
@@ -612,14 +616,14 @@ def clash(s, u, base_url):
         'proxy-groups': groups,
         'rule-providers': providers,
         'rules': rule_lines,
-        **_panel_pin(s),
+        **_panel_pin(s, _tls=tls),
     }
 
 
-def _panel_pin(s):
+def _panel_pin(s, _tls=None):
     """With a self-signed certificate the vps2vpn app trusts the panel by this pin (mihomo ignores the key). The
     Hysteria 2 / TUIC entries carry it too, but a REALITY-only or a disabled account's subscription has none."""
-    pin = tls_info(s)['pin']
+    pin = (_tls if _tls is not None else tls_info(s))['pin']
     return {'x-vps2vpn-pin': pin} if pin else {}
 
 
@@ -631,14 +635,79 @@ def for_account(s, u):
     return dict(s, reality_enabled=False, hy2_enabled=False, tuic_enabled=False, servers=[])
 
 
+_CFG_VER_MAX = 256
+_cfg_ver_lock = threading.Lock()
+_cfg_ver_cache = collections.OrderedDict()
+_CUSTOM_KEYS = ('custom_direct', 'custom_proxy', 'custom_block')
+
+
+def _freeze(v):
+    if isinstance(v, dict):
+        return tuple((k, _freeze(val)) for k, val in sorted(v.items()))
+    if isinstance(v, (list, tuple)):
+        return tuple(_freeze(x) for x in v)
+    if isinstance(v, bool):
+        return (bool, v)
+    return v
+
+
+def _cfg_version_key(sa, u, base_url, tls):
+    from . import aicheck, cores, nodestatus, shaper
+    ai = aicheck.latest() or {}
+    ai_cc = ai.get('country') if isinstance(ai.get('country'), str) else ''
+    ai_score = aicheck.score(ai) if ai else -1
+    ns_on = nodestatus.on(sa)
+    ns_main = nodestatus.of(sa, db.MAIN_SERVER)['state'] if ns_on else ''
+    ns_joined = tuple((x.get('id'), nodestatus.current(x.get('status'))['state'] == 'maintenance')
+                      for x in (sa.get('servers') or [])) if ns_on else ()
+    s_items = []
+    for k, v in sorted(sa.items()):
+        if k == 'line_reports':
+            continue
+        if k in _CUSTOM_KEYS:
+            s_items.append((k, tuple(v) if isinstance(v, list) else _freeze(v)))
+        else:
+            s_items.append((k, _freeze(v)))
+    u_key = (
+        u.get('id'), u.get('uuid'), u.get('hy2_pass'), bool(u.get('enabled', 1)),
+        u.get('disabled_reason') or '', bool(u.get('throttled')), u.get('remote_id') or '',
+        float(u.get('speed_mbps') or 0), float(u.get('throttle_mbps') or 0),
+        _freeze(u.get('servers') or ''),
+    )
+    return (
+        base_url, u_key, tuple(s_items),
+        (tls['sni'], tls['pin']),
+        (ai_cc, ai_score),
+        _freeze(legacycompat.layout()),
+        bool(system.hopping_listed(sa)),
+        bool(shaper.active()),
+        bool(cores.can_slow_here(sa)),
+        bool(ns_on), ns_main, ns_joined,
+    )
+
+
 def config_version(s, u, base_url):
     """A short value that changes whenever this account's subscription would: a server, port, key or name, the
     routing rules, the account being paused. api/me sends it, so our app (which reads api/me far more often than
     it refreshes the subscription) updates at once after a change instead of at the next refresh. Built from
     the Clash form, which holds everything the other formats do. The AI group's order follows the daily AI
     check, so it can also change once a day with nothing else changed."""
-    body = json.dumps(clash(for_account(s, u), u, base_url), sort_keys=True, ensure_ascii=False, separators=(',', ':'))
-    return hashlib.sha256(body.encode()).hexdigest()[:16]
+    sa = for_account(s, u)
+    tls = tls_info(sa)
+    key = _cfg_version_key(sa, u, base_url, tls)
+    with _cfg_ver_lock:
+        cached = _cfg_ver_cache.get(key)
+        if cached is not None:
+            _cfg_ver_cache.move_to_end(key)
+            return cached
+    body = json.dumps(clash(sa, u, base_url, _tls=tls), sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+    ver = hashlib.sha256(body.encode()).hexdigest()[:16]
+    with _cfg_ver_lock:
+        _cfg_ver_cache[key] = ver
+        _cfg_ver_cache.move_to_end(key)
+        if len(_cfg_ver_cache) > _CFG_VER_MAX:
+            _cfg_ver_cache.popitem(last=False)
+    return ver
 
 
 def clash_yaml(s, u, base_url):

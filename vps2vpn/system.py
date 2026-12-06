@@ -1073,13 +1073,20 @@ def net_counters(text=None, is_virtual=None):
     return physical or rows
 
 
+_os_info_cache = None
+
+
 def os_info():
+    global _os_info_cache
+    if _os_info_cache is not None:
+        return _os_info_cache
     try:
         with open('/etc/os-release') as f:
             m = re.search(r'^PRETTY_NAME="?([^"\n]+)', f.read(), re.M)
-            return m.group(1) if m else ''
+            _os_info_cache = m.group(1) if m else ''
     except OSError:
-        return ''
+        _os_info_cache = ''
+    return _os_info_cache
 
 
 def dump(obj):
