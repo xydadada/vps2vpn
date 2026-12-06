@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Feedback has its own page.** Members' feedback sat at the top of "Members & invites", mixed with invite codes and quota requests. It is now "Feedback" in the sidebar with its own count; open items come first. The Members badge counts only quota requests.
+  **「用户反馈」单独一页。** 会员的反馈以前挤在「会员与邀请」最上面，和邀请码、流量申请混在一起。现在侧栏有单独的「用户反馈」，有自己的待处理数，待处理的排在前面；「会员与邀请」的数字只算流量申请。
 - Sign-in cookies (admin panel and member centre) are stored in the database only as their SHA-256, so a copy of the database holds no cookie anyone could sign in with. Browsers already signed in stay signed in: their sessions are converted when the panel starts.
   面板和会员中心的登录凭据在数据库里只存 SHA-256，拿到数据库副本也没法用里面的东西登录。已经登录的浏览器不受影响：面板启动时会把旧的登录记录转换过来。
 - **Backups and restores ask for the admin password again.** A backup holds the password hash, the 2FA secret and every key, and a restore replaces the admin's password and 2FA with the backup's: a signed-in browser alone (a stolen session cookie, a shared computer) could take the panel over for good, past 2FA. "Download backup" and "Restore from backup" now ask for the admin password first (on a new server, that server's own); wrong passwords count toward the sign-in limit. The daily backups, Telegram `/backup` and `vps2vpn backup` are unchanged.
