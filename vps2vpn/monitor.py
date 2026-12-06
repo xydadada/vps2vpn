@@ -8,7 +8,6 @@ the server's own bandwidth. The last 288 rounds (24 hours) are kept.
 import http.client
 import ipaddress
 import json
-import os
 import re
 import socket
 import ssl

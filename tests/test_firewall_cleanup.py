@@ -7,7 +7,6 @@ H3-06 (#364)  ufw and firewalld kept every port the panel ever opened: a line mo
        are never touched.
 H3-07 (#364)  restoring a backup (how an owner moves to a new server) opens the backup's ports on this server's firewall
 """
-import json
 import os
 import shutil
 import subprocess

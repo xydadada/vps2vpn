@@ -11,7 +11,6 @@ import ssl
 import subprocess
 import threading
 import time
-import urllib.request
 
 from . import netio, paths
 

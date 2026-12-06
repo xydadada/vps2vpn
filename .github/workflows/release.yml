@@ -2,6 +2,9 @@ name: release
 # On a pushed tag v*, attach the panel source that install.sh installs by default:
 #   vps2vpn-<tag>.tar.gz         git archive of the tag (reproducible: same tag -> same bytes)
 #   vps2vpn-<tag>.tar.gz.sha256  checked by install.sh before anything is unpacked
+#   vps2vpn-<tag>.tar.gz.sig     Ed25519 signature with the server release key (repository secret
+#                                SERVER_RELEASE_SIGNING_KEY, see tools/new_release_key.sh); the panel's upgrade
+#                                installs nothing without it (vps2vpn/upgrade.py)
 # Reproduce locally:  git archive --format=tar --prefix=vps2vpn-<tag>/ <tag> | gzip -n -9 | sha256sum
 on:
   push:
@@ -42,6 +45,34 @@ jobs:
           tar -tzf "$name" "vps2vpn-$TAG/install.sh" "vps2vpn-$TAG/vps2vpn/__init__.py" >/dev/null
           sha256sum "$name" > "$name.sha256"
           cat "$name.sha256"
+      - name: Sign the tarball with the server release key
+        env:
+          SIGNING_KEY: ${{ secrets.SERVER_RELEASE_SIGNING_KEY }}
+        run: |
+          set -eu
+          name="vps2vpn-$TAG.tar.gz"
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::repository secret SERVER_RELEASE_SIGNING_KEY is not set: nothing is published (see tools/new_release_key.sh)"
+            exit 1
+          fi
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          (umask 077 && printf '%s\n' "$SIGNING_KEY" > "$d/key.pem")
+          # the statement the panel checks (vps2vpn/clientsync.py statement()): it names the file, so a
+          # signature for one file never passes for another
+          printf 'vps2vpn-update-v1\n%s\n%s\n%s\n' "$name" "$(sha256sum "$name" | cut -d' ' -f1)" \
+            "$(stat -c %s "$name")" > "$d/statement"
+          openssl pkeyutl -sign -inkey "$d/key.pem" -rawin -in "$d/statement" -out "$d/sig"
+          rm -f "$d/key.pem"
+          base64 -w0 "$d/sig" > "$name.sig"
+          echo >> "$name.sig"
+          # the key built into this release must accept it, or no server could upgrade to it
+          VPS2VPN_ROOT="$d" python3 -I -c 'import sys; sys.path.insert(0, ".")
+          from vps2vpn import upgrade
+          name = sys.argv[1]
+          ok = upgrade.signature_ok(name, open(name, "rb").read(), open(name + ".sig").read())
+          sys.exit(0 if ok else "::error::the signature does not match upgrade.PUBLIC_KEY: wrong secret or wrong key in the code")' "$name"
+          cat "$name.sig"
       - name: Attach to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -49,9 +80,9 @@ jobs:
           set -eu
           name="vps2vpn-$TAG.tar.gz"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$name" "$name.sha256" --clobber
-          elif ! gh release create "$TAG" "$name" "$name.sha256" --verify-tag --title "vps2vpn ${TAG#v}" \
+            gh release upload "$TAG" "$name" "$name.sha256" "$name.sig" --clobber
+          elif ! gh release create "$TAG" "$name" "$name.sha256" "$name.sig" --verify-tag --title "vps2vpn ${TAG#v}" \
               --notes "Install or upgrade on a server: \`bash <(curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh)\`"; then
             # created by hand meanwhile: just add the files
-            gh release upload "$TAG" "$name" "$name.sha256" --clobber
+            gh release upload "$TAG" "$name" "$name.sha256" "$name.sig" --clobber
           fi
