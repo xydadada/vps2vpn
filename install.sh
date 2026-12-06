@@ -895,7 +895,7 @@ do_install() {
   if ! json=$(PYTHONPATH="$LIB/app" "$PY" -m vps2vpn init --acme $auto $port | tail -1) || [ -z "$json" ]; then
     if [ -d "$LIB/app/vps2vpn.old" ]; then          # an upgrade failed during init: put the previous version back
       if restore_previous_app; then
-        die "the new version failed to initialize, so the previous version was restored${SNAPSHOT:+ (database too: sudo bash $SNAPSHOT/restore.sh)}"
+        die "the new version failed to initialize, so the previous version was restored${SNAPSHOT:+ (the database was not changed back; to roll it back as well: sudo bash $SNAPSHOT/restore.sh)}"
       fi
       die "the new version failed to initialize and rollback did not complete; preserved code and snapshots need recovery"
     fi
@@ -904,14 +904,15 @@ do_install() {
   # a failing enable / restart must reach the check below (and its rollback), not end the script here (#120).
   # It counts even when the old process is still active afterwards: then the new code is not what runs (#164).
   systemctl enable vps2vpn >/dev/null 2>&1 || activation="systemctl enable vps2vpn failed"
+  local started; started=$(date '+%Y-%m-%d %H:%M:%S')   # the log below shows this start only, not older runs
   systemctl restart vps2vpn || activation="${activation:+$activation; }systemctl restart vps2vpn failed"
   setup_done=$(printf '%s' "$json" | "$PY" -c 'import json,sys; print(1 if json.load(sys.stdin).get("setup_done") else 0)' 2>/dev/null || echo 0)
   if [ -n "$activation" ] || ! panel_up "$json"; then
-    journalctl -u vps2vpn -n 30 --no-pager || true
+    journalctl -u vps2vpn --since "$started" -n 30 --no-pager || true
     [ -z "$activation" ] || warn "$activation"
     if [ -d "$LIB/app/vps2vpn.old" ]; then          # an upgrade broke the panel: put the previous version back
       if restore_previous_app; then
-        die "the new version failed to start, so the previous version was restored${SNAPSHOT:+ (database too: sudo bash $SNAPSHOT/restore.sh)}"
+        die "the new version failed to start, so the previous version was restored${SNAPSHOT:+ (the database was not changed back; to roll it back as well: sudo bash $SNAPSHOT/restore.sh)}"
       fi
       die "the new version failed to start and rollback did not complete; preserved code and snapshots need recovery"
     fi
