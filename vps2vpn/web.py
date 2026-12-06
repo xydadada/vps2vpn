@@ -2467,7 +2467,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'expire_at': u['expire_at'], 'reset_day': u['reset_day'], 'next_reset': nxt, 'created_at': u['created_at'],
             'expire_day': clock.date_of(u['expire_at']), 'next_reset_day': clock.date_of(nxt),
             'invited_by': names.get(u['invited_by'], ''), 'has_login': bool(u['login_hash']),
-            'sub_url': sub_url, 'import': subscription.import_links(sub_url, s['node_name'] or 'vps2vpn'),
+            'sub_url': sub_url, 'import': subscription.import_links(sub_url, s['node_name'] or 'vps2vpn',
+                                                                    pin=subscription.link_pin(s, sub_url)),
             # changes whenever this account's subscription would: our app refreshes it at once (logic review O-10)
             'config_version': subscription.config_version(s, u, base),
             'history': db.user_traffic(u['id'], 30),
@@ -2543,7 +2544,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not u:
             return self.json({'error': 'no such user'}, 404)
         sub = '%s/s/%s' % (self.base_url(s), u['sub_token'])
-        return self.json({'sub': sub, 'import': subscription.import_links(sub, s['node_name'] or 'vps2vpn'),
+        return self.json({'sub': sub, 'import': subscription.import_links(sub, s['node_name'] or 'vps2vpn',
+                                                                         pin=subscription.link_pin(s, sub)),
                           'nodes': [subscription.share_link(n) for n in subscription.nodes(s, u)]})
 
     def api_restart(self, method, s):
@@ -3039,7 +3041,7 @@ def landing_page(s, u, sub_url):
     quota = fmt_bytes(q_bytes) if q_bytes is not None else t['unlimited']
     pct = (min(100, int(used * 100 / q_bytes)) if q_bytes else 100) if q_bytes is not None else 0
     exp = clock.date_of(u['expire_at']) or t['never']
-    links = subscription.import_links(sub_url, s['node_name'] or 'vps2vpn')
+    links = subscription.import_links(sub_url, s['node_name'] or 'vps2vpn', pin=subscription.link_pin(s, sub_url))
     btns = [('vps2vpn app' if s['language'] == 'en' else 'vps2vpn 客户端', links['vps2vpn']), ('Clash Verge / FlClash', links['clash']), ('Shadowrocket', links['shadowrocket']),
             ('Stash', links['stash']), ('Karing', links['karing']),
             ('Hiddify', links['hiddify']), ('sing-box', links['singbox']), ('v2rayNG', links['v2rayng'])]

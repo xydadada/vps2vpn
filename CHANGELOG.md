@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Panel upgrades check a signature.** The release workflow signs each source tarball with the server release key (Ed25519, a repository secret) and attaches `vps2vpn-<tag>.tar.gz.sig`. Upgrades from the panel, Telegram `/upgrade`, `vps2vpn upgrade`, automatic upgrades and upgrades asked for by the main server install a release only when that signature matches the key built into the running panel, on top of the SHA256 check; a release without its signed tarball is not offered until it has one. The client's update key is not used for this.
+  **面板升级要验签名。** 发版 workflow 用服务端发布密钥（Ed25519，存在仓库 Secret 里）给源码包签名，附上 `vps2vpn-<tag>.tar.gz.sig`。面板一键升级、Telegram `/upgrade`、`vps2vpn upgrade`、自动升级和主服务器让子服务器升级，除了核对 SHA256，还要签名对得上面板里内置的公钥才安装；还没附上签名包的版本先不提示升级。客户端的更新密钥不用在这里。
 - **TUIC restarts no longer drop someone who is connecting.** A new TUIC account waits for a moment nobody is on TUIC before sing-box restarts (#355). One reading could miss a connection being opened, so a restart could still cut someone off (#384). Now a connection the 2-second sampler saw in the last 30 s also counts; the 10-minute upper limit is unchanged.
   **TUIC 重启不再断掉正在连接的人。** 新加的 TUIC 账号要等到没人用 TUIC 时才重启 sing-box（#355），但只看一次可能漏掉刚开始建立的连接，重启还是会把人断开（#384）。现在过去 30 秒内每 2 秒一次的采样里看到过连接，也算有人在用；最多等 10 分钟不变。
 - **Joined servers are synced at the same time.** One joined server that did not answer used to hold every server after it for up to 15 s each; now up to 8 are asked at once. Answers are still applied one by one, in list order.

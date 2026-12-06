@@ -154,7 +154,7 @@ def result_info(s):
         u = users[0]
         sub = '%s/s/%s' % (base, u['sub_token'])
         info.update(user=u['name'], sub_url=sub, qr_url=sub + '/qr.svg',
-                    links=subscription.import_links(sub, s['node_name'] or 'vps2vpn'))
+                    links=subscription.import_links(sub, s['node_name'] or 'vps2vpn', pin=subscription.link_pin(s, sub)))
     return info
 
 
