@@ -73,21 +73,33 @@ CUSTOM_INLINE_MAX = 100
 CUSTOM_TARGET = (('custom_block', 'reject'), ('custom_direct', 'direct'), ('custom_proxy', 'proxy'))
 
 
-def custom_lists(s):
-    """{setting key: [domains]} in rule order, each domain only in the first list that names it."""
+KEYWORD = 'keyword:'      # an own-list entry "keyword:google": every name that contains the word (DOMAIN-KEYWORD)
+
+
+def entry_kind(entry):
+    """'keyword', 'ip' (an address block such as 203.0.113.0/24 or 2001:db8::/32) or 'domain'."""
+    if entry.startswith(KEYWORD):
+        return 'keyword'
+    return 'ip' if '/' in entry else 'domain'
+
+
+def custom_lists(s, kind='domain'):
+    """{setting key: [entries of this kind]} in rule order, each entry only in the first list that names it."""
     seen, out = set(), {}
     for key, _ in CUSTOM_TARGET:
         out[key] = []
         for d in s.get(key) or []:
             if isinstance(d, str) and d not in seen:
                 seen.add(d)
-                out[key].append(d)
+                if entry_kind(d) == kind:
+                    out[key].append(d[len(KEYWORD):] if kind == 'keyword' else d)
     return out
 
 
-def custom_name(key):
-    """'custom_direct' -> 'custom-direct': the rule file's name in subscriptions."""
-    return key.replace('_', '-')
+def custom_name(key, ip=False):
+    """'custom_direct' -> 'custom-direct' (its domains) or 'custom-direct-ip' (its address blocks): the rule file's
+    name in subscriptions."""
+    return key.replace('_', '-') + ('-ip' if ip else '')
 
 
 def custom_digest(domains):
@@ -96,28 +108,36 @@ def custom_digest(domains):
     return hashlib.sha256('\n'.join(domains).encode()).hexdigest()[:16]
 
 
-def custom_path(s, key, fmt):
-    """'/rules/custom-direct-<digest>.<ext>' for one of the owner's lists, served by the panel."""
+def custom_path(s, key, fmt, ip=False):
+    """'/rules/custom-direct[-ip]-<digest>.<ext>' for one of the owner's lists, served by the panel."""
     ext = {'clash': 'txt', 'singbox': 'json', 'shadowrocket': 'list'}[fmt]
-    return '/rules/%s-%s.%s' % (custom_name(key), custom_digest(custom_lists(s)[key]), ext)
+    entries = custom_lists(s, 'ip' if ip else 'domain')[key]
+    return '/rules/%s-%s.%s' % (custom_name(key, ip), custom_digest(entries), ext)
 
 
 def custom_file(s, name, digest, ext):
     """(content type, body) of one of the owner's lists as a rule file, or None when there is no such file now."""
-    key = {custom_name(k): k for k, _ in CUSTOM_TARGET}.get(name)
-    if key is None:
+    found = {custom_name(k, ip): (k, ip) for k, _ in CUSTOM_TARGET for ip in (False, True)}.get(name)
+    if found is None:
         return None
-    domains = custom_lists(s)[key]
-    if len(domains) <= CUSTOM_INLINE_MAX or digest != custom_digest(domains):
+    key, ip = found
+    entries = custom_lists(s, 'ip' if ip else 'domain')[key]
+    if len(entries) <= CUSTOM_INLINE_MAX or digest != custom_digest(entries):
         return None
-    if ext == 'txt':          # mihomo rule provider, behavior domain, format text: "+." = the name and below
-        return 'text/plain; charset=utf-8', ''.join('+.%s\n' % d for d in domains).encode()
+    if ext == 'txt':          # mihomo rule provider, format text: "+." = the name and below; ipcidr: one block a line
+        return 'text/plain; charset=utf-8', ''.join(('%s\n' if ip else '+.%s\n') % d for d in entries).encode()
     if ext == 'json':         # sing-box source rule set
-        return 'application/json', json.dumps({'version': 1, 'rules': [{'domain_suffix': domains}]},
-                                              separators=(',', ':')).encode()
+        rule = {'ip_cidr': entries} if ip else {'domain_suffix': entries}
+        return 'application/json', json.dumps({'version': 1, 'rules': [rule]}, separators=(',', ':')).encode()
     if ext == 'list':         # Shadowrocket RULE-SET
-        return 'text/plain; charset=utf-8', ''.join('DOMAIN-SUFFIX,%s\n' % d for d in domains).encode()
+        return 'text/plain; charset=utf-8', ''.join(
+            ('%s,%s\n' % (cidr_rule(d), d)) if ip else 'DOMAIN-SUFFIX,%s\n' % d for d in entries).encode()
     return None
+
+
+def cidr_rule(net):
+    """'IP-CIDR' or 'IP-CIDR6': the rule type Clash and Shadowrocket use for this address block."""
+    return 'IP-CIDR6' if ':' in net else 'IP-CIDR'
 
 
 def dns_plan(s):
@@ -138,19 +158,26 @@ def dns_files(s):
 def route_plan(s):
     """Ordered (match, target) pairs shared by every client format.
 
-    match: ('set', name) | ('suffix', domain) | ('custom', setting key: a long list as a rule file) | ('final', None)
+    match: ('set', name) | ('suffix', domain) | ('keyword', word) | ('cidr', address block) |
+           ('custom', setting key: its domains as a rule file) | ('custom-ip', setting key: its address blocks as a
+           rule file) | ('final', None). Address blocks only match connections made to an address (no lookup).
     target: 'proxy' | 'direct' | 'reject' | 'ai' | 'cn' | 'final'
     """
     plan = [('set', 'private', 'direct'), ('set', 'private-ip', 'direct')]
     # The owner's own lists come first: block, then direct, then proxy (a domain in two lists: first wins).
     seen = set()
-    own = custom_lists(s)
+    own, words, nets = custom_lists(s), custom_lists(s, 'keyword'), custom_lists(s, 'ip')
     for key, to in CUSTOM_TARGET:
         seen.update(own[key])
         if len(own[key]) > CUSTOM_INLINE_MAX:
             plan.append(('custom', key, to))
         else:
             plan += [('suffix', d, to) for d in own[key]]
+        plan += [('keyword', w, to) for w in words[key]]
+        if len(nets[key]) > CUSTOM_INLINE_MAX:
+            plan.append(('custom-ip', key, to))
+        else:
+            plan += [('cidr', n, to) for n in nets[key]]
     if s.get('block_ads', True):          # exceptions only matter when the ad list is in use
         for d in AD_EXCEPTIONS_PROXY:
             if d not in seen:
