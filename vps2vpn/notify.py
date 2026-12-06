@@ -50,6 +50,15 @@ def _target(s):
     return s
 
 
+def say(en, zh):
+    """One alert in the panel's language (Settings), not both languages joined in one message."""
+    try:
+        lang = db.settings().get('language')
+    except Exception:
+        lang = 'zh'
+    return en if lang == 'en' else zh
+
+
 def send(text, key=None, every=6 * 3600, s=None):
     """Send unless the same `key` was sent within `every` seconds. Never raises."""
     s = _target(s)

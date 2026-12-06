@@ -849,7 +849,7 @@ def _record_sync_error(server, e):
     # network, the usual reason every server looks down) would otherwise never be tried again. notify.send's
     # key keeps it to one message per 6 hours while the server stays down.
     if server['fail_count'] >= 5:
-        return ('server %s unreachable: %s / 子服务器 %s 连不上了' % (server['name'], e, server['name']),
+        return (notify.say('Server %s unreachable: %s' % (server['name'], e), '子服务器 %s 无法连接：%s' % (server['name'], e)),
                 'node-down-' + server['id'])
     return None
 
@@ -860,8 +860,8 @@ def _alert(pending):
     downs = [(t, k) for t, k in pending if k.startswith('node-down-')]
     rest = [(t, k) for t, k in pending if not k.startswith('node-down-')]
     if len(downs) > 1:
-        rest.append(('%d servers unreachable / %d 台子服务器连不上了：\n%s' % (len(downs), len(downs),
-                                                                    '\n'.join(t for t, _ in downs)),
+        rest.append((notify.say('%d servers unreachable:' % len(downs), '%d 台子服务器无法连接：' % len(downs))
+                     + '\n' + '\n'.join(t for t, _ in downs),
                      'node-down-' + ','.join(sorted(k[10:] for _, k in downs))))
     else:
         rest += downs
@@ -972,10 +972,11 @@ def _release_leaving(log=print):
                 db.set_settings(servers_leaving=rest)
                 _leave_next.pop(rec['id'], None)
                 log('removed server %s never answered in %d days; no longer trying' % (rec['name'], LEAVE_DAYS))
-                alerts.append(('server %s was removed %d days ago and never answered: the accounts it got from here '
-                               'may still work there. On its own panel click "New join code". / 子服务器 %s 已移除 %d 天，'
-                               '一直无法连接，没能通知它删除账号：从这里同步过去的账号在那边可能仍然可用。请到那台服务器面板的'
-                               '「多服务器」页点击「更换加入码」。' % (rec['name'], LEAVE_DAYS, rec['name'], LEAVE_DAYS),
+                alerts.append((notify.say(
+                    'Server %s was removed %d days ago and never answered: the accounts it got from here may still '
+                    'work there. On its own panel click "New join code".' % (rec['name'], LEAVE_DAYS),
+                    '子服务器 %s 已移除 %d 天，一直无法连接，没能通知它删除账号：从这里同步过去的账号在那边可能仍然可用。'
+                    '请到那台服务器面板的「多服务器」页点击「更换加入码」。' % (rec['name'], LEAVE_DAYS)),
                                'leave-' + rec['id']))
             else:
                 target['error'] = str(err)[:200]

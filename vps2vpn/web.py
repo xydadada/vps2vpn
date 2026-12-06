@@ -2148,7 +2148,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._release_attempt()
             headers = {'Set-Cookie': self.member_cookie(session)}
             jobs.log('new account from an invite code: %s' % reg_name)
-            notify.send('new account %s (invite code) / 新用户 %s 通过邀请码注册' % (reg_name, reg_name),
+            notify.send(notify.say('New account %s (invite code)' % reg_name, '新用户 %s 通过邀请码注册' % reg_name),
                         key='reg-%d' % uid)
             apply_async()
             return self.json({'ok': True}, headers=headers)
@@ -2223,7 +2223,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 # the number as checked, not the text sent: float() also takes "10" followed by line breaks
                 # and the start of a made-up notice
                 gb = round(float(d.get('add_gb')), 2)
-                notify.send('%s asks for +%g GB / %s 申请增加 %g GB 流量' % (u['name'], gb, u['name'], gb),
+                notify.send(notify.say('%s asks for +%g GB' % (u['name'], gb), '%s 申请增加 %g GB 流量' % (u['name'], gb)),
                             key='req-%d' % u['id'], every=600)
             return self.refused(ask)
         if api == 'invite' and s['member_invites'] and s['member_enabled']:   # a code needs a sign-up page
@@ -2351,7 +2351,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json({'ok': True, 'id': fid})
         short = (row['text'] or ('(diagnosis)' if row['diagnosis'] else '(log)'))[:50].replace('\n', ' ')
         jobs.log('feedback from %s' % u['name'])
-        notify.send('feedback from %s: %s / %s 发来反馈：%s' % (u['name'], short, u['name'], short),
+        notify.send(notify.say('Feedback from %s: %s' % (u['name'], short), '%s 发来反馈：%s' % (u['name'], short)),
                     key='fb-%d' % u['id'], every=3600)
         return self.json({'ok': True, 'id': fid})
 
@@ -2632,7 +2632,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json({'error': 'no_chat'}, 400)
         # Only this authenticated panel flow confirms ownership of a chat.
         db.set_settings(tg_token=token, tg_chat=chat, tg_verified=True)
-        ok = notify.send('alerts are on / 告警已开启', s=db.settings())
+        ok = notify.send(notify.say('Alerts are on', '告警已开启'), s=db.settings())
         return self.json({'ok': ok, 'who': who})
 
     def api_backup(self, method, s):

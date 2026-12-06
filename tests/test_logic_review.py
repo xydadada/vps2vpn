@@ -448,7 +448,7 @@ class QuieterTelegram(unittest.TestCase):
                             ('something else', 'other')])
         self.assertEqual(len(sent), 2)
         merged = next(t for t, k in sent if k.startswith('node-down-'))
-        self.assertIn('2 台子服务器连不上了', merged)
+        self.assertIn('2 台子服务器无法连接', merged)
         self.assertIn('server A', merged)
         self.assertIn('server B', merged)
         sent.clear()
