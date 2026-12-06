@@ -267,5 +267,37 @@ class LegacyCompat(tu.Base):
         self.assertTrue(all('vless' in x and '2001:db8' not in x for x in proxy_lines))
 
 
+class CertificateRenewalInDoctor(tu.Base):
+    """#403: a renewal that keeps failing showed green until the certificate's last day."""
+
+    def run_check(self, valid_hours, status):
+        from vps2vpn import doctor
+        db.set_settings(cert_status=status)
+        s = dict(db.settings(), domain='', public_host='203.0.113.7')
+        with unittest.mock.patch('vps2vpn.certs.trusted', return_value=True), \
+                unittest.mock.patch('vps2vpn.certs.acme_valid', side_effect=lambda h=24: h <= valid_hours), \
+                unittest.mock.patch('vps2vpn.certs.not_after', return_value='2026-12-10'):
+            r, = doctor.certificate(s)
+        return r
+
+    def test_failed_renewal_in_the_window_is_red(self):
+        r = self.run_check(60, 'failed: <urlopen error timed out>')     # 60 h left: renewal is due
+        self.assertIs(r['ok'], False)
+        self.assertEqual(r['key'], 'le_failing')
+        self.assertIn('2026-12-10', r['detail'])
+        self.assertIn('timed out', r['detail'])
+        from vps2vpn import doctor
+        zh, = doctor.localized([r], 'zh')
+        self.assertIn('续期失败', zh['detail'])
+        self.assertEqual(doctor.repair_for(r), 'cert')               # its Fix button tries again
+
+    def test_failed_try_before_the_window_or_success_stays_green(self):
+        self.assertIs(self.run_check(100, 'failed: <urlopen error timed out>')['ok'], True)
+        self.assertIs(self.run_check(60, 'ok')['ok'], True)
+
+    def test_last_day_is_red_whatever_the_status(self):
+        self.assertIs(self.run_check(10, 'ok')['ok'], False)
+
+
 if __name__ == '__main__':
     unittest.main()
