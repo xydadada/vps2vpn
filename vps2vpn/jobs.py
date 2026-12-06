@@ -955,15 +955,22 @@ def tg_press(data):
     req = db.request_by_id(rid)
     if not req or req['status'] != 'pending':
         return '这条申请已经处理过了' if zh else 'This request was already decided'
+    if not db.user(req['user_id']):
+        return '这个账号已经删除了' if zh else 'That account was deleted'
     try:
         members.decide(rid, approve)
     except members.Refused:
         return '这条申请已经处理过了' if zh else 'This request was already decided'
-    if approve:
-        forget_quota_alerts(req['user_id'])     # more quota: running out again is told again
-    enforce()
-    from . import web
-    web.apply_async()
+    # Decided and committed: what follows only applies it sooner (the scheduler does it within a minute anyway),
+    # so a failure there must not make the message say the press failed.
+    try:
+        if approve:
+            forget_quota_alerts(req['user_id'])     # more quota: running out again is told again
+        enforce()
+        from . import web
+        web.apply_async()
+    except Exception as e:
+        log('after a Telegram decision: %s' % e)
     if approve:
         return ('已批准，加了 %g GB（本期有效）' % req['add_gb']) if zh else ('Approved: +%g GB for this period' % req['add_gb'])
     return '已拒绝' if zh else 'Declined'

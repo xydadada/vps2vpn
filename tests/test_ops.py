@@ -428,15 +428,6 @@ class OpsWeb(tf.MemberWeb):
         self.assertEqual(self.req('GET', base + 'download/vps2vpn-rs-1.11.0-windows-amd64-setup.exe.bak')[0], 404)
 
 
-for _name in dir(tf.MemberWeb):          # run only the tests above, not the base class's a second time
-    if _name.startswith('test') and _name not in vars(OpsWeb):
-        setattr(OpsWeb, _name, None)
-
-
-if __name__ == '__main__':
-    unittest.main()
-
-
 class AlertLanguage(unittest.TestCase):
     """Telegram alerts come in the panel's language, not both languages joined in one message."""
 
@@ -460,3 +451,13 @@ class AlertLanguage(unittest.TestCase):
             src = open(path, encoding='utf-8').read()
             for m in re.finditer(r"notify\.send\(\s*'[^']*/ [^']*'", src):
                 self.fail('%s: %s' % (os.path.basename(path), m.group(0)))
+
+
+for _name in dir(tf.MemberWeb):          # run only the tests above, not the base class's a second time
+    if _name.startswith('test') and _name not in vars(OpsWeb):
+        setattr(OpsWeb, _name, None)
+
+
+if __name__ == '__main__':
+    unittest.main()
+

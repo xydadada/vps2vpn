@@ -399,20 +399,34 @@ def bot_loop(stop, handle, log, press=None):
             # Taking an update confirms it, so the panel's pairing check (find_chat) can no longer read it:
             # a pairing code is noted for that check, from anyone (knowing the code is what pairing proves).
             _bind_seen_note(token, upd.get('message'))
-            if first:
-                continue                  # never act on pre-start commands
             cq = upd.get('callback_query')
-            if press is not None and cq is not None:
-                if not _owner_button(cq, s['tg_chat']):
+            if press is not None and cq is not None and _owner_button(cq, s['tg_chat']):
+                if first:
+                    # pressed before this start (a restart, an upgrade): not acted on, but the button must not
+                    # spin with no answer
+                    try:
+                        _call(token, 'answerCallbackQuery', {'callback_query_id': cq['id'],
+                                                             'text': say('Please press again', '请再点一次')})
+                    except (OSError, ValueError):
+                        pass
                     continue
                 try:
                     result = press(cq['data'])
                 except Exception as e:  # a bad press must not stop the bot
                     result = 'error: %s' % str(e).replace(token, '***')
                     log('telegram button failed: %s' % result)
-                if _bot_binding_active(s) and result:
+                if not _bot_binding_active(s):
+                    continue
+                if result:
                     _answer_button(s, cq, result)
+                else:
+                    try:                # not one of ours: still stop the spinner
+                        _call(token, 'answerCallbackQuery', {'callback_query_id': cq['id']})
+                    except (OSError, ValueError):
+                        pass
                 continue
+            if first:
+                continue                  # never act on pre-start commands
             msg = upd.get('message')
             if not isinstance(msg, dict):
                 continue

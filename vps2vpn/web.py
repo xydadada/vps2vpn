@@ -2238,7 +2238,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                            u['name'], gb, (': ' + reason) if reason else '', used, round(quota, 1)),
                                        '%s 申请增加 %g GB 流量%s（已用 %.1f GB / 共 %g GB）' % (
                                            u['name'], gb, ('：' + reason) if reason else '', used, round(quota, 1))),
-                            key='req-%d' % u['id'], every=600,
+                            # one alert per request: a new one right after a decline is announced too
+                            key='req-%d' % (mine[0]['id'] if mine else 0), every=600,
                             buttons=[[(notify.say('Approve', '批准'), 'req:%d:a' % mine[0]['id']),
                                       (notify.say('Decline', '拒绝'), 'req:%d:r' % mine[0]['id'])]] if mine else None)
             return self.refused(ask)
