@@ -258,6 +258,14 @@ class NodesOverHttps(OverHttps):
         self.assertIs(d['features']['node_status'], False)
         self.assertNotIn('nodes', d)
 
+    def test_requests_feature_tells_the_app_where_to_ask_for_more(self):
+        db.set_settings(member_requests=False)
+        self.assertIs(self.j('GET', self.me)[1]['features']['requests'], False)
+        db.set_settings(member_requests=True)
+        self.assertIs(self.j('GET', self.me)[1]['features']['requests'], True)
+        db.update_user(self.uid, quota_gb=0)                # unlimited: nothing to ask for
+        self.assertIs(self.j('GET', self.me)[1]['features']['requests'], False)
+
     def test_admin_marks_a_server_and_the_app_sees_it(self):
         st, d = self.j('POST', '/adm/api/login', {'username': 'admin', 'password': 'adminpassword'})
         self.assertEqual(st, 200)

@@ -2491,7 +2491,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'features': {'traffic_rank': s.get('client_traffic_rank') is True,   # a hand-edited backup's "false" stays off
                          'node_status': nodestatus.on(s), 'feedback': feedback.on(s), 'devices': devices.on(s),
                          # peek + feedback/seen (#221) and request_id on POST (#207)
-                         'feedback_receipts': feedback.on(s), 'feedback_seen_versions': feedback.on(s)},
+                         'feedback_receipts': feedback.on(s), 'feedback_seen_versions': feedback.on(s),
+                         # the member can ask for more data on the member page (an unlimited account has nothing to
+                         # ask for): an app tells a member who ran out to do that instead of "contact the admin"
+                         'requests': bool(s['member_requests'] and u['quota_gb'])},
             # a paused account's subscription has no servers, so neither does this list
             **({'nodes': nodestatus.for_member(s, u) if u['enabled'] else []} if nodestatus.on(s) else {}),
             **({'feedback_unread': feedback.unread(u['id']),
