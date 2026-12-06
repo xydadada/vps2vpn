@@ -96,8 +96,6 @@ def _unit_can_mark(name):
         return False
     stamp = (path, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
     with _lock:
-        if len(_unit_mark_cache) > 16:
-            _unit_mark_cache.clear()
         cached = _unit_mark_cache.get(stamp)
     if cached is not None:
         return cached
@@ -107,6 +105,8 @@ def _unit_can_mark(name):
     except OSError:
         return False
     with _lock:
+        if len(_unit_mark_cache) >= 16:
+            _unit_mark_cache.clear()
         _unit_mark_cache[stamp] = ok
     return ok
 

@@ -653,9 +653,8 @@ def _freeze(v):
 
 def _cfg_version_key(sa, u, base_url, tls):
     from . import aicheck, cores, nodestatus, shaper
-    ai = aicheck.latest() or {}
-    ai_cc = ai.get('country') if isinstance(ai.get('country'), str) else ''
-    ai_score = aicheck.score(ai) if ai else -1
+    ai_cc = own_country()
+    ai_score = aicheck.score(aicheck.latest())
     ns_on = nodestatus.on(sa)
     ns_main = nodestatus.of(sa, db.MAIN_SERVER)['state'] if ns_on else ''
     ns_joined = tuple((x.get('id'), nodestatus.current(x.get('status'))['state'] == 'maintenance')
@@ -695,18 +694,25 @@ def config_version(s, u, base_url):
     sa = for_account(s, u)
     tls = tls_info(sa)
     key = _cfg_version_key(sa, u, base_url, tls)
-    with _cfg_ver_lock:
-        cached = _cfg_ver_cache.get(key)
-        if cached is not None:
-            _cfg_ver_cache.move_to_end(key)
-            return cached
+    try:
+        with _cfg_ver_lock:
+            cached = _cfg_ver_cache.get(key)
+            if cached is not None:
+                _cfg_ver_cache.move_to_end(key)
+                return cached
+    except TypeError:
+        key = None
     body = json.dumps(clash(sa, u, base_url, _tls=tls), sort_keys=True, ensure_ascii=False, separators=(',', ':'))
     ver = hashlib.sha256(body.encode()).hexdigest()[:16]
-    with _cfg_ver_lock:
-        _cfg_ver_cache[key] = ver
-        _cfg_ver_cache.move_to_end(key)
-        if len(_cfg_ver_cache) > _CFG_VER_MAX:
-            _cfg_ver_cache.popitem(last=False)
+    if key is not None:
+        with _cfg_ver_lock:
+            try:
+                _cfg_ver_cache[key] = ver
+                _cfg_ver_cache.move_to_end(key)
+                if len(_cfg_ver_cache) > _CFG_VER_MAX:
+                    _cfg_ver_cache.popitem(last=False)
+            except TypeError:
+                pass
     return ver
 
 

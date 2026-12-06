@@ -83,6 +83,14 @@ class PerfCachingTests(_Web):
         self.assertEqual(ips['custom_proxy'], ['203.0.113.0/24'])
         self.assertEqual(doms['custom_block'], ['b.example.invalid', 'ads.invalid'])
 
+        rules._split_custom_cached.cache_clear()
+        rules._plan_bundle_cached.cache_clear()
+        s_bad = db.settings()
+        s_bad['custom_direct'] = [123, None, {'bad': 1}, ['nested'], 'ok.example.invalid']
+        bad_plan = rules.route_plan(s_bad)
+        self.assertIn(('suffix', 'ok.example.invalid', 'direct'), bad_plan)
+        self.assertEqual(rules.custom_lists(s_bad, 'domain')['custom_direct'], ['ok.example.invalid'])
+
         before_hits = rules._plan_bundle_cached.cache_info().hits
         self.assertEqual(rules.route_plan(s), p1)
         self.assertEqual(rules.dns_plan(s), d1)
@@ -132,19 +140,31 @@ class PerfCachingTests(_Web):
                 self.assertEqual(aicheck.latest()['country'], 'SG')
 
             with mock.patch.object(web.paths, 'CLIENT', td):
-                with open(os.path.join(td, 'vps2vpn-1.0.0-windows-x64-setup.exe'), 'w') as f:
-                    f.write('bin')
-                cf1 = web.client_files()
-                self.assertEqual(cf1['version'], '1.0.0')
-                self.assertEqual(cf1['unsigned'], ['vps2vpn-1.0.0-windows-x64-setup.exe'])
-                cf1['files']['windows'] = 'mutated'
-                with mock.patch.object(web.os, 'listdir', side_effect=AssertionError('re-listed')):
-                    cf2 = web.client_files()
-                self.assertEqual(cf2['files']['windows'], 'vps2vpn-1.0.0-windows-x64-setup.exe')
-                with open(os.path.join(td, 'vps2vpn-1.0.0-windows-x64-setup.exe.sig'), 'w') as f:
-                    f.write('sig')
-                cf3 = web.client_files()
-                self.assertEqual(cf3['unsigned'], [])
+                with web._client_files_lock:
+                    web._client_files_cache.clear()
+                self.assertIsNone(web.client_files())
+                win = 'vps2vpn-1.0.0-windows-x64-setup.exe'
+                win_path = os.path.join(td, win)
+                sig_path = win_path + '.sig'
+                # Rapid same-tick create, .sig add/remove, and delete must all invalidate immediately.
+                for i in range(15):
+                    with open(win_path, 'w') as f:
+                        f.write('bin-%d' % i)
+                    cf1 = web.client_files()
+                    self.assertIsNotNone(cf1)
+                    self.assertEqual(cf1['version'], '1.0.0')
+                    self.assertEqual(cf1['unsigned'], [win])
+                    cf1['files']['windows'] = 'mutated'
+                    with mock.patch.object(web, '_client_asset', side_effect=AssertionError('re-parsed')):
+                        cf2 = web.client_files()
+                    self.assertEqual(cf2['files']['windows'], win)
+                    with open(sig_path, 'w') as f:
+                        f.write('sig-%d' % i)
+                    self.assertEqual(web.client_files()['unsigned'], [])
+                    os.remove(sig_path)
+                    self.assertEqual(web.client_files()['unsigned'], [win])
+                    os.remove(win_path)
+                    self.assertIsNone(web.client_files())
 
     def test_qr_svg_cache(self):
         qr.svg.cache_clear()
@@ -179,6 +199,16 @@ class PerfCachingTests(_Web):
                 u_slow = dict(u, throttled=1, throttle_mbps=2)
                 self.assertNotEqual(subscription.config_version(s, u_slow, base), v1)
 
+            with mock.patch.object(subscription, 'own_country', return_value='SG'):
+                v_sg = subscription.config_version(s, u, base)
+            with mock.patch.object(subscription, 'own_country', return_value='JP'):
+                v_jp = subscription.config_version(s, u, base)
+            self.assertNotEqual(v_sg, v_jp)
+
+            # Malformed unhashable items inside custom lists never raise TypeError.
+            v_bad = subscription.config_version(dict(s, custom_direct=[{'bad': 1}, 'ok.invalid']), u, base)
+            self.assertIsInstance(v_bad, str)
+
             joined = {
                 'id': 'srv2', 'name': 'Tokyo', 'enabled': True,
                 'info': {'public_host': '198.51.100.2', 'reality_enabled': True, 'reality_port': 443,
@@ -195,6 +225,10 @@ class PerfCachingTests(_Web):
             self.assertNotEqual(v_maint, v_done)
 
     def test_http_send_gzip_compression_and_negotiation(self):
+        self.assertFalse(web._accepts_gzip('gzip; q = 0'))
+        self.assertTrue(web._accepts_gzip('gzip; q = 0.8'))
+        self.assertFalse(web._accepts_gzip('gzip; q = invalid'))
+
         uid = db.add_user('gzuser', 10)
         tok = db.user(uid)['sub_token']
 
@@ -222,6 +256,15 @@ class PerfCachingTests(_Web):
         self.assertEqual(st, 200)
         self.assertIsNone(hdrs.get('Content-Encoding'))
         self.assertEqual(json.loads(plain_body.decode('utf-8'))['name'], 'gzuser')
+
+        # HEAD on a compressible endpoint keeps Content-Encoding/Content-Length parity with GET.
+        st, get_hdrs, sub_body = raw_req('/s/%s?format=clash' % tok, {'Accept-Encoding': 'gzip'})
+        self.assertEqual(st, 200)
+        st_h, head_hdrs, head_body = raw_req('/s/%s?format=clash' % tok, {'Accept-Encoding': 'gzip'}, method='HEAD')
+        self.assertEqual(st_h, 200)
+        self.assertEqual(head_body, b'')
+        self.assertEqual(head_hdrs.get('Content-Encoding'), get_hdrs.get('Content-Encoding'))
+        self.assertEqual(head_hdrs.get('Content-Length'), str(len(sub_body)))
 
         # Unauthenticated small 404 body (<1KB) -> never compressed.
         st, hdrs, small_body = raw_req('/no-such-path', {'Accept-Encoding': 'gzip'})

@@ -373,22 +373,19 @@ def _copy_client_files(v):
 def client_files():
     """Newest available installer per OS, including platforms absent from a newer release."""
     try:
-        d_st = os.stat(paths.CLIENT)
+        with os.scandir(paths.CLIENT) as it:
+            regular = frozenset(e.name for e in it if e.is_file())
     except OSError:
         return None
-    stamp = (paths.CLIENT, d_st.st_dev, d_st.st_ino, d_st.st_mtime_ns, d_st.st_ctime_ns)
+    stamp = (paths.CLIENT, regular)
     with _client_files_lock:
         cached = _client_files_cache.get('entry')
         if cached is not None and cached[0] == stamp:
             return _copy_client_files(cached[1])
-    try:
-        names = os.listdir(paths.CLIENT)
-    except OSError:
-        return None
     best = {}
-    for name in names:
+    for name in regular:
         asset = _client_asset(name)
-        if not asset or not os.path.isfile(os.path.join(paths.CLIENT, name)):
+        if not asset:
             continue
         version, platform, preference = asset
         current = best.get(platform)
@@ -401,7 +398,7 @@ def client_files():
         v = max(versions.values(), key=_ver)
         files = {platform: entry[2] for platform, entry in best.items()}
         # The app refuses an installer without its signature (<installer>.sig from the same GitHub release).
-        unsigned = sorted(n for n in files.values() if not os.path.isfile(os.path.join(paths.CLIENT, n + '.sig')))
+        unsigned = sorted(n for n in files.values() if (n + '.sig') not in regular)
         out = {'version': v, 'files': files, 'versions': versions, 'unsigned': unsigned}
     with _client_files_lock:
         _client_files_cache['entry'] = (stamp, out)
@@ -644,9 +641,10 @@ def _accepts_gzip(header_val):
         if items[0] != 'gzip':
             continue
         for param in items[1:]:
-            if param.startswith('q='):
+            m = re.fullmatch(r'q\s*=\s*(.*)', param)
+            if m:
                 try:
-                    return float(param[2:].strip()) > 0
+                    return float(m.group(1)) > 0
                 except ValueError:
                     return False
         return True
@@ -724,7 +722,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             out_headers['Vary'] = ', '.join(tokens)
             hdrs = getattr(self, 'headers', None)
             req_ae = ', '.join(hdrs.get_all('Accept-Encoding') or ()) if hdrs else ''
-            if self.command != 'HEAD' and _accepts_gzip(req_ae):
+            if _accepts_gzip(req_ae):
                 gz = gzip.compress(body, compresslevel=5)
                 if len(gz) < len(body):
                     body = gz

@@ -84,7 +84,17 @@ def entry_kind(entry):
     return 'ip' if '/' in entry else 'domain'
 
 
+def _raw_custom_tuple(val):
+    if not val:
+        return ()
+    return val if isinstance(val, tuple) else tuple(val)
+
+
 def _custom_tuples(s):
+    return tuple(_raw_custom_tuple(s.get(k)) for k, _ in CUSTOM_TARGET)
+
+
+def _safe_custom_tuples(s):
     return tuple(tuple(d for d in (s.get(k) or ()) if isinstance(d, str)) for k, _ in CUSTOM_TARGET)
 
 
@@ -95,7 +105,7 @@ def _split_custom_cached(block_t, direct_t, proxy_t):
     for (key, _), raw in zip(CUSTOM_TARGET, (block_t, direct_t, proxy_t)):
         d_list, k_list, i_list = [], [], []
         for d in raw:
-            if d not in seen:
+            if isinstance(d, str) and d not in seen:
                 seen.add(d)
                 kind = entry_kind(d)
                 if kind == 'keyword':
@@ -112,9 +122,16 @@ def _split_custom_cached(block_t, direct_t, proxy_t):
     return domains, keywords, ips, digests
 
 
+def _split_custom(s):
+    try:
+        return _split_custom_cached(*_custom_tuples(s))
+    except TypeError:
+        return _split_custom_cached(*_safe_custom_tuples(s))
+
+
 def custom_lists(s, kind='domain'):
     """{setting key: [entries of this kind]} in rule order, each entry only in the first list that names it."""
-    domains, keywords, ips, _ = _split_custom_cached(*_custom_tuples(s))
+    domains, keywords, ips, _ = _split_custom(s)
     src = keywords if kind == 'keyword' else (ips if kind == 'ip' else domains)
     return {k: list(v) for k, v in src.items()}
 
@@ -134,7 +151,7 @@ def custom_digest(domains):
 def custom_path(s, key, fmt, ip=False):
     """'/rules/custom-direct[-ip]-<digest>.<ext>' for one of the owner's lists, served by the panel."""
     ext = {'clash': 'txt', 'singbox': 'json', 'shadowrocket': 'list'}[fmt]
-    _, _, _, digests = _split_custom_cached(*_custom_tuples(s))
+    _, _, _, digests = _split_custom(s)
     return '/rules/%s-%s.%s' % (custom_name(key, ip), digests[(key, bool(ip))], ext)
 
 
@@ -157,7 +174,7 @@ def custom_file(s, name, digest, ext):
     if found is None:
         return None
     key, ip = found
-    domains, _, ips, digests = _split_custom_cached(*_custom_tuples(s))
+    domains, _, ips, digests = _split_custom(s)
     entries = (ips if ip else domains)[key]
     if len(entries) <= CUSTOM_INLINE_MAX or digest != digests[(key, ip)]:
         return None
@@ -221,7 +238,12 @@ def _plan_bundle_cached(block_t, direct_t, proxy_t, block_ads, ai_group):
 
 
 def _plan_bundle(s):
-    return _plan_bundle_cached(*_custom_tuples(s), bool(s.get('block_ads', True)), bool(s.get('ai_group', True)))
+    block_ads = bool(s.get('block_ads', True))
+    ai_group = bool(s.get('ai_group', True))
+    try:
+        return _plan_bundle_cached(*_custom_tuples(s), block_ads, ai_group)
+    except TypeError:
+        return _plan_bundle_cached(*_safe_custom_tuples(s), block_ads, ai_group)
 
 
 def dns_plan(s):
