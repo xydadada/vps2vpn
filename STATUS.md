@@ -19,6 +19,7 @@
 |---|---|---|---|
 | `wip/20261128-review-fixes` | 维护者 | #163 #164 #166 #170–#173 | 已在 0.2.53 里，可以删 |
 | `wip/20261129-*` 四个分支 | 外部 Agent | 见 PR #263 | 内容已由 #263 cherry-pick 进 main，可以删 |
+| `claude/project-thread-ah77sk` | 维护者（「修复迁移兼容问题」线程） | 迁移 Legends 时发现的服务端兼容问题：国旗、精简列表、测速选节点、长名单规则文件、umask、add-server | 进行中 |
 | `claude/project-thread-vfg26r` | 维护者（「傻瓜式做到极致」线程） | #378 #380 已合；0.2.56 版本号提交 | 进行中 |
 | `claude/project-thread-wamtwf` | 维护者（「理顺产品业务逻辑」线程） | 业务逻辑审查 2026-12-06（会员中心剩余、本期加流量、Telegram 批准、子服务器本机账号）；客户端部分另开 PR | #392 合入后可以删 |
 | `claude/project-thread-c0acjq` | 维护者（「排查兼容性和分流逻辑」线程） | HISTORY R-13 服务端部分 | #390 已合，可以删 |

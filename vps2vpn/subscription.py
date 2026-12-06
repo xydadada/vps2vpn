@@ -34,6 +34,36 @@ def tls_info(s):
         return {'sni': host, 'pin': '', 'pem': ''}
 
 
+_FLAG_RE = re.compile('[\U0001F1E6-\U0001F1FF]{2}')
+
+
+def flag(country):
+    """'SG' -> the Singapore flag emoji; '' for anything that is not a two-letter country code."""
+    cc = country.upper() if isinstance(country, str) else ''
+    if not re.fullmatch(r'[A-Z]{2}', cc) or cc in ('XX', 'T1', 'EU', 'AP', 'ZZ'):
+        return ''
+    return ''.join(chr(0x1F1E6 + ord(c) - ord('A')) for c in cc)
+
+
+def flagged(s, name, country):
+    """A server's name with its country's flag in front, as most subscriptions show it, so that several servers
+    with similar names ("新加坡", "新加坡2") are told apart at a glance in any app. The country is where the server
+    itself measured its address to be (aicheck). A name that already holds a flag keeps it (the owner's own
+    choice wins), and the setting "sub_flags" turns flags off."""
+    if not s.get('sub_flags', True) or _FLAG_RE.search(name):
+        return name
+    f = flag(country)
+    return '%s %s' % (f, name) if f else name
+
+
+def own_country():
+    """This server's country as its own AI check measured it, or ''."""
+    from . import aicheck
+    res = aicheck.latest() or {}
+    cc = res.get('country') if isinstance(res.get('country'), str) else ''
+    return cc if flag(cc) else ''
+
+
 def rate_label(label, rate):
     """'Tokyo' -> 'Tokyo x2' on a server whose traffic counts twice (what airport subscriptions show)."""
     return label if rate == 1 else '%s \u00d7%g' % (label, rate)
@@ -73,7 +103,7 @@ def nodes(s, u):
     # a slowed-down account gets only the servers that hold it to its speed: elsewhere it is switched off
     slowed = bool(u.get('throttled')) and not u.get('remote_id')
     main_rate = float(s.get('traffic_rate', 1)) if db.valid_rate(s.get('traffic_rate', 1)) else 1.0
-    main_label = rate_label(s['node_name'] or 'vps2vpn', main_rate)
+    main_label = rate_label(flagged(s, s['node_name'] or 'vps2vpn', own_country()), main_rate)
     out = []
     if db.allowed_on(u, db.MAIN_SERVER) and not (slowed and not cores.can_slow_here(s)):
         out = _ordered(s, server_nodes(dict(s, hy2_hop=system.hopping_listed(s), shaping=shaper.active()),
@@ -94,10 +124,11 @@ def nodes(s, u):
         try:
             if slowed and not cluster.server_can_slow(info):
                 continue
-            label = rate_label(x['name'], cluster.server_rate(x))
+            name = flagged(s, x['name'], info.get('country'))
+            label = rate_label(name, cluster.server_rate(x))
             # Compare Shadowrocket-normalized labels so "A,B" and "A B" (or "A=B" and "A-B") do not collapse.
             if _sr_label(label) in seen_labels:
-                label = rate_label('%s %s' % (x['name'], x['id'][:4]), cluster.server_rate(x))
+                label = rate_label('%s %s' % (name, x['id'][:4]), cluster.server_rate(x))
             while _sr_label(label) in seen_labels:
                 label += '_'
             more = server_nodes(info, info.get('tls') or {'sni': info['public_host'], 'pin': '', 'pem': ''}, label, lid, u)
@@ -171,7 +202,10 @@ def _ordered(s, entries):
 # ~200 ms, over IPv6 in ~95 ms; elsewhere IPv4 was the faster one), and only the member's own app, on the
 # member's own network, can tell which. A fallback group would always use the first (IPv4) entry that
 # answers. Within the tolerance the app keeps the line it has, which follows the owner's order (Hysteria 2
-# first, or Reality with "TCP first"). Without IPv6 copies the order stays a plain fallback.
+# first, or Reality with "TCP first").
+# Without IPv6 copies it picks by measurement too (2026-12-05): a fallback kept a member on Hysteria 2 while their
+# network only slowed UDP down, as long as the line still answered its test. Only "TCP first" stays a plain
+# fallback: the owner asked for Reality first, and the vps2vpn app reads that order from this group.
 LINE_TOLERANCE = 80
 
 # Between servers "Auto" and the AI group only fail over (HISTORY R-13): another server means another exit address,
@@ -189,6 +223,18 @@ def measures_lines(members):
     return any(name.endswith(' IPv6') for name in members)
 
 
+def line_pick(s, members):
+    """Whether one server's lines are picked by measurement (url-test) rather than in order (fallback)."""
+    return measures_lines(members) or not s.get('tcp_first')
+
+
+def compact(s):
+    """Setting "sub_compact": with several servers "Proxy" lists "Auto" and one entry per server, not every line of
+    every server as well. Plain Clash / FlClash then shows a short list like most subscriptions; a server's own
+    lines stay one tap away in its group. Off by default: the vps2vpn app marks single lines in that list."""
+    return bool(s.get('sub_compact'))
+
+
 def server_groups(ns):
     """[(server label, [entry names])] in order; only interesting when there is more than one server."""
     groups = []
@@ -199,7 +245,7 @@ def server_groups(ns):
     return groups
 
 
-def auto_servers(ns, per):
+def auto_servers(ns, per, s=None):
     """Server labels "Auto" may switch to, in its order. Not one whose traffic counts more than once (x2, x5): "Auto"
     moves on by itself, and the member would burn quota several times as fast without ever choosing that server. It
     stays in the server list, with its rate in its name. When every server costs more, all of them.
@@ -212,6 +258,9 @@ def auto_servers(ns, per):
         down.setdefault(n['group'], bool(n.get('maintenance')))
     pool = [label for label, _ in per if not down.get(label)] or [label for label, _ in per]
     cheap = [label for label in pool if rate.get(label, 1) <= 1]
+    if s and s.get('auto_all_rates'):
+        # the owner's choice: when every cheaper server is down, a dearer one rather than no connection at all
+        return cheap + [label for label in pool if label not in cheap]
     return cheap or pool
 
 
@@ -227,12 +276,12 @@ def ai_servers(ns, per):
     return sorted((label for label, _ in per), key=lambda label: (down.get(label, False), -score.get(label, -1)))
 
 
-def ai_failover(ns, per):
+def ai_failover(ns, per, s=None):
     """(servers the AI group may move to by itself, the others): the best server for AI first, as before, then
     the next best among those "Auto" may use. It moves only when the server it is on stops answering, and never
     by itself to one costing more or in maintenance; those stay behind "Proxy", to pick by hand."""
     order = ai_servers(ns, per)
-    allowed = set(auto_servers(ns, per))
+    allowed = set(auto_servers(ns, per, s))
     auto = order[:1] + [label for label in order[1:] if label in allowed]
     return auto, [label for label in order if label not in auto]
 
@@ -420,27 +469,28 @@ def clash(s, u, base_url):
     per = server_groups(ns)
     many = len(per) > 1
     if pn:
-        pick = not many and measures_lines(pn)
+        pick = not many and line_pick(s, pn)
         auto_group = {'name': g['auto'], 'type': 'url-test' if pick else 'fallback',
-                      'proxies': pn if not many else auto_servers(ns, per), 'url': 'https://www.gstatic.com/generate_204',
+                      'proxies': pn if not many else auto_servers(ns, per, s), 'url': 'https://www.gstatic.com/generate_204',
                       'interval': 300, 'lazy': True, **({'tolerance': LINE_TOLERANCE} if pick else {})}
     else:
         # Disabled accounts carry no proxies; keep a valid non-empty group so mihomo still loads Subscription-Userinfo.
         auto_group = {'name': g['auto'], 'type': 'select', 'proxies': ['REJECT']}
     groups = [
-        {'name': g['proxy'], 'type': 'select', 'proxies': [g['auto']] + ([x[0] for x in per] if many else []) + pn},
+        {'name': g['proxy'], 'type': 'select', 'proxies': [g['auto']] + ([x[0] for x in per] if many else []) +
+         ([] if many and compact(s) else pn)},
         # Hysteria 2 first: it copes best with lossy routes; Reality takes over when UDP is blocked.
         auto_group,
     ]
     if many:      # one group per server: its protocols in fallback order; "Auto" moves on only when one is down
-        groups += [dict({'name': label, 'type': 'url-test' if measures_lines(members) else 'fallback', 'proxies': members,
+        groups += [dict({'name': label, 'type': 'url-test' if line_pick(s, members) else 'fallback', 'proxies': members,
                          'url': 'https://www.gstatic.com/generate_204', 'interval': 300, 'lazy': True},
-                        **({'tolerance': LINE_TOLERANCE} if measures_lines(members) else {}))
+                        **({'tolerance': LINE_TOLERANCE} if line_pick(s, members) else {}))
                    for label, members in per]
     if s.get('ai_group', True):
         if many:
             # stays on the best server for AI; moves to the next only when that one is down (see ai_failover)
-            auto_ai, rest = ai_failover(ns, per)
+            auto_ai, rest = ai_failover(ns, per, s)
             groups.append({'name': g['ai'], 'type': 'fallback', 'proxies': auto_ai + [g['proxy']] + rest,
                            'url': 'https://www.gstatic.com/generate_204', 'interval': 300, 'lazy': True})
         else:
@@ -466,6 +516,12 @@ def clash(s, u, base_url):
             rule_lines.append(line)
         elif kind == 'suffix':
             rule_lines.append('DOMAIN-SUFFIX,%s,%s' % (value, t))
+        elif kind == 'custom':           # one of the owner's long lists, as a rule file (rules.CUSTOM_INLINE_MAX)
+            name = rules.custom_name(value)
+            providers[name] = {'type': 'http', 'behavior': 'domain', 'format': 'text',
+                               'url': base_url + rules.custom_path(s, value, 'clash'),
+                               'path': './vps2vpn/%s.txt' % name, 'interval': 86400, 'proxy': 'DIRECT'}
+            rule_lines.append('RULE-SET,%s,%s' % (name, t))
         else:
             rule_lines.append('MATCH,%s' % t)
     if not pn:
@@ -485,7 +541,8 @@ def clash(s, u, base_url):
     cn_dns = ['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']
     remote_dns = ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query']
     # in route_plan's order (first match wins): the named domains, then the Chinese lists
-    ns_policy = {'+.' + d: cn_dns if where == 'local' else remote_dns for d, where in rules.dns_plan(s)}
+    ns_policy = {'rule-set:' + name: cn_dns if where == 'local' else remote_dns for name, where in rules.dns_files(s)}
+    ns_policy.update(('+.' + d, cn_dns if where == 'local' else remote_dns) for d, where in rules.dns_plan(s))
     ns_policy['rule-set:cn,cn-download,steam-cn,apple-cn,microsoft-cn,private'] = cn_dns
     return {
         'mixed-port': 7890, 'allow-lan': False, 'mode': 'rule', 'log-level': 'warning', 'ipv6': True,
@@ -602,10 +659,11 @@ def singbox(s, u, base_url):
     per = server_groups(ns)
     many = len(per) > 1
     # With several servers "Auto" holds the servers' own groups, as in Clash and Shadowrocket, and only fails over.
-    auto_group = {'type': 'urltest', 'tag': g['auto'], 'outbounds': auto_servers(ns, per) if many else tags,
+    auto_group = {'type': 'urltest', 'tag': g['auto'], 'outbounds': auto_servers(ns, per, s) if many else tags,
                   'url': 'https://www.gstatic.com/generate_204', 'interval': '5m',
                   'tolerance': STICKY_TOLERANCE if many else 150}
-    groups = [{'type': 'selector', 'tag': g['proxy'], 'outbounds': [g['auto']] + ([x[0] for x in per] if many else []) + tags,
+    groups = [{'type': 'selector', 'tag': g['proxy'],
+               'outbounds': [g['auto']] + ([x[0] for x in per] if many else []) + ([] if many and compact(s) else tags),
                'default': g['auto']},
               auto_group]
     if many:
@@ -614,7 +672,7 @@ def singbox(s, u, base_url):
     if s.get('ai_group', True):
         if many:
             # the best server for AI until it is down (a urltest cannot be picked by hand; "Proxy" stays the last resort)
-            groups.append({'type': 'urltest', 'tag': g['ai'], 'outbounds': ai_failover(ns, per)[0] + [g['proxy']],
+            groups.append({'type': 'urltest', 'tag': g['ai'], 'outbounds': ai_failover(ns, per, s)[0] + [g['proxy']],
                            'url': 'https://www.gstatic.com/generate_204', 'interval': '5m', 'tolerance': STICKY_TOLERANCE})
         else:
             groups.append({'type': 'selector', 'tag': g['ai'], 'outbounds': [g['proxy']] + tags, 'default': g['proxy']})
@@ -633,7 +691,13 @@ def singbox(s, u, base_url):
             # the remote resolver, so a Chinese site that is in no list still goes direct (#353). Only names
             # that got this far are looked up; like Clash's cn-ip rule without no-resolve.
             route_rules.append({'action': 'resolve', 'server': 'remote'})
-        rule = {'rule_set': value} if kind == 'set' else {'domain_suffix': [value]}
+        if kind == 'custom':             # one of the owner's long lists, as a rule file (rules.CUSTOM_INLINE_MAX)
+            rule_sets.append({'type': 'remote', 'tag': rules.custom_name(value), 'format': 'source',
+                              'url': base_url + rules.custom_path(s, value, 'singbox'), 'download_detour': 'direct',
+                              'update_interval': '1d'})
+            rule = {'rule_set': rules.custom_name(value)}
+        else:
+            rule = {'rule_set': value} if kind == 'set' else {'domain_suffix': [value]}
         if to == 'reject':
             rule['action'] = 'reject'
         else:
@@ -656,6 +720,10 @@ def singbox(s, u, base_url):
         else:
             runs.append(([d], where))
     dns_rules = []
+    for name, where in rules.dns_files(s):       # the owner's long lists come first, as in route_plan
+        if where == 'remote':
+            dns_rules.append({'rule_set': [name], 'query_type': ['A', 'AAAA'], 'server': 'fakeip'})
+        dns_rules.append({'rule_set': [name], 'server': where})
     for names_, where in runs:
         if where == 'remote':
             dns_rules.append({'domain_suffix': names_, 'query_type': ['A', 'AAAA'], 'server': 'fakeip'})
@@ -753,9 +821,9 @@ def shadowrocket_proxy(n):
                                                           for k, v in params))
 
 
-def _sr_line_group(label, members, test):
+def _sr_line_group(s, label, members, test):
     """A server's own Shadowrocket group (or the only server's "Auto"): see LINE_TOLERANCE."""
-    if measures_lines(members):
+    if members and line_pick(s, members):
         return '%s = url-test, %s, %s, tolerance=%d' % (label, ', '.join(members), test, LINE_TOLERANCE)
     return '%s = fallback, %s, %s' % (label, ', '.join(members) or 'REJECT', test)
 
@@ -779,17 +847,18 @@ def shadowrocket(s, u, base_url, sub_url=''):
     many = len(per) > 1
     test = 'url=http://www.gstatic.com/generate_204, interval=120, timeout=5'
     groups = ['%s = select, %s' % (g['proxy'], ', '.join(([ph] if ph else []) + [g['auto']] +
-                                                         ([p[0] for p in per] if many else []) + pn))]
+                                                         ([p[0] for p in per] if many else []) +
+                                                         ([] if many and compact(s) else pn)))]
     if many:
-        allowed = set(auto_servers(ok, raw_per))
+        label_of = {raw: p[0] for p, (raw, _) in zip(per, raw_per)}
         groups.append('%s = fallback, %s, %s' % (
-            g['auto'], ', '.join(p[0] for p, (raw, _) in zip(per, raw_per) if raw in allowed), test))
-        groups += [_sr_line_group(label, m, test) for label, m in per if m]
+            g['auto'], ', '.join(label_of[raw] for raw in auto_servers(ok, raw_per, s)), test))
+        groups += [_sr_line_group(s, label, m, test) for label, m in per if m]
     else:
-        groups.append(_sr_line_group(g['auto'], pn, test))
+        groups.append(_sr_line_group(s, g['auto'], pn, test))
     if s.get('ai_group', True):
         if many:
-            auto_ai, rest = ai_failover(ok, raw_per)
+            auto_ai, rest = ai_failover(ok, raw_per, s)
             groups.append('%s = fallback, %s, %s' % (g['ai'], ', '.join([_sr_label(l) for l in auto_ai] + [g['proxy']] +
                                                                         [_sr_label(l) for l in rest]), test))
         else:
@@ -807,6 +876,8 @@ def shadowrocket(s, u, base_url, sub_url=''):
             rule_lines.append(line)
         elif kind == 'suffix':
             rule_lines.append('DOMAIN-SUFFIX,%s,%s' % (value, t))
+        elif kind == 'custom':
+            rule_lines.append('RULE-SET,%s%s,%s' % (base_url, rules.custom_path(s, value, 'shadowrocket'), t))
         else:
             rule_lines.append('FINAL,%s,dns-failed' % t)
     if not pn:

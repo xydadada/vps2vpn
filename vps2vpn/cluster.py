@@ -90,6 +90,8 @@ def public_info(s):
     from . import aicheck
     res = aicheck.latest()      # lets the main server send AI traffic to the server that suits it best
     info['ai'], info['ai_score'] = aicheck.summary(res), aicheck.score(res)
+    from .subscription import own_country
+    info['country'] = own_country()     # the main server puts this country's flag in front of the name
     return info
 
 
@@ -496,6 +498,8 @@ def _validate_sync_answer(ans):
         for key in ('tuic_enabled', 'ipv6_nodes'):
             if key in info and type(info[key]) is not bool:
                 raise SyncError('node sync response has invalid ' + key)
+        if 'country' in info and (not isinstance(info['country'], str) or len(info['country']) > 2):
+            info.pop('country')         # only shown as a flag: an odd value means no flag, not a failed sync
         for enabled, port in (('hy2_enabled', 'hy2_port'), ('reality_enabled', 'reality_port'),
                               ('tuic_enabled', 'tuic_port')):
             if info.get(enabled) and (type(info.get(port)) is not int or not 1 <= info[port] <= 65535):
@@ -589,8 +593,11 @@ def _request(server, body, timeout=15):
         raise SyncError('invalid node port: %s' % e)
     if not url.hostname:
         raise SyncError('node URL has no host')
-    # DNS can rebind after the node was added. Re-check on every live sync.
-    targets = _resolve_public_node_targets(url.hostname, port) if paths.LIVE else None
+    # DNS can rebind after the node was added. Re-check on every live sync. A server reached through an SSH
+    # forward (added with --via on the command line) is dialled there; SNI and the pin stay the node's own.
+    targets = _via_target(server)
+    if targets is None and paths.LIVE:
+        targets = _resolve_public_node_targets(url.hostname, port)
     pin = (server.get('pin') or '').strip().lower()
     pins = {pin} - {''}
     self_pin = (server.get('info') or {}).get('self_pin')
@@ -1114,9 +1121,39 @@ def _check_server_host(hostname):
             raise ValueError('server address must be a public IP or domain')
 
 
-def add_server(code, name=''):
+def parse_via(text):
+    """'127.0.0.1:42001' or '[::1]:42001' -> ('127.0.0.1', 42001). Only this machine's own loopback: an SSH
+    forward (ssh -L 127.0.0.1:42001:127.0.0.1:<panel port> node) that reaches a joined server's panel without
+    opening its panel port in a cloud firewall. Only the command line sets it (root on this server)."""
+    m = re.fullmatch(r'\[?([0-9a-fA-F:.]+?)\]?:(\d{1,5})', (text or '').strip())
+    if not m:
+        raise ValueError('--via must look like 127.0.0.1:42001')
+    try:
+        ip = ipaddress.ip_address(m.group(1))
+    except ValueError:
+        raise ValueError('--via must be an IP address and port, like 127.0.0.1:42001')
+    port = int(m.group(2))
+    if not ip.is_loopback or not 1 <= port <= 65535:
+        raise ValueError('--via must be a port on this machine (127.0.0.1 or ::1), like 127.0.0.1:42001')
+    return str(ip), port
+
+
+def _via_target(server):
+    """[(ip, port)] of the server's loopback forward, or None when it is reached at its own address."""
+    if not server.get('via'):
+        return None
+    try:
+        return [parse_via(server['via'])]
+    except ValueError as e:
+        raise SyncError('invalid forward address: %s' % e)
+
+
+def add_server(code, name='', via=''):
     j = parse_join_code(code)
-    _check_server_host(urllib.parse.urlsplit(j['url']).hostname)
+    if via:
+        parse_via(via)            # the join code's address stays its identity; connections go to the forward
+    else:
+        _check_server_host(urllib.parse.urlsplit(j['url']).hostname)
     # one sync round at a time (#290): a waiting release of the same server must not bill from the old
     # baselines it hands over here as well
     with _round_lock:
@@ -1130,6 +1167,8 @@ def add_server(code, name=''):
             return _move_server(same, j, gen)
         server = {'id': secrets.token_hex(4), 'name': unique_name(name or j['name'], s), 'url': j['url'], 'key': j['key'],
                   'pin': j['pin'], 'enabled': True, 'info': {}, 'idmap': {}, 'seen': {}, 'added_at': int(time.time())}
+        if via:
+            server['via'] = via.strip()
         # #290: added again while it still waits to be told it was removed: it still has the accounts it got from
         # here, so their counts go on from the old baselines (and rate) instead of starting again unbilled.
         # (by its node key too: removed after its address changed, then added with its new join code)
@@ -1232,7 +1271,7 @@ def _take_out(srv, sid, why, retry=LEAVE_RETRY):
     cur = db.settings()
     changes = {'servers': [x for x in cur['servers'] if x['id'] != sid]}
     if srv:
-        keep = {k: srv[k] for k in ('id', 'name', 'url', 'key', 'pin', 'idmap', 'seen', 'settled', 'billed',
+        keep = {k: srv[k] for k in ('id', 'name', 'url', 'via', 'key', 'pin', 'idmap', 'seen', 'settled', 'billed',
                                     'rate') if k in srv}
         keep.update(removed_at=int(time.time()), error=why)
         changes['servers_leaving'] = [x for x in cur['servers_leaving'] if x['id'] != sid] + [keep]
