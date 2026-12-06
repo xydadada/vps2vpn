@@ -127,8 +127,8 @@ class ShadowrocketNormalizedUniqueness(_SubBase):
         s, u = self._two_servers('East,Edge', 'West,Edge')
         self._assert_unique(s, u)
         sr = subscription.shadowrocket(s, u, 'https://example.com')
-        self.assertIn('East Edge = fallback,', sr)
-        self.assertIn('West Edge = fallback,', sr)
+        self.assertIn('East Edge = url-test,', sr)
+        self.assertIn('West Edge = url-test,', sr)
 
 
 class _SyncBase(unittest.TestCase):

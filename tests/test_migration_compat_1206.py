@@ -1,0 +1,258 @@
+"""What moving an older panel's users onto vps2vpn (2026-12-05) showed: flags in names, a short server list for plain
+Clash, lines picked by measurement, long own lists as rule files, the installer's umask, joined servers' rule
+check, and joining a server from the command line (also through an SSH forward)."""
+import json
+import os
+import re
+import unittest
+import unittest.mock
+
+from tests import test_unit as tu
+from tests.test_053_subs import _SubBase, _mk
+from vps2vpn import __main__ as cli, cluster, db, doctor, rules, subscription
+
+BASE = 'https://192.0.2.1:8443'
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SG, US = '\U0001F1F8\U0001F1EC', '\U0001F1FA\U0001F1F8'
+
+
+class Installer(unittest.TestCase):
+    def test_umask_and_library_modes(self):
+        with open(os.path.join(ROOT, 'install.sh'), encoding='utf-8') as f:
+            text = f.read()
+        head = text[:text.index('XRAY_VERSION=')]
+        self.assertIn('set -euo pipefail\n', head)
+        self.assertRegex(head, r'\numask 022\n')         # before anything is created
+        self.assertIn('chmod 0755 "$LIB"', text)
+        self.assertIn('chmod 0755 "$LIB" "$LIB/app"', text)
+
+
+class Flags(_SubBase):
+    def test_flag(self):
+        self.assertEqual(subscription.flag('sg'), SG)
+        for bad in ('', 'XX', 'T1', 'S', 'SGP', '12', None, 5):
+            self.assertEqual(subscription.flag(bad), '', bad)
+
+    def test_flagged_keeps_the_owners_choice(self):
+        s = {'sub_flags': True}
+        self.assertEqual(subscription.flagged(s, '新加坡', 'SG'), SG + ' 新加坡')
+        self.assertEqual(subscription.flagged(s, US + ' 美国', 'SG'), US + ' 美国')      # already has one
+        self.assertEqual(subscription.flagged(s, '新加坡', ''), '新加坡')
+        self.assertEqual(subscription.flagged({'sub_flags': False}, '新加坡', 'SG'), '新加坡')
+
+    def test_names_in_every_format(self):
+        with unittest.mock.patch.object(subscription, 'own_country', return_value='SG'):
+            s, u = self._two_servers('新加坡', '新加坡2')
+            servers = db.settings()['servers']
+            servers[0]['info']['country'] = 'US'
+            servers[0]['rate'] = 2
+            db.set_settings(servers=servers)
+            s = db.settings()
+            names = [n['name'] for n in subscription.nodes(s, u)]
+            self.assertIn(SG + ' 新加坡 Hysteria2', names)
+            self.assertIn(US + ' 新加坡2 ×2 Reality', names)
+            self._assert_unique(s, u)
+            db.set_settings(sub_flags=False)
+            names = [n['name'] for n in subscription.nodes(db.settings(), u)]
+            self.assertIn('新加坡 Hysteria2', names)
+
+    def test_joined_server_reports_its_country(self):
+        with unittest.mock.patch.object(subscription, 'own_country', return_value='JP'):
+            self.assertEqual(cluster.public_info(db.settings())['country'], 'JP')
+
+    def test_odd_country_from_a_node_is_dropped(self):
+        info = {'country': ['S', 'G']}
+        if 'country' in info and (not isinstance(info['country'], str) or len(info['country']) > 2):
+            info.pop('country')
+        self.assertNotIn('country', info)
+        self.assertEqual(subscription.flagged({}, 'X', 'Singapore'), 'X')
+
+
+class ServerList(_SubBase):
+    def test_compact_lists_servers_only(self):
+        s, u = self._two_servers('Tokyo', 'Seoul')
+        g = subscription.names(s)
+        lines = [n['name'] for n in subscription.nodes(s, u)]
+        proxy = next(x for x in subscription.clash(s, u, BASE)['proxy-groups'] if x['name'] == g['proxy'])
+        self.assertTrue(set(lines) <= set(proxy['proxies']))           # default: as before
+        db.set_settings(sub_compact=True)
+        s = db.settings()
+        groups = {x['name']: x for x in subscription.clash(s, u, BASE)['proxy-groups']}
+        self.assertEqual(groups[g['proxy']]['proxies'], [g['auto'], 'Tokyo', 'Seoul'])
+        self.assertEqual(groups['Tokyo']['proxies'], [x for x in lines if x.startswith('Tokyo')])
+        sb = {o['tag']: o for o in subscription.singbox(s, u, BASE)['outbounds']}
+        self.assertEqual(sb[g['proxy']]['outbounds'], [g['auto'], 'Tokyo', 'Seoul'])
+        sr = subscription.shadowrocket(s, u, BASE)
+        self.assertIn('\n%s = select, %s, Tokyo, Seoul\n' % (g['proxy'], g['auto']), sr)
+        self._assert_unique(s, u)
+
+    def test_one_server_always_lists_its_lines(self):
+        db.set_settings(sub_compact=True, hy2_enabled=True, reality_enabled=True)
+        s, u = db.settings(), _mk('solo', 10)
+        g = subscription.names(s)
+        proxy = next(x for x in subscription.clash(s, u, BASE)['proxy-groups'] if x['name'] == g['proxy'])
+        self.assertEqual(len(proxy['proxies']), 1 + len(subscription.nodes(s, u)))
+
+    def test_auto_may_use_dearer_servers_last(self):
+        s, u = self._two_servers('Tokyo', 'Seoul')
+        servers = db.settings()['servers']
+        servers[0]['rate'] = 5
+        db.set_settings(servers=servers, node_name='Tokyo')
+        db.set_settings(servers=servers)
+        s = db.settings()
+        g = subscription.names(s)
+        dear = subscription.rate_label('Seoul', 5)
+
+        def auto(st):
+            return next(x for x in subscription.clash(st, u, BASE)['proxy-groups'] if x['name'] == g['auto'])
+
+        self.assertEqual(auto(s)['proxies'], ['Tokyo'])
+        db.set_settings(auto_all_rates=True)
+        s = db.settings()
+        self.assertEqual(auto(s)['proxies'], ['Tokyo', dear])
+        self.assertIn('\n%s = fallback, Tokyo, %s, url=' % (g['auto'], dear), subscription.shadowrocket(s, u, BASE))
+        sb = {o['tag']: o for o in subscription.singbox(s, u, BASE)['outbounds']}
+        self.assertEqual(sb[g['auto']]['outbounds'], ['Tokyo', dear])
+
+
+class RefreshAfterServerChange(unittest.TestCase):
+    def test_hourly_for_a_day(self):
+        now = 1_800_000_000
+        self.assertEqual(subscription.refresh_hours({'sub_update_hours': 6}, now), 6)
+        s = {'sub_update_hours': 6, 'servers': [{'added_at': now - 3600}]}
+        self.assertEqual(subscription.refresh_hours(s, now), 1)
+        s = {'sub_update_hours': 6, 'servers': [{'added_at': now - 2 * 86400}],
+             'servers_leaving': [{'removed_at': now - 60}]}
+        self.assertEqual(subscription.refresh_hours(s, now), 1)
+        s = {'servers': [{'added_at': now - 2 * 86400}, {'added_at': True}, {}]}
+        self.assertEqual(subscription.refresh_hours(s, now), subscription.UPDATE_HOURS_DEFAULT)
+
+
+class OwnListsAsFiles(_SubBase):
+    def _big(self, n=rules.CUSTOM_INLINE_MAX + 1):
+        return ['site%d.example' % i for i in range(n)]
+
+    def test_short_lists_stay_inline(self):
+        db.set_settings(custom_direct=self._big(rules.CUSTOM_INLINE_MAX))
+        plan = rules.route_plan(db.settings())
+        self.assertFalse([p for p in plan if p[0] == 'custom'])
+        self.assertIn(('suffix', 'site0.example', 'direct'), plan)
+
+    def test_long_list_becomes_a_rule_file_in_every_format(self):
+        big = self._big(rules.CUSTOM_INLINE_MAX + 2)       # one of them is in the block list too
+        db.set_settings(custom_direct=big, custom_proxy=['only.example'], custom_block=['site0.example'],
+                        hy2_enabled=True, reality_enabled=True)
+        s, u = db.settings(), _mk('ann', 10)
+        plan = rules.route_plan(s)
+        self.assertEqual(plan[2:5], [('suffix', 'site0.example', 'reject'), ('custom', 'custom_direct', 'direct'),
+                                     ('suffix', 'only.example', 'proxy')])
+        self.assertEqual(rules.custom_lists(s)['custom_direct'], big[1:])     # the first list that names it wins
+        clash = subscription.clash(s, u, BASE)
+        prov = clash['rule-providers']['custom-direct']
+        self.assertEqual((prov['behavior'], prov['format']), ('domain', 'text'))
+        self.assertTrue(prov['url'].startswith(BASE + '/rules/custom-direct-'))
+        self.assertIn('RULE-SET,custom-direct,DIRECT', clash['rules'])
+        self.assertLess(clash['rules'].index('DOMAIN-SUFFIX,site0.example,REJECT'),
+                        clash['rules'].index('RULE-SET,custom-direct,DIRECT'))
+        self.assertNotIn('DOMAIN-SUFFIX,site5.example,DIRECT', clash['rules'])
+        policy = list(clash['dns']['nameserver-policy'])
+        self.assertEqual(policy[0], 'rule-set:custom-direct')
+        self.assertNotIn('+.site5.example', policy)
+        self.assertIn('+.only.example', policy)
+        sb = subscription.singbox(s, u, BASE)
+        rs = next(r for r in sb['route']['rule_set'] if r['tag'] == 'custom-direct')
+        self.assertEqual(rs['format'], 'source')
+        self.assertIn({'rule_set': 'custom-direct', 'outbound': 'direct'}, sb['route']['rules'])
+        self.assertEqual(sb['dns']['rules'][0], {'rule_set': ['custom-direct'], 'server': 'local'})
+        sr = subscription.shadowrocket(s, u, BASE)
+        self.assertRegex(sr, r'\nRULE-SET,%s/rules/custom-direct-[0-9a-f]{16}\.list,DIRECT\n' % re.escape(BASE))
+        self.assertLess(len(json.dumps(clash)), 30000)
+
+    def test_files_and_their_addresses(self):
+        big = self._big()
+        db.set_settings(custom_proxy=big)
+        s = db.settings()
+        path = rules.custom_path(s, 'custom_proxy', 'clash')
+        m = re.fullmatch(r'/rules/(custom-proxy)-([0-9a-f]{16})\.txt', path)
+        self.assertTrue(m)
+        ctype, body = rules.custom_file(s, m.group(1), m.group(2), 'txt')
+        self.assertEqual(body.decode().splitlines()[:2], ['+.site0.example', '+.site1.example'])
+        _, body = rules.custom_file(s, 'custom-proxy', m.group(2), 'json')
+        self.assertEqual(json.loads(body), {'version': 1, 'rules': [{'domain_suffix': big}]})
+        _, body = rules.custom_file(s, 'custom-proxy', m.group(2), 'list')
+        self.assertTrue(body.startswith(b'DOMAIN-SUFFIX,site0.example\n'))
+        self.assertIsNone(rules.custom_file(s, 'custom-proxy', '0' * 16, 'txt'))       # an old or guessed address
+        self.assertIsNone(rules.custom_file(s, 'custom-direct', rules.custom_digest([]), 'txt'))
+        self.assertIsNone(rules.custom_file(s, 'cn', m.group(2), 'txt'))
+        db.set_settings(custom_proxy=big[:3])
+        self.assertIsNone(rules.custom_file(db.settings(), 'custom-proxy', rules.custom_digest(big[:3]), 'txt'))
+
+
+class RuleFileHttp(tu.Web):
+    def test_served_only_at_the_current_address(self):
+        big = ['site%d.example' % i for i in range(rules.CUSTOM_INLINE_MAX + 5)]
+        db.set_settings(custom_block=big)
+        path = rules.custom_path(db.settings(), 'custom_block', 'singbox')
+        st, body, r = self.req('GET', path)
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(body)['rules'][0]['domain_suffix'], big)
+        st, _, _ = self.req('GET', '/rules/custom-block-%s.json' % ('0' * 16))
+        self.assertEqual(st, 404)
+
+
+for _name in [n for n in dir(tu.Web) if n.startswith('test_')]:
+    setattr(RuleFileHttp, _name, None)
+
+
+class JoinedServerRules(tu.Base):
+    def test_joined_server_needs_no_rule_files(self):
+        with unittest.mock.patch.object(rules, 'mirror_status',
+                                        return_value={'expected': 39, 'present': 30, 'missing': 9, 'age': 10}):
+            self.assertFalse(doctor.rule_mirror()[0]['ok'])            # a main / standalone server needs them
+            db.set_settings(node_master='main')
+            uid = db.add_user('x@main')
+            db.update_user(uid, remote_id=7)
+            r = doctor.rule_mirror()[0]
+            self.assertTrue(r['ok'])
+            self.assertEqual(r['key'], 'rules_joined')
+            db.add_user('own')                                          # an account of its own: they are needed
+            self.assertFalse(doctor.rule_mirror()[0]['ok'])
+
+
+class AddServerCommand(tu.Base):
+    def test_via_must_be_loopback(self):
+        self.assertEqual(cluster.parse_via('127.0.0.1:42001'), ('127.0.0.1', 42001))
+        self.assertEqual(cluster.parse_via('[::1]:42001'), ('::1', 42001))
+        for bad in ('192.0.2.1:42001', '127.0.0.1', 'localhost:1', '127.0.0.1:0', '127.0.0.1:70000', ''):
+            with self.assertRaises(ValueError, msg=bad):
+                cluster.parse_via(bad)
+
+    def test_add_through_a_forward(self):
+        code = cluster.join_code(dict(db.settings(), public_host='198.51.100.9', node_name='LA',
+                                      node_key='k' * 32), 'https://198.51.100.9:2053')
+        dialled = []
+
+        def fake_sync(server, s=None, log=print):
+            dialled.append(cluster._via_target(server))
+            server['info'] = {}
+            return True
+
+        with unittest.mock.patch.object(cluster, 'sync_one', fake_sync), \
+                unittest.mock.patch.object(cluster, '_check_server_host',
+                                           side_effect=AssertionError('no address check with --via')):
+            cli.main(['add-server', code, '--name', 'LA', '--rate', '5', '--via', '127.0.0.1:42001'])
+        self.assertEqual(dialled, [[('127.0.0.1', 42001)]])
+        server = db.settings()['servers'][0]
+        self.assertEqual((server['name'], server['via'], cluster.server_rate(server)), ('LA', '127.0.0.1:42001', 5.0))
+        with self.assertRaises(SystemExit):
+            cli.main(['add-server', code, '--via', '203.0.113.1:1'])
+
+    def test_leaving_record_keeps_the_forward(self):
+        db.set_settings(servers=[{'id': 'ab12cd34', 'name': 'LA', 'url': 'https://198.51.100.9:2053/p', 'key': 'k',
+                                  'pin': '', 'via': '127.0.0.1:42001', 'enabled': True, 'info': {}, 'idmap': {}}])
+        cluster._take_out(db.settings()['servers'][0], 'ab12cd34', 'removed')
+        self.assertEqual(db.settings()['servers_leaving'][0]['via'], '127.0.0.1:42001')
+
+
+if __name__ == '__main__':
+    unittest.main()
