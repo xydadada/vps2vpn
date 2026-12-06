@@ -14,9 +14,7 @@ C4  Arch: "pacman -Sy <pkgs>" is a partial upgrade, which Arch does not support;
 """
 import json
 import os
-import shutil
 import subprocess
-import tempfile
 import unittest
 from unittest import mock
 

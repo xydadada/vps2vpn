@@ -724,9 +724,9 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 WantedBy=multi-user.target
 EOF
   if sandbox_refused; then
-    warn "this server (a container: $(systemd-detect-virt 2>/dev/null || echo unknown)) cannot give services a private
+    warn "this server (virtualization: $(systemd-detect-virt 2>/dev/null || true)) cannot give services a private
   file system view, so vps2vpn's services run without that part of their sandbox (they still run unprivileged).
-  这台服务器（容器类）不支持服务的独立文件系统隔离，vps2vpn 的服务去掉这部分隔离后运行（仍以普通用户身份运行）。"
+  这台服务器不支持服务的独立文件系统隔离，vps2vpn 的服务去掉这部分隔离后运行（仍以普通用户身份运行）。"
     unsandbox_units /etc/systemd/system/vps2vpn.service /etc/systemd/system/vps2vpn-xray.service \
       /etc/systemd/system/vps2vpn-hysteria.service /etc/systemd/system/vps2vpn-tuic.service
   fi
