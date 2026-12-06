@@ -240,6 +240,7 @@ class LiveCores(tu.Base):
                       mock.patch.object(cores.shaper, 'active', lambda: True),
                       mock.patch.object(cores.shaper, 'apply', lambda limits, *a, **k: True),
                       mock.patch.object(cores._tuic, 'online', lambda s: set(self.tuic_online)),
+                      mock.patch.object(cores._tuic, 'last_busy', None),     # the sampler's last sighting (#384)
                       mock.patch.object(cores.paths, 'XRAY_BIN', os.path.abspath(__file__))):
             patch.start()
             self.addCleanup(patch.stop)
@@ -374,6 +375,34 @@ class TuicWaits(LiveCores):
         self.assertIsNone(cores._tuic_wait['since'])
         with open(paths.TUIC_CONFIG, encoding='utf-8') as f:
             self.assertEqual([u['name'] for u in json.load(f)['inbounds'][0]['users']], ['u%d' % b['id']])
+
+    def test_a_connection_the_sampler_saw_moments_ago_still_counts(self):
+        # #384: one reading can miss a tunnel that is being opened; the 2-second sampler saw it
+        mk('new')
+        cores._tuic.last_busy = time.monotonic()
+        cores.apply()
+        self.assertEqual(self.restarted(), [])
+        self.assertFalse(cores.tuic_wait_over())
+        cores._tuic.last_busy = time.monotonic() - cores.TUIC_QUIET - 1     # quiet long enough
+        self.assertTrue(cores.tuic_wait_over())
+        cores.apply()
+        self.assertEqual(self.restarted(), [cores.TUIC_UNIT])
+
+    def test_sampler_and_online_reading_record_who_was_on_tuic(self):
+        meter, s = cores.TuicMeter(), db.settings()
+        self.assertFalse(meter.busy_within(60))
+        meter.sample(s, data={'uploadTotal': 0, 'downloadTotal': 0, 'connections': [{'id': 'x', 'chains': ['direct']}]})
+        self.assertFalse(meter.busy_within(60))                    # nobody's connection: not busy
+        meter.sample(s, data={'uploadTotal': 5, 'downloadTotal': 5,
+                              'connections': [{'id': 'y', 'chains': ['u%d' % self.a['id']], 'upload': 5}]})
+        self.assertTrue(meter.busy_within(60))
+        self.assertFalse(meter.busy_within(60, now=time.monotonic() + 61))
+        meter.forget_accounts()                                    # a restore keeps the sighting
+        self.assertTrue(meter.busy_within(60))
+        other = cores.TuicMeter()
+        with mock.patch.object(cores.TuicMeter, 'poll', return_value={'connections': [{'chains': ['u3']}]}):
+            self.assertEqual(other.online(s), {'u3'})
+        self.assertTrue(other.busy_within(60))
 
     def test_wait_survives_a_panel_restart(self):
         self.tuic_online = {'u%d' % self.a['id']}

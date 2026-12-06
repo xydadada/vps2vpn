@@ -537,9 +537,13 @@ install_units() {
 Description=vps2vpn panel
 After=network-online.target
 Wants=network-online.target
+# never give up restarting after a burst of crashes (the default stops after 5 in 10 s for good)
+StartLimitIntervalSec=0
 
 [Service]
 Environment=PYTHONPATH=$LIB/app PYTHONUNBUFFERED=1
+# glibc gives each thread its own heap arena: dozens of request threads would hold many idle MB on a small VPS
+Environment=MALLOC_ARENA_MAX=2
 ExecStart=$PY -m vps2vpn serve
 Restart=always
 RestartSec=3
@@ -561,6 +565,8 @@ EOF
 Description=vps2vpn Xray (VLESS + REALITY)
 After=network-online.target
 Wants=network-online.target
+# never give up restarting after a burst of crashes (the default stops after 5 in 10 s for good)
+StartLimitIntervalSec=0
 
 [Service]
 User=vps2vpn
@@ -599,6 +605,8 @@ EOF
 Description=vps2vpn Hysteria 2
 After=network-online.target
 Wants=network-online.target
+# never give up restarting after a burst of crashes (the default stops after 5 in 10 s for good)
+StartLimitIntervalSec=0
 
 [Service]
 User=vps2vpn
@@ -636,6 +644,8 @@ EOF
 Description=vps2vpn sing-box (TUIC v5)
 After=network-online.target
 Wants=network-online.target
+# never give up restarting after a burst of crashes (the default stops after 5 in 10 s for good)
+StartLimitIntervalSec=0
 
 [Service]
 User=vps2vpn

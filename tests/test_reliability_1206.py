@@ -1,0 +1,52 @@
+"""Reliability and housekeeping (2026-12-06): service units that never give up restarting, a smaller panel
+heap, and daily database housekeeping."""
+import os
+import re
+import time
+
+from tests import test_unit as tu          # sets VPS2VPN_ROOT / dev mode first
+from vps2vpn import db
+
+INSTALL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'install.sh')
+
+
+def _units():
+    """{unit file name: its text} as install_units writes them."""
+    with open(INSTALL, encoding='utf-8') as f:
+        text = f.read()
+    return dict(re.findall(r"cat > /etc/systemd/system/(vps2vpn[\w-]*\.service) <<EOF\n(.*?)\nEOF\n", text, re.S))
+
+
+class ServiceUnits(tu.unittest.TestCase):
+    def test_every_service_keeps_restarting_after_a_burst_of_crashes(self):
+        units = _units()
+        self.assertEqual(sorted(units), ['vps2vpn-hysteria.service', 'vps2vpn-tuic.service',
+                                         'vps2vpn-xray.service', 'vps2vpn.service'])
+        for name, text in units.items():
+            unit = text.split('[Service]')[0]
+            self.assertIn('\nStartLimitIntervalSec=0\n', unit, name)       # a [Unit] setting, not [Service]
+            self.assertIn('\nRestart=always\n', text, name)
+
+    def test_panel_limits_malloc_arenas(self):
+        self.assertIn('\nEnvironment=MALLOC_ARENA_MAX=2\n', _units()['vps2vpn.service'])
+
+
+class DailyHousekeeping(tu.Base):
+    def test_old_daily_traffic_goes_and_recent_stays(self):
+        uid = db.add_user('ann')
+        now = time.time()
+        old = now - (db.TRAFFIC_KEEP_DAYS + 5) * 86400
+        recent = now - 400 * 86400                  # the longest chart the panel shows
+        db.add_traffic_many([(uid, 1, 2)], now=old)
+        db.add_traffic_many([(uid, 3, 4)], now=recent)
+        db.add_traffic_many([(uid, 5, 6)], now=now)
+        self.assertEqual(db.maintain(now=now), 1)
+        days = [r['day'] for r in db.user_traffic(uid, days=db.TRAFFIC_KEEP_DAYS + 30)]
+        self.assertEqual(days, [db.local_day(recent), db.local_day(now)])
+        self.assertEqual(db.maintain(now=now), 0)
+        u = db.user(uid)
+        self.assertEqual((u['used_up'], u['used_down']), (9, 12))    # the account's totals are not touched
+
+
+if __name__ == '__main__':
+    tu.unittest.main()

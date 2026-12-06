@@ -9,6 +9,7 @@ import os
 import random
 import re
 import shutil
+import sqlite3
 import threading
 import time
 import traceback
@@ -1197,6 +1198,10 @@ class Scheduler:
             from . import devices, feedback
             feedback.prune()
             devices.prune()
+            try:
+                db.maintain()
+            except sqlite3.Error as e:      # housekeeping only: never a reason to skip the backup below
+                log('database housekeeping failed: %s' % e)
         if time.monotonic() >= self.backup_at and self.due('backup', 86400):
             try:
                 name = backup(daily=True)
