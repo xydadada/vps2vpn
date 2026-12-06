@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **User details: "Add data" and "Extend".** To give one person more data this month the owner had to raise the plan for good or reset the usage (which also dropped this period's top-up). "Add data" adds GB for the current period only, like an approved request, and switches an account paused for its quota back on once it covers what was used; "Extend" adds days. A request waiting for that person shows at the top of their details with Approve and Decline. The bulk bar has "Add data" too.
+  **用户详情里的「本期加流量」和「延期」。** 以前想给某个人这个月多一点流量，只能永久改套餐，或者清零流量（还会把这期已批的加量一起抹掉）。现在「本期加流量」和批准申请一样只管这一期，够用时会把因流量用完而停用的账号恢复；「延期」直接往后加天数。这个人有待批的流量申请时，详情顶部直接显示，可以当场批准或拒绝。批量操作也有「本期加流量」。
+- **Approve requests from Telegram.** The alert for a request now has the member's reason, how much they used, and Approve / Decline buttons (only for the owner's own chat; a second press changes nothing).
+  **在 Telegram 里批准流量申请。** 申请通知带上会员写的理由和已用流量，下面有「批准」「拒绝」按钮（只认管理员自己的私聊；重复点击不会重复加）。
+- Telegram alerts are in the panel's language instead of English and Chinese joined in one message.
+  Telegram 告警按面板语言只发一种，不再中英文拼在一条里。
+- Member center: "Left" is what the account can still use (quota minus used), the same number the apps show. It used to take the share held by unused invite codes off again, so used + left did not add up and the page showed less than the app. The invite panel now explains that share. "No device online" replaces "not connected".
+  会员中心：「剩余」改成「总额度 − 已用」，和客户端显示的一致。以前还会再减去没用的邀请码预留的额度，已用加剩余对不上总额度，也比客户端少。预留的部分改在「邀请朋友」里说明。「当前未连接」改成「暂无设备在线」。
+- A joined server's Users page names the accounts that are its own (made by its setup wizard or added there), says the main server neither sees nor bills them, and offers to delete them.
+  子服务器的「用户」页会列出它自己的账号（设置向导建的，或在那台上加的），说明主服务器看不到它们、流量不计入，并可以一键删除。
+- `api/me` has `features.requests`: whether the member may ask for more data on the member page, so the app can point there when the account runs out.
+  `api/me` 新增 `features.requests`：会员能不能在会员中心申请加流量，客户端在流量用完时据此给出入口。
+
 ## 0.2.56
 
 - **Upgrade from the panel.** The panel checks GitHub twice a day for a new release, shows it on the overview and tells you on Telegram once per version. Health & upkeep → Version & upgrades → "Upgrade to X": the release tarball is checked against its SHA256 like the one-line installer does, a backup is made, and install.sh runs in its own systemd unit (so it outlives the panel it restarts); a new version that does not start is rolled back by install.sh as before. The result (with the installer's log when it failed) shows on the page and on Telegram. Optional "Automatic upgrades" install new releases in the day's quietest hour, measured from the last day's traffic; a version that failed once is not retried by itself. Also `/upgrade` on Telegram and `vps2vpn upgrade`.
