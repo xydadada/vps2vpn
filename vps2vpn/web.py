@@ -1732,9 +1732,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json({'error': 'invalid number'}, 400)
         if not math.isfinite(value) or abs(value) > 1e6:
             return self.json({'error': 'invalid number'}, 400)
-        if action not in ('enable', 'disable', 'reset', 'rotate', 'delete', 'extend', 'add_gb', 'set_quota'):
+        if action not in ('enable', 'disable', 'reset', 'rotate', 'delete', 'extend', 'add_gb', 'add_extra', 'set_quota'):
             return self.json({'error': 'unknown action'}, 400)
-        if action in ('extend', 'add_gb') and value <= 0:
+        if action in ('extend', 'add_gb', 'add_extra') and value <= 0:
             return self.json({'error': 'invalid number'}, 400)
         if action == 'set_quota' and value < 0:          # max(0, -5) would make every chosen account unlimited
             return self.json({'error': 'invalid number'}, 400)
@@ -1802,6 +1802,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 elif action == 'add_gb':
                     if u['quota_gb']:      # unlimited stays unlimited
                         db.update_user(uid, quota_gb=u['quota_gb'] + value)
+                        reset_ids.append(uid)          # more quota: running out again is told again
+                elif action == 'add_extra':
+                    # this period only, like an approved request: what the owner gives without being asked
+                    if members.top_up(u, value):
                         reset_ids.append(uid)          # more quota: running out again is told again
                 elif action == 'set_quota':
                     db.update_user(uid, quota_gb=value)

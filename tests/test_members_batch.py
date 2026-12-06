@@ -133,6 +133,25 @@ class Admin(_Web):
         self.assertEqual(status, 200, data)
         return json.loads(data)
 
+    def test_add_data_for_this_period_without_a_request(self):
+        # The owner gives one person more this month: the plan stays, the top-up ends at the next reset, and an
+        # account paused for its quota comes back once the top-up covers what it used.
+        GB = 1 << 30
+        out = mk('out', 50, used_down=60 * GB, enabled=0, disabled_reason='quota')
+        free = mk('free', 0)
+        r = self.post('users-bulk', {'action': 'add_extra', 'ids': [out['id'], free['id']], 'value': 20})
+        self.assertEqual(r['done'], 2)
+        u = db.user(out['id'])
+        self.assertEqual((u['quota_gb'], u['extra_gb'], u['enabled'], u['disabled_reason']), (50, 20, 1, ''))
+        self.assertEqual(db.user(free['id'])['extra_gb'], 0)               # unlimited stays unlimited
+        self.post('users/%d/reset' % out['id'], {})                         # a new period: the top-up ends
+        self.assertEqual(db.user(out['id'])['extra_gb'], 0)
+        short = mk('short', 50, used_down=80 * GB, enabled=0, disabled_reason='quota')
+        self.post('users-bulk', {'action': 'add_extra', 'ids': [short['id']], 'value': 10})
+        self.assertEqual(db.user(short['id'])['enabled'], 0)             # 60 GB do not cover 80: still paused
+        status, _, _ = self.req('POST', self.pp + '/api/users-bulk', {'action': 'add_extra', 'ids': [short['id']], 'value': 0})
+        self.assertEqual(status, 400)
+
     def test_bulk_rotate_forgets_devices_like_the_single_rotate(self):
         # #310
         one, two, other = (mk(n, 10) for n in ('rot-one', 'rot-two', 'keep'))

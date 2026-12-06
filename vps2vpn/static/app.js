@@ -140,7 +140,10 @@ const T = {
     tg_bot: '接受机器人命令', tg_backup: '每天把备份发到 Telegram', tg_cmds: '在 Telegram 里给机器人发：/status 服务器状态 · /users 每人用量 · /user 名字 · /doctor 体检 · /fix 自动修复 · /upgrade 升级 · /ai AI 可用性 · /expiring 快到期或流量快用完的人 · /backup 立即要一份备份。只回复你自己的聊天。',
     sys24: '服务器负载', sys24_sub: 'CPU、内存 · 24 小时', net24: '服务器网络', net24_sub: '24 小时 · 每分钟一个点', cpu: 'CPU', no_hist: '每分钟记录一次，稍后再来看。', dev_events: '设备超限记录',
     q_reset: '清零本期流量？', q_rotate: '更换订阅链接？', q_del: n => `删除「${n}」？`, q_bulk_del: n => `删除这 ${n} 个用户？`, q_bulk_rotate: n => `更换这 ${n} 个用户的订阅链接？`,
-    q_bulk_extend: n => `给 ${n} 个用户延期`, q_bulk_addgb: n => `提高 ${n} 个用户的流量上限`,
+    q_bulk_extend: n => `给 ${n} 个用户延期`, q_bulk_addgb: n => `提高 ${n} 个用户的流量上限`, q_bulk_addextra: n => `给 ${n} 个用户本期加流量`,
+    b_addextra: '本期加流量', add_extra_q: '这一期多给多少 GB（到下次重置日自动取消，不改套餐；不限量的用户不受影响）', add_extra_one: '这一期多给多少 GB（到下次重置日自动取消，不改套餐）', add_extra_nr: '多给多少 GB（这个用户不按月重置，会一直保留到手动清零流量；不改套餐）',
+    q_add_extra: n => `给 ${n} 本期加流量`, q_extend: n => `给 ${n} 延期`, extend_one: '往后延多少天（已经过期的从今天算起）', extended: '已延期', added: '已加上',
+    req_from: '有一条流量申请：', req_open: '待处理',
     q_revoke: '撤销这个邀请码？', revoke_tip: c => `撤销后，${c} 不能再用来注册；已经注册的账号不受影响。`, fb_del_tip: '删除后不能恢复。',
     q_remove: n => `移除「${n}」？`, q_forget: n => `不再等待「${n}」？`, q_reset_key: '更换加入码？', q_restore: '从备份恢复？',
     q_restart: '重启代理服务？', restart_tip: '使用中的连接会断开几秒，之后自动重新连接。', restart_ok: '重启',
@@ -285,7 +288,10 @@ const T = {
     tg_bot: 'Answer bot commands', tg_backup: 'Send the daily backup to Telegram', tg_cmds: 'Send your bot: /status server status · /users usage per person · /user NAME · /doctor health check · /fix repair · /upgrade upgrade · /ai AI availability · /expiring who ends or runs out soon · /backup a backup now. Only your own chat is answered.',
     sys24: 'Server load', sys24_sub: 'CPU, memory · 24 hours', net24: 'Server network', net24_sub: '24 hours · one point a minute', cpu: 'CPU', no_hist: 'Recorded once a minute; check back soon.', dev_events: 'Device limit events',
     q_reset: 'Reset usage?', q_rotate: 'Change the subscription link?', q_del: n => `Delete “${n}”?`, q_bulk_del: n => `Delete ${n} ${n === 1 ? 'user' : 'users'}?`, q_bulk_rotate: n => `Change the links of ${n} ${n === 1 ? 'user' : 'users'}?`,
-    q_bulk_extend: n => `Extend ${n} ${n === 1 ? 'user' : 'users'}`, q_bulk_addgb: n => `Raise the quota of ${n} ${n === 1 ? 'user' : 'users'}`,
+    q_bulk_extend: n => `Extend ${n} ${n === 1 ? 'user' : 'users'}`, q_bulk_addgb: n => `Raise the quota of ${n} ${n === 1 ? 'user' : 'users'}`, q_bulk_addextra: n => `Add data for this period to ${n} ${n === 1 ? 'user' : 'users'}`,
+    b_addextra: 'Add data', add_extra_q: 'GB to add for this period only (it ends at the next reset day; the plan is unchanged; unlimited users are unchanged)', add_extra_one: 'GB to add for this period only (it ends at the next reset day; the plan is unchanged)', add_extra_nr: 'GB to add (this user has no reset day, so it stays until a manual usage reset; the plan is unchanged)',
+    q_add_extra: n => `Add data for ${n}`, q_extend: n => `Extend ${n}`, extend_one: 'Days to add (an expired account counts from today)', extended: 'Extended', added: 'Added',
+    req_from: 'Asks for more data: ', req_open: 'Pending',
     q_revoke: 'Revoke this invite code?', revoke_tip: c => `${c} can no longer be used to sign up. Accounts already created stay.`, fb_del_tip: 'This cannot be undone.',
     q_remove: n => `Remove “${n}”?`, q_forget: n => `Stop waiting for “${n}”?`, q_reset_key: 'Change the join code?', q_restore: 'Restore from backup?',
     q_restart: 'Restart proxy services?', restart_tip: 'Connections in use drop for a few seconds, then reconnect by themselves.', restart_ok: 'Restart',
@@ -839,9 +845,10 @@ async function bulk(action) {
   if (!current()) return;
   const ids = [...S.sel]; if (!ids.length) return;
   let value = 0;
-  if (action === 'extend' || action === 'add_gb') {
-    const v = await modal({title: t(action === 'extend' ? 'q_bulk_extend' : 'q_bulk_addgb')(ids.length), text: t(action === 'extend' ? 'extend_days' : 'add_gb_q'),
-      input: true, type: 'number', value: action === 'extend' ? '30' : '50', confirm: t(action === 'extend' ? 'b_extend' : 'b_addgb')});
+  if (action === 'extend' || action === 'add_gb' || action === 'add_extra') {
+    const k = {extend: ['q_bulk_extend', 'extend_days', '30', 'b_extend'], add_gb: ['q_bulk_addgb', 'add_gb_q', '50', 'b_addgb'],
+      add_extra: ['q_bulk_addextra', 'add_extra_q', '20', 'b_addextra']}[action];
+    const v = await modal({title: t(k[0])(ids.length), text: t(k[1]), input: true, type: 'number', value: k[2], confirm: t(k[3])});
     if (v == null) return; value = Number(v);
   }
   if (action === 'delete' && !await confirmBox(t('q_bulk_del')(ids.length), t('confirm_bulk_del'), {danger: true, confirm: t('del')})) return;
@@ -896,7 +903,7 @@ function renderUsersList() {
   });
   const bb = (a, ic, k, cls) => h('button', {class: 'btn sm' + (cls ? ' ' + cls : ''), onclick: () => bulk(a)}, icon(ic), t(k));
   const bulkBar = S.sel.size ? h('div', {class: 'bulk-bar'}, h('b', null, t('selected') + ' ' + S.sel.size),
-    h('div', {class: 'bulk-acts'}, bb('enable', 'play', 'enable'), bb('disable', 'pause', 'disable'), bb('extend', 'clock', 'b_extend'), bb('add_gb', 'plus', 'b_addgb'),
+    h('div', {class: 'bulk-acts'}, bb('enable', 'play', 'enable'), bb('disable', 'pause', 'disable'), bb('extend', 'clock', 'b_extend'), bb('add_extra', 'plus', 'b_addextra'), bb('add_gb', 'plus', 'b_addgb'),
       bb('reset', 'refresh', 'b_reset'), bb('rotate', 'key', 'b_rotate'), bb('delete', 'x', 'del', 'danger')),
     h('button', {class: 'btn sm ghost', onclick: () => { S.sel.clear(); renderUsersList(); }}, t('clear_sel'))) : null;
   body.replaceChildren(chips, ...[bulkBar].filter(Boolean),
@@ -979,7 +986,7 @@ async function openUser(id, first) {
   if (!current() || !$('drawer')) return;
   const used = u.used_up + u.used_down, q = quotaBytes(u);
   const histBox = h('div', {class: 'chart h160'});
-  const devBox = h('div');
+  const devBox = h('div'), reqBox = h('div');
   const pwIn = h('input', {type: 'password', autocomplete: 'new-password', placeholder: t('pw_ph'), 'aria-label': t('pw_ph')});
   const ringBox = h('div', {class: 'ring-box'}, h('div', {class: 'chart'}), h('div', {class: 'lbl'}, h('b', null, q ? fmt.pct(used / q) : '∞'), h('small', null, t('used'))));
   const act = async (btn, fn, ok) => {
@@ -1007,6 +1014,7 @@ async function openUser(id, first) {
         h('div', {class: 'import-grid', style: 'margin-top:8px'}, [['Clash', imp.clash], [L === 'zh' ? '小火箭' : 'Shadowrocket', imp.shadowrocket], ['Hiddify', imp.hiddify], ['sing-box', imp.singbox]].map(([n, href]) =>
           h('a', {class: 'btn', href}, t('import_to') + ' ' + n))),
         h('p', {class: 'muted', style: 'font-size:12px;margin:10px 0 0'}, t('apps_hint'))),
+      reqBox,
       h('div', {class: 'dr-sec'}, h('h4', null, t('usage'), h('span', {class: 'right'}, userState(u))),
         h('div', {class: 'usage-hero'}, ringBox, h('div', {class: 'mini-stats'},
           h('div', null, h('small', null, t('used')), h('b', null, fmt.bytes(used))), h('div', null, h('small', null, q && u.quota_eff != null && u.quota_eff !== u.quota_gb ? t('eff_quota') : t('quota').split(/[（(]/)[0]), h('b', null, q ? fmt.bytes(q) : t('unlimited'), q && u.quota_eff != null && u.quota_eff !== u.quota_gb ? h('small', {class: 'muted'}, ' (' + t('plan') + ' ' + u.quota_gb + ' GB)') : null)),
@@ -1031,6 +1039,13 @@ async function openUser(id, first) {
         S.data.member_url ? h('div', {class: 'muted', style: 'font-size:12px;margin-top:8px;word-break:break-all'}, t('member_centre') + sep + S.data.member_url) : null),
       u.remote_id && S.data.node_master ? h('div', {class: 'dr-sec'}, h('div', {class: 'alert'}, icon('server'), t('remote_user').replace('{m}', S.data.node_master))) :
       h('div', {class: 'dr-sec'}, h('h4', null, t('actions')), h('div', {class: 'act-grid'},
+        // the two things an owner does most for one person: more data this month, a later end date
+        u.quota_gb ? actBtn('btn', 'plus', t('b_addextra'), async b => {
+          const v = await modal({title: t('q_add_extra')(u.name), text: t(u.reset_day ? 'add_extra_one' : 'add_extra_nr'), input: true, type: 'number', value: '20', confirm: t('b_addextra')});
+          if (v != null) await act(b, () => api('users-bulk', {ids: [u.id], action: 'add_extra', value: Number(v)}), t('added')); }) : null,
+        u.expire_at ? actBtn('btn', 'clock', t('b_extend'), async b => {
+          const v = await modal({title: t('q_extend')(u.name), text: t('extend_one'), input: true, type: 'number', value: '30', confirm: t('b_extend')});
+          if (v != null) await act(b, () => api('users-bulk', {ids: [u.id], action: 'extend', value: Number(v)}), t('extended')); }) : null,
         h('button', {class: 'btn', onclick: () => { closeDrawer(); editUser(u); }}, icon('edit'), t('edit')),
         actBtn('btn', u.enabled ? 'pause' : 'play', u.enabled ? t('disable') : t('enable'), b => act(b, () => api(`users/${u.id}/save`, {enabled: !u.enabled}))),
         actBtn('btn', 'refresh', t('reset'), async b => { if (await confirmBox(t('q_reset'), t('confirm_reset') + (u.extra_gb ? ' ' + t('extra_gone') : ''), {confirm: t('reset')})) await act(b, () => api(`users/${u.id}/reset`, {})); }),
@@ -1047,6 +1062,18 @@ async function openUser(id, first) {
         return deviceRow(x, t('dv_seen'), [x.revoked ? chip('bad', t('dv_revoked')) : null, b]); }) : [h('div', {class: 'empty', style: 'padding:12px'}, t('dv_none'))]))));
   }).catch(() => {});
   if (!u.remote_id) drawDevices();
+  // A request waiting for this person is decided here too: the owner looking at them should not have to know
+  // it sits on another page.
+  if (!u.remote_id && S.data.pending_requests) api('requests').then(r => {
+    const mine = r.requests.filter(x => x.user_id === u.id && x.status === 'pending');
+    if (seq !== S.drawerSeq || !reqBox.isConnected || !mine.length) return;
+    reqBox.replaceChildren(h('div', {class: 'dr-sec'}, ...mine.map(x => h('div', {class: 'alert warn'}, icon('inbox'),
+      h('div', {style: 'flex:1'}, t('req_from'), h('b', {class: 'num'}, '+' + x.add_gb + ' GB'), x.reason ? h('div', {class: 'muted', style: 'font-size:12.5px'}, x.reason) : null),
+      h('span', {class: 'tl-acts'}, actBtn('btn sm primary', 'check', t('approve'), b => act(b, () => api(`requests/${x.id}/approve`, {}), t('saved'))),
+        actBtn('btn sm', null, t('reject'), async b => {
+          const ans = await modal({title: t('reject') + ' · ' + u.name, input: true, placeholder: t('answer'), confirm: t('reject'), danger: true});
+          if (ans != null) await act(b, () => api(`requests/${x.id}/reject`, {answer: ans})); }))))));
+  }).catch(() => {});
   api('users/' + u.id + '/history?days=30').then(r => {
     if (seq === S.drawerSeq && histBox.isConnected) new DayBars(histBox).set(r.days.map(x => ({day: x.day, upload: x.up, download: x.down})), last30(r.today));
   }).catch(() => {});
