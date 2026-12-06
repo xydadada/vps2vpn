@@ -35,6 +35,9 @@ const T = {
     block_ads: '屏蔽广告', block_bt: '禁止 BT 下载走服务器（防止机房投诉）', ai_group: '单独的「AI 服务」分组（ChatGPT、Claude、Gemini 等）',
     ipv6_nodes: '同时提供 IPv6 节点（IPv4 网络较慢时可以改用）',
     tcp_first: 'TCP 优先：在 vps2vpn 客户端和 Clash 格式的软件里先用 Reality，再用 Hysteria 2 / TUIC（适合 UDP 常被限速的网络；sing-box 格式的软件只把 Reality 排在前面，自动测速不按顺序）',
+    sub_flags: '服务器名前加国旗（按服务器测到的所在国家；名字里已经有国旗的不再加）',
+    sub_compact: '多台服务器时，「节点选择」只列出各台服务器，不再列出每台服务器的每个节点（普通 Clash / FlClash 里列表更短；vps2vpn 客户端里单个节点的推荐和状态标记会少一些）',
+    auto_all_rates: '「自动选择」在低倍率服务器都无法连接时，也可以换到高倍率服务器（默认不换，避免成员不知不觉多扣流量）',
     cert_mode: '证书方式', cert_auto: '自动申请免费证书（Let\'s Encrypt，支持纯 IP）', cert_self: '只用自签名证书',
     domain: '域名（可选）', email: '邮箱（可选，证书快过期时提醒）', cert_now: '立即申请证书',
     cert_ok: '受信任证书', cert_self_s: '自签名证书', cert_self_tip: '代理连接仍然加密，但浏览器会提示不安全，订阅链接也会改用 HTTP：链接和其中的账号信息可能在传输途中被读取或篡改。建议放行 TCP 80，申请受信任证书。',
@@ -185,6 +188,9 @@ const T = {
     block_ads: 'Block ads', block_bt: 'Block BitTorrent through the server (avoids abuse complaints)', ai_group: 'Separate "AI" group (ChatGPT, Claude, Gemini…)',
     ipv6_nodes: 'Also offer IPv6 entries (handy when the IPv4 route is slow)',
     tcp_first: 'TCP first: tries Reality before Hysteria 2 / TUIC in the vps2vpn app and Clash-format apps (for networks that slow UDP down; sing-box apps only list Reality first)',
+    sub_flags: 'Put a country flag in front of each server\'s name (the country the server measured itself in; names that already have a flag keep it)',
+    sub_compact: 'With several servers, "Proxy" lists the servers only, not every line of each (a shorter list in plain Clash / FlClash; the vps2vpn app then marks fewer single lines)',
+    auto_all_rates: '"Auto" may also move to a server with a higher rate when every cheaper one is down (off: members never use more quota without choosing it)',
     cert_mode: 'Certificate', cert_auto: 'Free certificate from Let\'s Encrypt (works with a bare IP)', cert_self: 'Self-signed only',
     domain: 'Domain (optional)', email: 'E-mail (optional, expiry notices)', cert_now: 'Get certificate now',
     cert_ok: 'Trusted certificate', cert_self_s: 'Self-signed', cert_self_tip: 'Proxy connections stay encrypted, but browsers show a warning and subscription links use plain HTTP, so a link and the account details in it can be read or changed on the way. Open TCP 80 and get a trusted certificate.',
@@ -1536,7 +1542,7 @@ function drawSettings() {
         field(t('support_url'), inp('support_url', 'url')), field(t('sub_update_hours'), inp('sub_update_hours', 'number')),
         check(t('tune'), cb('tune_network')), s.public_ipv6 ? check(t('ipv6_nodes') + ' · ' + s.public_ipv6, cb('ipv6_nodes')) : null,
         check(t('ip_limit_pause'), cb('ip_limit_pause')))),
-      panel(t('s_route'), null, null, h('div', {class: 'stack'}, check(t('tcp_first'), cb('tcp_first')), check(t('block_ads'), cb('block_ads')), check(t('ai_group'), cb('ai_group')), check(t('block_bt'), cb('block_bt'))))),
+      panel(t('s_route'), null, null, h('div', {class: 'stack'}, check(t('tcp_first'), cb('tcp_first')), check(t('sub_flags'), cb('sub_flags')), check(t('sub_compact'), cb('sub_compact')), check(t('auto_all_rates'), cb('auto_all_rates')), check(t('block_ads'), cb('block_ads')), check(t('ai_group'), cb('ai_group')), check(t('block_bt'), cb('block_bt'))))),
     panel(t('routing_custom'), null, null, tip(t('routing_tip')), h('div', {class: 'grid g-3'},
       ...[['custom_direct', 'c_direct', 'ok'], ['custom_proxy', 'c_proxy', 'info'], ['custom_block', 'c_block', 'bad']].map(([k, lk, c]) => {
         const ta = bind(k, h('textarea', {rows: '6', spellcheck: 'false', class: 'mono', placeholder: k === 'custom_direct' ? 'example.cn\nmy-nas.com' : k === 'custom_proxy' ? 'example.com' : 'ads.example.com'}));

@@ -875,6 +875,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not u or not s['setup_done'] or not self.secure_ok():
                     return self.not_found()
                 return self.member_area(method, m.group(2), s, u, '/s/%s/' % m.group(1))
+            m = re.fullmatch(r'/rules/(custom-(?:block|direct|proxy))-([0-9a-f]{16})\.(txt|json|list)', path)
+            if m and method == 'GET':
+                found = rules.custom_file(s, m.group(1), m.group(2), m.group(3))
+                if not found:
+                    return self.not_found()
+                # no-cache: the address changes with the list, but a restored backup can bring an old one back
+                return self.send(200, found[1], found[0], {'Cache-Control': 'no-cache'})
             m = re.fullmatch(r'/rules/([a-z0-9-]{2,32})\.(mrs|srs|list)', path)
             if m and method == 'GET':
                 return self.rule_file(m.group(1), m.group(2))
@@ -2836,7 +2843,8 @@ def validate_settings(d, s):
     """Check and normalise settings from the panel. Returns a dict of changes or an error string."""
     out = {}
     bools = ('reality_enabled', 'hy2_enabled', 'tuic_enabled', 'hy2_hop', 'block_ads', 'block_bt', 'ai_group',
-             'tune_network', 'ipv6_nodes', 'tcp_first', 'member_enabled', 'member_invites', 'member_requests', 'monitor_enabled',
+             'tune_network', 'ipv6_nodes', 'tcp_first', 'sub_flags', 'sub_compact', 'auto_all_rates',
+             'member_enabled', 'member_invites', 'member_requests', 'monitor_enabled',
              'abuse_guard', 'tg_backup', 'tg_bot', 'ip_limit_pause', 'client_auto_update', 'auto_upgrade',
              'client_traffic_rank', 'client_node_status', 'client_feedback', 'client_devices')
     for k in bools:

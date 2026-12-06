@@ -4,8 +4,10 @@ Rule data comes from MetaCubeX/meta-rules-dat (built from v2fly domain-list-comm
 GeoIP data): `.mrs` files for Clash/mihomo, `.srs` files for sing-box, and `.list` text files that are
 rewritten into Shadowrocket's rule-set syntax (DOMAIN-SUFFIX / DOMAIN / IP-CIDR lines).
 """
+import hashlib
 import http.client
 import ipaddress
+import json
 import os
 import stat
 import threading
@@ -63,6 +65,61 @@ AI_SUFFIX = ['anthropic.com', 'claude.ai', 'claude.com', 'claudeusercontent.com'
              'ai.google.dev', 'deepmind.google', 'x.ai', 'grok.com', 'perplexity.ai']
 
 
+# The owner's own lists (custom_block / custom_direct / custom_proxy). Up to this many domains in a list are written
+# into the subscription itself; a longer list (an old panel's ~8000 imported rules) becomes a rule file the apps
+# download from the panel like the built-in lists. Written inline, such a list made the subscription about 1 MB and
+# every app's DNS policy thousands of entries long, and the panel rebuilt all of it for every api/me request.
+CUSTOM_INLINE_MAX = 100
+CUSTOM_TARGET = (('custom_block', 'reject'), ('custom_direct', 'direct'), ('custom_proxy', 'proxy'))
+
+
+def custom_lists(s):
+    """{setting key: [domains]} in rule order, each domain only in the first list that names it."""
+    seen, out = set(), {}
+    for key, _ in CUSTOM_TARGET:
+        out[key] = []
+        for d in s.get(key) or []:
+            if isinstance(d, str) and d not in seen:
+                seen.add(d)
+                out[key].append(d)
+    return out
+
+
+def custom_name(key):
+    """'custom_direct' -> 'custom-direct': the rule file's name in subscriptions."""
+    return key.replace('_', '-')
+
+
+def custom_digest(domains):
+    """Part of the rule file's address: it changes with the list (apps then fetch the new one), and nobody can
+    ask for the owner's list without the address a subscription carries."""
+    return hashlib.sha256('\n'.join(domains).encode()).hexdigest()[:16]
+
+
+def custom_path(s, key, fmt):
+    """'/rules/custom-direct-<digest>.<ext>' for one of the owner's lists, served by the panel."""
+    ext = {'clash': 'txt', 'singbox': 'json', 'shadowrocket': 'list'}[fmt]
+    return '/rules/%s-%s.%s' % (custom_name(key), custom_digest(custom_lists(s)[key]), ext)
+
+
+def custom_file(s, name, digest, ext):
+    """(content type, body) of one of the owner's lists as a rule file, or None when there is no such file now."""
+    key = {custom_name(k): k for k, _ in CUSTOM_TARGET}.get(name)
+    if key is None:
+        return None
+    domains = custom_lists(s)[key]
+    if len(domains) <= CUSTOM_INLINE_MAX or digest != custom_digest(domains):
+        return None
+    if ext == 'txt':          # mihomo rule provider, behavior domain, format text: "+." = the name and below
+        return 'text/plain; charset=utf-8', ''.join('+.%s\n' % d for d in domains).encode()
+    if ext == 'json':         # sing-box source rule set
+        return 'application/json', json.dumps({'version': 1, 'rules': [{'domain_suffix': domains}]},
+                                              separators=(',', ':')).encode()
+    if ext == 'list':         # Shadowrocket RULE-SET
+        return 'text/plain; charset=utf-8', ''.join('DOMAIN-SUFFIX,%s\n' % d for d in domains).encode()
+    return None
+
+
 def dns_plan(s):
     """[(domain, 'local' | 'remote')] for the domains route_plan names, in its order (first match wins): names
     sent direct are looked up by the Chinese resolver, names sent through the proxy by the remote one. Built
@@ -72,20 +129,28 @@ def dns_plan(s):
             if kind == 'suffix' and to in ('direct', 'cn', 'proxy')]
 
 
+def dns_files(s):
+    """[(rule file name, 'local' | 'remote')] for the owner's lists that go out as rule files (see dns_plan)."""
+    return [(custom_name(v), 'local' if to == 'direct' else 'remote') for kind, v, to in route_plan(s)
+            if kind == 'custom' and to in ('direct', 'proxy')]
+
+
 def route_plan(s):
     """Ordered (match, target) pairs shared by every client format.
 
-    match: ('set', name) | ('suffix', domain) | ('final', None)
+    match: ('set', name) | ('suffix', domain) | ('custom', setting key: a long list as a rule file) | ('final', None)
     target: 'proxy' | 'direct' | 'reject' | 'ai' | 'cn' | 'final'
     """
     plan = [('set', 'private', 'direct'), ('set', 'private-ip', 'direct')]
     # The owner's own lists come first: block, then direct, then proxy (a domain in two lists: first wins).
     seen = set()
-    for key, to in (('custom_block', 'reject'), ('custom_direct', 'direct'), ('custom_proxy', 'proxy')):
-        for d in s.get(key) or []:
-            if d not in seen:
-                seen.add(d)
-                plan.append(('suffix', d, to))
+    own = custom_lists(s)
+    for key, to in CUSTOM_TARGET:
+        seen.update(own[key])
+        if len(own[key]) > CUSTOM_INLINE_MAX:
+            plan.append(('custom', key, to))
+        else:
+            plan += [('suffix', d, to) for d in own[key]]
     if s.get('block_ads', True):          # exceptions only matter when the ad list is in use
         for d in AD_EXCEPTIONS_PROXY:
             if d not in seen:

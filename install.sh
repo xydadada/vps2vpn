@@ -14,6 +14,10 @@
 # Supported: Debian 11+, Ubuntu 20.04+, RHEL/Rocky/Alma/CentOS Stream 8+, Fedora, openSUSE, Arch; x86_64 and arm64;
 # KVM/Xen/bare metal and containers that boot systemd (LXC, OpenVZ: some sandboxing is dropped where refused).
 set -euo pipefail
+# Run from another root script with umask 077, every directory and file made here came out root-only: the cores
+# run as the vps2vpn user and could not even enter /usr/local/lib/vps2vpn, so the lines stayed down after an
+# upgrade. Files that must stay private are made with their own mode (install -m, umask 077 subshells).
+umask 022
 
 XRAY_VERSION="v26.3.27"   # v26.10.21+ rejects REALITY logins from mihomo 1.19 / sing-box 1.14 (tested 2026-11-18)
 HYSTERIA_VERSION="app/v2.14.0"
@@ -417,6 +421,7 @@ install_cores() {
   local tmp; tmp=$(mktemp -d)
   _TMPDIRS+=("$tmp")
   mkdir -p "$LIB"
+  chmod 0755 "$LIB"        # an earlier run under umask 077 left it root-only; the cores run as vps2vpn
   local have_x="" have_h="" have_s=""
   [ -f "$LIB/.xray-version" ] && have_x=$(cat "$LIB/.xray-version")
   [ -f "$LIB/.hysteria-version" ] && have_h=$(cat "$LIB/.hysteria-version")
@@ -522,6 +527,7 @@ install_app() {
   NEW_VERSION=$(pkg_version "$tmp/vps2vpn/__init__.py")
   snapshot_before_upgrade
   mkdir -p "$LIB/app"
+  chmod 0755 "$LIB" "$LIB/app"
   rm -rf "$LIB/app/vps2vpn.new"
   cp -r "$tmp/vps2vpn" "$LIB/app/vps2vpn.new"
   # code run as root must not be writable by whoever owned the checkout / tarball
