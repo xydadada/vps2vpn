@@ -60,6 +60,7 @@ vps2vpn://install-config?url=<http 订阅链接?format=clash>&name=<名字>&pin=
 
 - 读不到某个键，就当它是 `false`。老面板不会有这些键，老客户端也会忽略它们。
 - 设置项名字：`client_feedback`、`client_devices`、`client_node_status`，都是布尔值，默认 `false`。在面板「vps2vpn 客户端更新」那一块，放在流量排行开关旁边。
+- `features.requests`（0.2.57 起）：管理员开了「允许会员申请增加流量」，并且这个账号有流量上限时为 `true`。客户端在账号流量用完（停用或降速）时，据此提示会员到会员中心「申请增加流量」，而不是只写「联系管理员」。会员中心用订阅链接打开就能申请。
 
 ## 1. 一键反馈
 

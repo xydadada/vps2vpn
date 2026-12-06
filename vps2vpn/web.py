@@ -1732,9 +1732,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json({'error': 'invalid number'}, 400)
         if not math.isfinite(value) or abs(value) > 1e6:
             return self.json({'error': 'invalid number'}, 400)
-        if action not in ('enable', 'disable', 'reset', 'rotate', 'delete', 'extend', 'add_gb', 'set_quota'):
+        if action not in ('enable', 'disable', 'reset', 'rotate', 'delete', 'extend', 'add_gb', 'add_extra', 'set_quota'):
             return self.json({'error': 'unknown action'}, 400)
-        if action in ('extend', 'add_gb') and value <= 0:
+        if action in ('extend', 'add_gb', 'add_extra') and value <= 0:
             return self.json({'error': 'invalid number'}, 400)
         if action == 'set_quota' and value < 0:          # max(0, -5) would make every chosen account unlimited
             return self.json({'error': 'invalid number'}, 400)
@@ -1802,6 +1802,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 elif action == 'add_gb':
                     if u['quota_gb']:      # unlimited stays unlimited
                         db.update_user(uid, quota_gb=u['quota_gb'] + value)
+                        reset_ids.append(uid)          # more quota: running out again is told again
+                elif action == 'add_extra':
+                    # this period only, like an approved request: what the owner gives without being asked
+                    if members.top_up(u, value):
                         reset_ids.append(uid)          # more quota: running out again is told again
                 elif action == 'set_quota':
                     db.update_user(uid, quota_gb=value)
@@ -2148,7 +2152,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._release_attempt()
             headers = {'Set-Cookie': self.member_cookie(session)}
             jobs.log('new account from an invite code: %s' % reg_name)
-            notify.send('new account %s (invite code) / 新用户 %s 通过邀请码注册' % (reg_name, reg_name),
+            notify.send(notify.say('New account %s (invite code)' % reg_name, '新用户 %s 通过邀请码注册' % reg_name),
                         key='reg-%d' % uid)
             apply_async()
             return self.json({'ok': True}, headers=headers)
@@ -2223,8 +2227,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 # the number as checked, not the text sent: float() also takes "10" followed by line breaks
                 # and the start of a made-up notice
                 gb = round(float(d.get('add_gb')), 2)
-                notify.send('%s asks for +%g GB / %s 申请增加 %g GB 流量' % (u['name'], gb, u['name'], gb),
-                            key='req-%d' % u['id'], every=600)
+                # what the owner needs to decide from the phone: the reason, how much was used of how much,
+                # and buttons to approve or decline there (the request just stored is this account's newest)
+                fresh = db.user(u['id']) or u
+                mine = db.requests(u['id'], 'pending')
+                reason = ' '.join(str(mine[0]['reason'] or '').split())[:200] if mine else ''
+                used = (fresh['used_up'] + fresh['used_down']) / (1 << 30)
+                quota = members.effective_quota(fresh)
+                notify.send(notify.say('%s asks for +%g GB%s (used %.1f GB of %g GB)' % (
+                                           u['name'], gb, (': ' + reason) if reason else '', used, round(quota, 1)),
+                                       '%s 申请增加 %g GB 流量%s（已用 %.1f GB / 共 %g GB）' % (
+                                           u['name'], gb, ('：' + reason) if reason else '', used, round(quota, 1))),
+                            # one alert per request: a new one right after a decline is announced too
+                            key='req-%d' % (mine[0]['id'] if mine else 0), every=600,
+                            buttons=[[(notify.say('Approve', '批准'), 'req:%d:a' % mine[0]['id']),
+                                      (notify.say('Decline', '拒绝'), 'req:%d:r' % mine[0]['id'])]] if mine else None)
             return self.refused(ask)
         if api == 'invite' and s['member_invites'] and s['member_enabled']:   # a code needs a sign-up page
             def make():
@@ -2351,7 +2368,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json({'ok': True, 'id': fid})
         short = (row['text'] or ('(diagnosis)' if row['diagnosis'] else '(log)'))[:50].replace('\n', ' ')
         jobs.log('feedback from %s' % u['name'])
-        notify.send('feedback from %s: %s / %s 发来反馈：%s' % (u['name'], short, u['name'], short),
+        notify.send(notify.say('Feedback from %s: %s' % (u['name'], short), '%s 发来反馈：%s' % (u['name'], short)),
                     key='fb-%d' % u['id'], every=3600)
         return self.json({'ok': True, 'id': fid})
 
@@ -2488,7 +2505,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'features': {'traffic_rank': s.get('client_traffic_rank') is True,   # a hand-edited backup's "false" stays off
                          'node_status': nodestatus.on(s), 'feedback': feedback.on(s), 'devices': devices.on(s),
                          # peek + feedback/seen (#221) and request_id on POST (#207)
-                         'feedback_receipts': feedback.on(s), 'feedback_seen_versions': feedback.on(s)},
+                         'feedback_receipts': feedback.on(s), 'feedback_seen_versions': feedback.on(s),
+                         # the member can ask for more data on the member page (an unlimited account has nothing to
+                         # ask for): an app tells a member who ran out to do that instead of "contact the admin"
+                         'requests': bool(s['member_requests'] and u['quota_gb'])},
             # a paused account's subscription has no servers, so neither does this list
             **({'nodes': nodestatus.for_member(s, u) if u['enabled'] else []} if nodestatus.on(s) else {}),
             **({'feedback_unread': feedback.unread(u['id']),
@@ -2634,7 +2654,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json({'error': 'no_chat'}, 400)
         # Only this authenticated panel flow confirms ownership of a chat.
         db.set_settings(tg_token=token, tg_chat=chat, tg_verified=True)
-        ok = notify.send('alerts are on / 告警已开启', s=db.settings())
+        ok = notify.send(notify.say('Alerts are on', '告警已开启'), s=db.settings())
         return self.json({'ok': ok, 'who': who})
 
     def api_backup(self, method, s):

@@ -298,12 +298,13 @@ def finish(log=print, notify_fn=None, now=None):
     else:
         log('upgrade to %s failed (%s); vps2vpn %s is running' % (rec['to'], err, VERSION))
     if notify_fn:
+        from .notify import say
         if ok:
-            notify_fn('vps2vpn upgraded %s -> %s / 已升级到 %s' % (rec['from'], VERSION, VERSION),
+            notify_fn(say('vps2vpn upgraded %s -> %s' % (rec['from'], VERSION), '已升级到 %s（原来是 %s）' % (VERSION, rec['from'])),
                       key='upgrade-done-' + VERSION, every=86400)
         else:
-            notify_fn('vps2vpn upgrade to %s failed; still on %s (see the maintenance page) / 升级到 %s 失败，'
-                      '仍在运行 %s，详情见面板「体检与维护」' % (rec['to'], VERSION, rec['to'], VERSION),
+            notify_fn(say('vps2vpn upgrade to %s failed; still on %s (see Health & upkeep in the panel)' % (rec['to'], VERSION),
+                          '升级到 %s 失败，仍在运行 %s，详情见面板「体检与维护」' % (rec['to'], VERSION)),
                       key='upgrade-failed-' + str(rec['to']), every=86400)
     return rec
 
