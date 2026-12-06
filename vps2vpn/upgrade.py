@@ -205,9 +205,12 @@ def start(s, log=print, reinstall=False, why='panel'):
         script = prepare(tag)
         unit = 'vps2vpn-upgrade-%d' % int(time.time())
         paths.write_atomic(LOG, '', 0o600)
-        cmd = ['systemd-run', '--unit=' + unit, '--collect', '--quiet', '--description=vps2vpn upgrade to ' + tag,
-               '/bin/bash', '-c', 'bash "$0" install </dev/null >"$1" 2>&1; echo "vps2vpn-upgrade-exit=$?" >>"$1"',
-               script, LOG]
+        cmd = ['systemd-run', '--unit=' + unit, '--collect', '--quiet', '--description=vps2vpn upgrade to ' + tag]
+        if reinstall:
+            # a repair (the health check's "reinstall"): every core restarts, not only the ones that changed
+            cmd.append('--setenv=V2V_RESTART_ALL=1')
+        cmd += ['/bin/bash', '-c', 'bash "$0" install </dev/null >"$1" 2>&1; echo "vps2vpn-upgrade-exit=$?" >>"$1"',
+                script, LOG]
         r = system.run(cmd, timeout=30)
         if r.returncode != 0:
             raise RuntimeError('systemd-run failed: %s' % (r.stderr or r.stdout)[-200:])

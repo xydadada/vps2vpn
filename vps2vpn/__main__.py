@@ -198,7 +198,8 @@ def cmd_serve(a):
 
 
 def cmd_apply(a):
-    also = [u if u.startswith('vps2vpn-') else 'vps2vpn-' + u for u in (a.restart or '').replace(',', ' ').split()]
+    also = [u if u.startswith('vps2vpn-') else 'vps2vpn-' + u
+            for u in (a.restart or '').lower().replace(',', ' ').split()]
     unknown = sorted(set(also) - set(cores._ENABLED))
     if unknown:
         sys.exit('unknown core: %s (xray, hysteria or tuic)' % ', '.join(unknown))

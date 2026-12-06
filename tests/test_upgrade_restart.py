@@ -63,6 +63,27 @@ class ApplyAlso(LiveCores):
         self.assertEqual(sorted(self.restarted()), sorted([cores.XRAY_UNIT, cores.TUIC_UNIT]))
 
 
+class UpgradeAsksForARepair(LiveCores):
+    def run_start(self, reinstall):
+        from vps2vpn import VERSION, jobs, upgrade
+        nxt = '.'.join(VERSION.split('.')[:-1] + [str(int(VERSION.split('.')[-1]) + 1)])
+        upgrade.save(latest=nxt, tag='v' + nxt, checked_at=int(__import__('time').time()))
+        calls = []
+        with mock.patch.multiple(upgrade.paths, LIVE=True), \
+                mock.patch.object(upgrade.shutil, 'which', return_value='/usr/bin/systemd-run'), \
+                mock.patch.object(upgrade, 'prepare', return_value='/w/src/install.sh'), \
+                mock.patch.object(jobs, 'backup', return_value='b.json'), \
+                mock.patch.object(upgrade.system, 'run', side_effect=lambda cmd, **k: calls.append(cmd) or
+                                  mock.Mock(returncode=0, stdout='', stderr='')):
+            self.assertEqual(upgrade.start({}, log=lambda *_: None, reinstall=reinstall), (True, 'started'))
+        upgrade.save(running=None)
+        return calls[0]
+
+    def test_only_a_repair_restarts_every_core(self):
+        self.assertIn('--setenv=V2V_RESTART_ALL=1', self.run_start(True))
+        self.assertNotIn('--setenv=V2V_RESTART_ALL=1', self.run_start(False))
+
+
 class ApplyCommand(unittest.TestCase):
     def run_cli(self, *args):
         seen = []
@@ -75,6 +96,7 @@ class ApplyCommand(unittest.TestCase):
         self.assertEqual(self.run_cli('--restart', ' xray tuic'), [(False, [cores.XRAY_UNIT, cores.TUIC_UNIT])])
         self.assertEqual(self.run_cli('--restart', 'hysteria,vps2vpn-tuic'), [(False, [cores.HY2_UNIT, cores.TUIC_UNIT])])
         self.assertEqual(self.run_cli('--restart', ''), [(False, [])])
+        self.assertEqual(self.run_cli('--restart', 'Xray,TUIC'), [(False, [cores.XRAY_UNIT, cores.TUIC_UNIT])])
         self.assertEqual(self.run_cli('--force'), [(True, [])])
 
     def test_unknown_core_is_refused(self):
@@ -104,7 +126,7 @@ class Installer(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         return p.stdout
 
-    def apply_args(self, prev, new, restart):
+    def apply_args(self, prev, new, restart, extra=''):
         """The `vps2vpn apply` arguments do_install ends an install with."""
         # the python stub: `-m vps2vpn init` prints the result line, `-c <reads setup_done>` says 1
         self.stub('fakepy', 'case "$*" in *apply*) echo "$@" >> "$T/applied" ;; *setup_done*) echo 1 ;; '
@@ -114,7 +136,7 @@ class Installer(unittest.TestCase):
                   'for f in keep_going_if_cut_off need_root detect_arch install_packages prepare_system stage_app '
                   'install_cores install_units show_result; do eval "$f() { :; }"; done\n'
                   'install_app() { PREV_VERSION=%s; NEW_VERSION=%s; RESTART_CORES=%s; }\n'
-                  'sleep() { :; }\npanel_up() { return 0; }\ndo_install\n' % (prev, new, restart))
+                  'sleep() { :; }\npanel_up() { return 0; }\n%s\ndo_install\n' % (prev, new, restart, extra))
         with open(os.path.join(self.tmp, 'applied')) as f:
             return f.read().split('vps2vpn', 1)[1].split()
 
@@ -127,6 +149,25 @@ class Installer(unittest.TestCase):
         self.assertEqual(self.apply_args('0.2.57', '0.2.57', '""'), ['apply', '--force'])
         os.remove(os.path.join(self.tmp, 'applied'))
         self.assertEqual(self.apply_args('""', '0.2.57', '""'), ['apply', '--force'])
+
+    def test_a_new_certificate_or_tuning_restarts_everything(self):
+        # init (or the restarted panel) wrote a new certificate or kernel tuning: the cores read those only at start
+        changes = 'core_inputs() { echo x >> "$T/reads"; wc -l < "$T/reads"; }'
+        self.assertEqual(self.apply_args('0.2.56', '0.2.57', '""', changes), ['apply', '--force'])
+        os.remove(os.path.join(self.tmp, 'applied'))
+        same = 'core_inputs() { echo same; }'
+        self.assertEqual(self.apply_args('0.2.56', '0.2.57', '""', same), ['apply', '--restart'])
+        os.remove(os.path.join(self.tmp, 'applied'))
+        broken = 'core_inputs() { return 1; }'                   # cannot tell: restart
+        self.assertEqual(self.apply_args('0.2.56', '0.2.57', '""', broken), ['apply', '--force'])
+
+    def test_a_repair_reinstall_restarts_everything(self):
+        self.assertEqual(self.apply_args('0.2.56', '0.2.57', '""', 'export V2V_RESTART_ALL=1'), ['apply', '--force'])
+
+    def test_core_inputs_follow_certificates(self):
+        out = self.bash('ETC="$T/etc"; mkdir -p "$ETC/cert"; a=$(core_inputs); echo k > "$ETC/cert/acme.crt"; '
+                        'b=$(core_inputs); c=$(core_inputs); [ "$a" != "$b" ] && [ "$b" = "$c" ] && echo DIFFERS\n')
+        self.assertEqual(out.strip(), 'DIFFERS')
 
     def test_changed_unit_files_are_noted(self):
         old, new = os.path.join(self.tmp, 'old'), os.path.join(self.tmp, 'new')

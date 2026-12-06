@@ -701,6 +701,14 @@ unit_for_process() {  # unit file -> its lines that only a restart applies (comm
   sed -e '/^#/d' -e '/^StartLimit/d' "$1"
 }
 
+core_inputs() {  # -> a fingerprint of what the running cores read only when they start, besides their program,
+  # unit and config: the TLS certificates and keys, and the kernel tuning (socket buffer limits apply to new sockets)
+  local f
+  for f in "$ETC"/cert/*.crt "$ETC"/cert/*.key /etc/sysctl.d/99-vps2vpn.conf /etc/modules-load.d/vps2vpn.conf; do
+    if [ -f "$f" ]; then printf '%s\n' "$f"; cat "$f"; fi
+  done 2>/dev/null | sha256sum | awk '{print $1}'
+}
+
 note_changed_units() {  # dir of the old unit files (named xray, hysteria, tuic), unit dir -> RESTART_CORES += changed ones
   local core
   for core in xray hysteria tuic; do
@@ -883,6 +891,7 @@ do_install() {
   need_root; detect_arch; install_packages; prepare_system; stage_app; install_cores; install_app; install_units
   local json setup_done
   local auto=""; [ "${V2V_AUTO:-}" = 1 ] && auto="--auto"
+  local inputs_before; inputs_before=$(core_inputs) || inputs_before=""
   if ! json=$(PYTHONPATH="$LIB/app" "$PY" -m vps2vpn init --acme $auto $port | tail -1) || [ -z "$json" ]; then
     if [ -d "$LIB/app/vps2vpn.old" ]; then          # an upgrade failed during init: put the previous version back
       if restore_previous_app; then
@@ -912,9 +921,15 @@ do_install() {
   if [ "$setup_done" = 1 ]; then          # never apply new code after a failed activation
     # An upgrade restarts only the cores whose program, unit file or generated config changed (and any core that
     # is down), so the people on the others stay connected. A reinstall of the same version is a repair (the
-    # health check's "reinstall", "re-run install.sh"), and an unknown previous version is a guess: both restart all.
-    local restart_how=(--restart "$RESTART_CORES")
-    if [ -z "$PREV_VERSION" ] || [ "$PREV_VERSION" = "$NEW_VERSION" ]; then restart_how=(--force); fi
+    # health check's "re-run install.sh"), and an unknown previous version is a guess: both restart all.
+    # A new certificate or new kernel tuning (init, or the restarted panel, may write either) reaches the cores
+    # only through a restart too; so does a reinstall the panel asked for as a repair (V2V_RESTART_ALL=1).
+    local restart_how=(--restart "$RESTART_CORES") inputs_after
+    inputs_after=$(core_inputs) || inputs_after=""
+    if [ -z "$PREV_VERSION" ] || [ "$PREV_VERSION" = "$NEW_VERSION" ] || [ "${V2V_RESTART_ALL:-}" = 1 ] \
+        || [ -z "$inputs_before" ] || [ "$inputs_before" != "$inputs_after" ]; then
+      restart_how=(--force)
+    fi
     PYTHONPATH="$LIB/app" "$PY" -m vps2vpn apply "${restart_how[@]}" >/dev/null 2>&1 \
       || warn "panel is active, but core configuration apply failed; run vps2vpn doctor"
   fi
