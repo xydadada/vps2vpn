@@ -1,5 +1,6 @@
 """SQLite storage: settings, users, sessions, daily traffic, invite codes, quota requests and events."""
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -310,6 +311,7 @@ def connect():
                 for name, decl in cols:
                     if name not in have:
                         _conn.execute('ALTER TABLE %s ADD COLUMN %s %s' % (table, name, decl))
+            _hash_stored_sessions(_conn)
             _conn.execute('CREATE INDEX IF NOT EXISTS idx_users_invited_by ON users(invited_by)')
             _conn.execute('CREATE INDEX IF NOT EXISTS idx_users_remote_id ON users(remote_id)')
             _conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_request ON feedback(user_id, request_id) "
@@ -764,21 +766,39 @@ def maintain(now=None):
     return gone
 
 # --- sessions -----------------------------------------------------------------
+# The database keeps only the SHA-256 of each sign-in cookie (admin and member): a copy of the database (a
+# snapshot, a disk image, a file read through some other hole) holds no cookie anyone could sign in with.
+def _session_key(tok):
+    return hashlib.sha256(str(tok).encode('utf-8', 'surrogatepass')).hexdigest()
+
+
+def _hash_stored_sessions(conn):
+    """Sessions written before tokens were hashed (anything that is not 64 hex digits): stored hashed now, so
+    the browsers holding them stay signed in. Safe to run again, and from two processes at once."""
+    for table in ('sessions', 'member_sessions'):
+        old = [r[0] for r in conn.execute('SELECT token FROM %s' % table)
+               if not (len(r[0]) == 64 and all(ch in '0123456789abcdef' for ch in r[0]))]
+        for tok in old:
+            conn.execute('UPDATE OR IGNORE %s SET token=? WHERE token=?' % table, (_session_key(tok), tok))
+            conn.execute('DELETE FROM %s WHERE token=?' % table, (tok,))
+
+
 def new_session(ttl=7 * 86400):
     tok = secure.token(32)
     now = int(time.time())
     with transaction() as c:
         c.execute('DELETE FROM sessions WHERE expires<?', (now,))
-        c.execute('INSERT INTO sessions(token, expires) VALUES(?,?)', (tok, now + ttl))
+        c.execute('INSERT INTO sessions(token, expires) VALUES(?,?)', (_session_key(tok), now + ttl))
     return tok
 
 
 def session_ok(tok):
-    return bool(tok) and bool(q('SELECT 1 FROM sessions WHERE token=? AND expires>?', (tok, int(time.time()))))
+    return bool(tok) and bool(q('SELECT 1 FROM sessions WHERE token=? AND expires>?',
+                                (_session_key(tok), int(time.time()))))
 
 
 def end_session(tok):
-    x('DELETE FROM sessions WHERE token=?', (tok,))
+    x('DELETE FROM sessions WHERE token=?', (_session_key(tok),))
 
 
 def end_all_sessions():
@@ -790,14 +810,15 @@ def new_member_session(uid, ttl=8 * 3600):
     now = int(time.time())
     with transaction() as c:
         c.execute('DELETE FROM member_sessions WHERE expires<?', (now,))
-        c.execute('INSERT INTO member_sessions(token, user_id, expires) VALUES(?,?,?)', (tok, uid, now + ttl))
+        c.execute('INSERT INTO member_sessions(token, user_id, expires) VALUES(?,?,?)',
+                  (_session_key(tok), uid, now + ttl))
     return tok
 
 
 def member_session(tok):
     if not tok:
         return None
-    rows = q('SELECT user_id FROM member_sessions WHERE token=? AND expires>?', (tok, int(time.time())))
+    rows = q('SELECT user_id FROM member_sessions WHERE token=? AND expires>?', (_session_key(tok), int(time.time())))
     return rows[0]['user_id'] if rows else None
 
 
@@ -805,11 +826,11 @@ def end_member_session(tok, uid=None):
     if uid is not None:
         x('DELETE FROM member_sessions WHERE user_id=?', (uid,))
     else:
-        x('DELETE FROM member_sessions WHERE token=?', (tok,))
+        x('DELETE FROM member_sessions WHERE token=?', (_session_key(tok),))
 
 
 def end_other_member_sessions(uid, keep):
-    x('DELETE FROM member_sessions WHERE user_id=? AND token<>?', (uid, keep or ''))
+    x('DELETE FROM member_sessions WHERE user_id=? AND token<>?', (uid, _session_key(keep or '')))
 
 
 def end_all_member_sessions():
@@ -917,7 +938,7 @@ def add_event(kind, user_id=0, detail=''):
 
 
 def end_other_sessions(keep):
-    x('DELETE FROM sessions WHERE token<>?', (keep or '',))
+    x('DELETE FROM sessions WHERE token<>?', (_session_key(keep or ''),))
 
 
 def session_count():

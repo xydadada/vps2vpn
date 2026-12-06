@@ -24,7 +24,7 @@
 | `claude/project-thread-c0acjq` | 维护者（「排查兼容性和分流逻辑」线程） | HISTORY R-13 服务端部分 | #390 已合，可以删 |
 | `claude/project-thread-5ial0z-upgrade-restart` | 维护者（「服务端稳定性和性能」线程） | 升级后只重启有变化的内核 | #388 已合，可以删 |
 | `claude/project-thread-5ial0z` | 维护者（「服务端稳定性和性能」线程） | #384、离线 perf-review 的多服务器并行同步和数据库清理 | #387 已合，可以删 |
-| `claude/project-thread-b1wj7s` | 维护者（「加固服务端安全」线程） | #385 已合；#395 下载备份和恢复要再输管理员密码 | #395 合入后可以删 |
+| `claude/project-thread-b1wj7s` | 维护者（「加固服务端安全」线程） | #385、#395 和登录凭据只存哈希都已合 | 可以删 |
 | `claude/project-thread-urc2p4` | 维护者（「补齐测试和自动构建」线程） | CI 加 ruff 静态检查、dependabot（只管 Actions） | 进行中，PR 合入后可以删 |
 | 其余 `fix/*`、`docs/*`、`security/*`、`ui/*` 分支 | 未登记（多半是外部 AI） | 未知 | 没审，按下面待办的优先级逐个核对 |
 

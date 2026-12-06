@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sign-in cookies (admin panel and member centre) are stored in the database only as their SHA-256, so a copy of the database holds no cookie anyone could sign in with. Browsers already signed in stay signed in: their sessions are converted when the panel starts.
+  面板和会员中心的登录凭据在数据库里只存 SHA-256，拿到数据库副本也没法用里面的东西登录。已经登录的浏览器不受影响：面板启动时会把旧的登录记录转换过来。
 - **Backups and restores ask for the admin password again.** A backup holds the password hash, the 2FA secret and every key, and a restore replaces the admin's password and 2FA with the backup's: a signed-in browser alone (a stolen session cookie, a shared computer) could take the panel over for good, past 2FA. "Download backup" and "Restore from backup" now ask for the admin password first (on a new server, that server's own); wrong passwords count toward the sign-in limit. The daily backups, Telegram `/backup` and `vps2vpn backup` are unchanged.
   **下载备份、从备份恢复要再输一次管理员密码。** 备份里有密码哈希、两步验证密钥和所有密钥，恢复会把管理员密码和两步验证换成备份里的：以前只要浏览器是登录状态（登录凭据被偷、公用电脑没退出），就能永久接管面板，连两步验证都绕过。现在这两个按钮会先要管理员密码（在新服务器上恢复时输新服务器的）；输错次数和登录一起限制。每天的自动备份、Telegram `/backup` 和 `vps2vpn backup` 不变。
 - **User details: "Add data" and "Extend".** To give one person more data this month the owner had to raise the plan for good or reset the usage (which also dropped this period's top-up). "Add data" adds GB for the current period only, like an approved request, and switches an account paused for its quota back on once it covers what was used; "Extend" adds days. A request waiting for that person shows at the top of their details with Approve and Decline. The bulk bar has "Add data" too.
