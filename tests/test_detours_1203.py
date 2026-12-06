@@ -64,8 +64,13 @@ class LinesMeasured(tu.Base):
     def test_single_server(self):
         auto = subscription.names(db.settings())['auto']
         g = self.groups()[auto]
-        self.assertEqual((g['type'], 'tolerance' in g), ('fallback', False))       # IPv4 only: protocol order
-        db.set_settings(ipv6_nodes=True)
+        # IPv4 only: measured too (2026-12-05), within the tolerance in protocol order; "TCP first" keeps a fallback
+        self.assertEqual((g['type'], g['tolerance']), ('url-test', subscription.LINE_TOLERANCE))
+        db.set_settings(tcp_first=True)
+        g = self.groups()[auto]
+        self.assertEqual((g['type'], 'tolerance' in g), ('fallback', False))
+        self.assertEqual(g['proxies'], ['SG Reality', 'SG Hysteria2'])
+        db.set_settings(tcp_first=False, ipv6_nodes=True)
         g = self.groups()[auto]
         self.assertEqual((g['type'], g['tolerance']), ('url-test', subscription.LINE_TOLERANCE))
         self.assertEqual(g['proxies'], ['SG Hysteria2', 'SG Reality', 'SG Hysteria2 IPv6', 'SG Reality IPv6'])
@@ -80,10 +85,14 @@ class LinesMeasured(tu.Base):
                                   'idmap': {str(self.u['id']): 7}}])
         g = self.groups()
         self.assertEqual(g['SG']['type'], 'url-test')
-        self.assertEqual(g['JP']['type'], 'fallback')
+        self.assertEqual(g['JP']['type'], 'url-test')
         sr = subscription.shadowrocket(db.settings(), self.u, 'https://192.0.2.1:8443')
         self.assertIn('SG = url-test, ', sr)
-        self.assertIn('JP = fallback, ', sr)
+        self.assertIn('JP = url-test, ', sr)
+        db.set_settings(tcp_first=True)         # the owner's order: JP (IPv4 only) in order, SG still measured
+        g = self.groups()
+        self.assertEqual((g['SG']['type'], g['JP']['type']), ('url-test', 'fallback'))
+        self.assertEqual(g['JP']['proxies'], ['JP Reality', 'JP Hysteria2'])
 
 
 class ResolverFollows(tu.Base):

@@ -24,7 +24,7 @@ class StickyExit(_SubBase):
         self.assertEqual(groups[g['ai']]['type'], 'fallback')
         self.assertEqual(groups[g['ai']]['proxies'], ['Tokyo', 'Seoul', g['proxy']])    # no single lines to probe
         self.assertTrue(groups[g['ai']]['url'].startswith('https://'))
-        self.assertEqual(groups['Tokyo']['type'], 'fallback')            # inside one server: unchanged
+        self.assertEqual(groups['Tokyo']['type'], 'url-test')            # inside one server: by measurement
 
         outs = {o['tag']: o for o in sb['outbounds']}
         self.assertEqual(outs[g['auto']]['type'], 'urltest')
@@ -67,7 +67,7 @@ class StickyExit(_SubBase):
         g = subscription.names(s)
         clash, sb, sr = self._formats(s, u)
         groups = {x['name']: x for x in clash['proxy-groups']}
-        self.assertEqual(groups[g['auto']]['type'], 'fallback')
+        self.assertEqual(groups[g['auto']]['type'], 'url-test')       # its lines by measurement (one exit address)
         self.assertEqual(groups[g['ai']]['type'], 'select')
         self.assertEqual(groups[g['ai']]['proxies'][0], g['proxy'])
         outs = {o['tag']: o for o in sb['outbounds']}

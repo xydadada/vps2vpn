@@ -321,6 +321,24 @@ def cmd_bench(a):
     print('\nThis is the most the server itself can do; speeds through the VPN cannot be higher.')
 
 
+def cmd_add_server(a):
+    """The panel's "Add server" from the command line: paste the other server's join code."""
+    from . import cluster
+    rate = None
+    if a.rate is not None:
+        if not db.valid_rate(a.rate):
+            sys.exit('--rate must be 0-100 / 倍率必须在 0-100 之间')
+        rate = float(a.rate)
+    try:
+        server = cluster.add_server(a.code, a.name or '', a.via or '')
+    except (ValueError, cluster.SyncError) as e:
+        sys.exit('could not add the server / 加入失败: %s' % e)
+    if rate is not None:
+        cluster.update_server(server['id'], rate=rate)
+    print('added %s (id %s%s); its accounts are set up within a minute'
+          % (server['name'], server['id'], ', rate x%g' % rate if rate is not None else ''))
+
+
 def cmd_backup(a):
     print(jobs.backup())
 
@@ -367,6 +385,14 @@ def main(argv=None):
     x = sub.add_parser('bench', help='measure this server\'s own speed to the internet')
     x.add_argument('--quick', action='store_true')
     x.set_defaults(fn=cmd_bench)
+    x = sub.add_parser('add-server', help='join another server to this one with its join code (as the panel\'s Servers page)')
+    x.add_argument('code', help='the join code shown on the other server\'s Servers page (v2v1....)')
+    x.add_argument('--name', help='name shown in apps (default: the other server\'s own name)')
+    x.add_argument('--rate', type=float, help='traffic rate: 2 counts its traffic twice')
+    x.add_argument('--via', help='reach it through an SSH forward on this machine, e.g. 127.0.0.1:42001 '
+                                 '(ssh -N -L 127.0.0.1:42001:127.0.0.1:<its panel port> <it>): its panel port '
+                                 'then needs no opening in a cloud firewall')
+    x.set_defaults(fn=cmd_add_server)
     sub.add_parser('backup', help='write a backup to /var/lib/vps2vpn/backups now').set_defaults(fn=cmd_backup)
     sub.add_parser('sysctl', help='print the kernel tuning this machine would get').set_defaults(fn=cmd_sysctl)
     a = p.parse_args(argv)
