@@ -133,6 +133,20 @@ class Admin(_Web):
         self.assertEqual(status, 200, data)
         return json.loads(data)
 
+    def test_joined_server_deletes_only_its_own_accounts(self):
+        # The Users page of a managed server offers to delete the accounts made there (the setup wizard's first
+        # user): the bulk delete it sends must leave the accounts synced from the main server alone.
+        db.set_settings(node_master='main-a')
+        mine = mk('wizard-me', 0)
+        synced = mk('from-main', 0, remote_id=7)
+        r = self.post('users-bulk', {'action': 'delete', 'ids': [mine['id'], synced['id']], 'value': 0})
+        self.assertEqual(r['done'], 1)
+        self.assertIsNone(db.user(mine['id']))
+        self.assertIsNotNone(db.user(synced['id']))
+        src = open(tu.os.path.join(tu.os.path.dirname(tu.os.path.dirname(tu.os.path.abspath(__file__))),
+                                   'vps2vpn', 'static', 'app.js'), encoding='utf-8').read()
+        self.assertIn("const local = us.filter(u => !u.remote_id);", src)
+
     def test_add_data_for_this_period_without_a_request(self):
         # The owner gives one person more this month: the plan stays, the top-up ends at the next reset, and an
         # account paused for its quota comes back once the top-up covers what it used.

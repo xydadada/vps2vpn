@@ -144,6 +144,8 @@ const T = {
     b_addextra: '本期加流量', add_extra_q: '这一期多给多少 GB（到下次重置日自动取消，不改套餐；不限量的用户不受影响）', add_extra_one: '这一期多给多少 GB（到下次重置日自动取消，不改套餐）', add_extra_nr: '多给多少 GB（这个用户不按月重置，会一直保留到手动清零流量；不改套餐）',
     q_add_extra: n => `给 ${n} 本期加流量`, q_extend: n => `给 ${n} 延期`, extend_one: '往后延多少天（已经过期的从今天算起）', extended: '已延期', added: '已加上',
     req_from: '有一条流量申请：', req_open: '待处理',
+    local_accts: '这台服务器由主服务器「{m}」管理，但还有 {n} 个本机自己的账号（{names}）。它们照样能连，可主服务器看不到它们，流量也不计入主服务器。用户请在主服务器上添加。',
+    local_del: '删除本机账号', q_local_del: n => `删除 ${n} 个本机账号？`, local_del_tip: '只删除这台服务器自己的账号，从主服务器同步来的不受影响。用这些账号订阅链接的设备会马上断开。',
     q_revoke: '撤销这个邀请码？', revoke_tip: c => `撤销后，${c} 不能再用来注册；已经注册的账号不受影响。`, fb_del_tip: '删除后不能恢复。',
     q_remove: n => `移除「${n}」？`, q_forget: n => `不再等待「${n}」？`, q_reset_key: '更换加入码？', q_restore: '从备份恢复？',
     q_restart: '重启代理服务？', restart_tip: '使用中的连接会断开几秒，之后自动重新连接。', restart_ok: '重启',
@@ -292,6 +294,8 @@ const T = {
     b_addextra: 'Add data', add_extra_q: 'GB to add for this period only (it ends at the next reset day; the plan is unchanged; unlimited users are unchanged)', add_extra_one: 'GB to add for this period only (it ends at the next reset day; the plan is unchanged)', add_extra_nr: 'GB to add (this user has no reset day, so it stays until a manual usage reset; the plan is unchanged)',
     q_add_extra: n => `Add data for ${n}`, q_extend: n => `Extend ${n}`, extend_one: 'Days to add (an expired account counts from today)', extended: 'Extended', added: 'Added',
     req_from: 'Asks for more data: ', req_open: 'Pending',
+    local_accts: 'This server is managed by the main server "{m}", but {n} accounts of its own are still here ({names}). They keep working, yet the main server neither sees nor bills them. Add users on the main server.',
+    local_del: 'Delete local accounts', q_local_del: n => `Delete ${n} local ${n === 1 ? 'account' : 'accounts'}?`, local_del_tip: 'Only this server\'s own accounts are deleted; the ones synced from the main server are not touched. Devices using their links disconnect at once.',
     q_revoke: 'Revoke this invite code?', revoke_tip: c => `${c} can no longer be used to sign up. Accounts already created stay.`, fb_del_tip: 'This cannot be undone.',
     q_remove: n => `Remove “${n}”?`, q_forget: n => `Stop waiting for “${n}”?`, q_reset_key: 'Change the join code?', q_restore: 'Restore from backup?',
     q_restart: 'Restart proxy services?', restart_tip: 'Connections in use drop for a few seconds, then reconnect by themselves.', restart_ok: 'Restart',
@@ -906,8 +910,24 @@ function renderUsersList() {
     h('div', {class: 'bulk-acts'}, bb('enable', 'play', 'enable'), bb('disable', 'pause', 'disable'), bb('extend', 'clock', 'b_extend'), bb('add_extra', 'plus', 'b_addextra'), bb('add_gb', 'plus', 'b_addgb'),
       bb('reset', 'refresh', 'b_reset'), bb('rotate', 'key', 'b_rotate'), bb('delete', 'x', 'del', 'danger')),
     h('button', {class: 'btn sm ghost', onclick: () => { S.sel.clear(); renderUsersList(); }}, t('clear_sel'))) : null;
-  body.replaceChildren(chips, ...[bulkBar].filter(Boolean),
+  body.replaceChildren(...[localNotice(us)].filter(Boolean), chips, ...[bulkBar].filter(Boolean),
     h('div', {class: 'panel'}, head, ...(rows.length ? rows : [h('div', {class: 'empty'}, us.length ? t('no_match') : t('no_users'))])));
+}
+// A server managed by a main server still has the accounts made on it before (the setup wizard's first user) and
+// any added here since. They work, but the main server neither sees nor bills them: say so, and offer to remove them.
+function localNotice(us) {
+  if (!S.data.node_master) return null;
+  const local = us.filter(u => !u.remote_id);
+  if (!local.length) return null;
+  const b = h('button', {class: 'btn sm danger'}, icon('x'), t('local_del'));
+  b.onclick = async () => {
+    if (!await confirmBox(t('q_local_del')(local.length), t('local_del_tip'), {danger: true, confirm: t('local_del')})) return;
+    b.disabled = true;
+    try { await api('users-bulk', {ids: local.map(u => u.id), action: 'delete', value: 0}); toast(t('saved')); await load(); drawUsers(); }
+    catch (e) { err(e); b.disabled = false; }
+  };
+  return h('div', {class: 'alert warn'}, icon('server'), h('div', {style: 'flex:1'},
+    t('local_accts').replace('{m}', S.data.node_master).replace('{n}', local.length).replace('{names}', local.slice(0, 5).map(u => u.name).join('、') + (local.length > 5 ? '…' : ''))), b);
 }
 function drawUsers() {
   if (S.view !== 'users' || !$('view')) return;
