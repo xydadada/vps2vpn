@@ -160,7 +160,9 @@ class Tween{constructor(el,format){this.el=el;this.format=format||(v=>String(Mat
  set(v){if(v==null||!isFinite(v)){this.to=null;this.v=null;this.el.textContent=this.format(null);return;}if(this.v==null){this.v=this.to=v;this.el.textContent=this.format(v);return;}this.from=this.v;this.to=v;this.t0=performance.now();Ticker.start();}
  tick(t){if(this.to==null||this.v===this.to)return false;const k=Math.min(1,(t-this.t0)/this.dur),e=1-Math.pow(1-k,3);this.v=k>=1?this.to:this.from+(this.to-this.from)*e;this.el.textContent=this.format(this.v);return k<1;}}
 
-function setupCanvas(cv){const r=cv.getBoundingClientRect(),dpr=Math.min(2,window.devicePixelRatio||1);const w=Math.max(1,Math.round(r.width*dpr)),hh=Math.max(1,Math.round(r.height*dpr));if(cv.width!==w||cv.height!==hh){cv.width=w;cv.height=hh;}const ctx=cv.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);return {ctx,w:r.width,h:r.height};}
+function measureCanvas(cv,rect){const r=rect||cv.getBoundingClientRect();if(r.width>0&&r.height>0)cv._sz={w:r.width,h:r.height};return {w:r.width,h:r.height};}
+function setupCanvas(cv){const r=(cv._sz&&cv._sz.w>0&&cv._sz.h>0)?cv._sz:measureCanvas(cv),dpr=Math.min(2,window.devicePixelRatio||1);const w=Math.max(1,Math.round(r.width*dpr)),hh=Math.max(1,Math.round(r.height*dpr));if(cv.width!==w||cv.height!==hh){cv.width=w;cv.height=hh;}const ctx=cv.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);return {ctx,w:r.width,h:r.height};}
+if(typeof window!=='undefined')window.addEventListener('resize',()=>{for(const c of document.querySelectorAll('canvas'))c._sz=null;Ticker.dirtyAll();});
 function niceStep(max,count){const raw=max/count,mag=Math.pow(10,Math.floor(Math.log10(raw||1))),n=raw/mag;return (n<=1?1:n<=2?2:n<=2.5?2.5:n<=5?5:10)*mag;}
 /* Monotone cubic through points in screen space: smooth, never overshoots. */
 function traceMonotone(ctx,p,move){const n=p.length;if(!n)return;if(move)ctx.moveTo(p[0][0],p[0][1]);else ctx.lineTo(p[0][0],p[0][1]);if(n<3){for(let i=1;i<n;i++)ctx.lineTo(p[i][0],p[i][1]);return;}
@@ -175,13 +177,13 @@ const Clock={offset:null,seen(serverT){const o=serverT-Date.now()/1000;if(this.o
    ~1.5 sample intervals so the newest segment is always already known (no jumps). */
 class LiveChart{
  constructor(el,o){this.el=el;this.o=Object.assign({span:180,delay:7.5,axis:true,series:[{key:'down',color:'down',fill:true},{key:'up',color:'up',fill:false}],min:0.2,pad:[10,8,18,8],head:true},o||{});
-  this.cv=h('canvas');el.append(this.cv);this.pts=[];this.ymax=null;this.last=0;this.dirty=true;
+  this.cv=h('canvas');el.append(this.cv);this.pts=[];this.ymax=null;this.last=0;this._lastDraw=0;this.dirty=true;
   if(this.o.tooltip!==false&&this.o.axis){this.tip=h('div',{class:'tip hide'});el.append(this.tip);el.addEventListener('pointermove',e=>{this.hover=e.offsetX;this.dirty=true;Ticker.start();});el.addEventListener('pointerleave',()=>{this.hover=null;this.tip.classList.add('hide');});}
-  this.ro=new ResizeObserver(()=>{this.dirty=true;Ticker.start();});this.ro.observe(el);Ticker.add(this);}
+  this.ro=new ResizeObserver(es=>{if(es&&es[0])measureCanvas(this.cv,es[0].contentRect);else this.cv._sz=null;this.dirty=true;Ticker.start();});this.ro.observe(el);Ticker.add(this);}
  destroy(){if(this.ro){this.ro.disconnect();this.ro=null;}Ticker.remove(this);}
  push(points){let changed=false;for(const p of points){const t=+p.t;if(!isFinite(t))continue;const i=this.pts.findIndex(q=>Math.abs(q.t-t)<1);if(i>=0){this.pts[i]=p;}else{this.pts.push(p);changed=true;}}if(changed)this.pts.sort((a,b)=>a.t-b.t);const cut=Clock.now()-this.o.span-this.o.delay-30;while(this.pts.length>2&&this.pts[1].t<cut)this.pts.shift();this.dirty=true;Ticker.start();}
  reset(){this.pts=[];this.ymax=null;this.dirty=true;}
- tick(t){const live=this.pts.length>1;if(!live&&!this.dirty)return false;this.dirty=false;this.draw(t);return live;}
+ tick(t){const rm=typeof window!=='undefined'&&window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;const live=!rm&&this.pts.length>1;if(!this.dirty){if(!live)return false;if(this.hover==null&&t-this._lastDraw<48)return true;}this.dirty=false;this._lastDraw=t;this.draw(t);return live;}
  draw(t){const P=Palette.v,{ctx,w,h}=setupCanvas(this.cv),[pt,pr,pb,pl]=this.o.pad;ctx.clearRect(0,0,w,h);const right=Clock.now()-this.o.delay,left=right-this.o.span;const X=tt=>pl+(w-pl-pr)*(tt-left)/(right-left);
   const vis=this.pts.filter((p,i,a)=>(p.t>=left&&p.t<=right)||(a[i+1]&&a[i+1].t>=left&&p.t<left)||(a[i-1]&&a[i-1].t<=right&&p.t>right));
   let target=this.o.min;for(const p of vis)for(const s of this.o.series)target=Math.max(target,p[s.key]||0);target*=1.18;
@@ -226,13 +228,15 @@ function dayWindow(today,n=30){
 class DayBars{
  constructor(el,o){this.el=el;this.o=Object.assign({pad:[12,6,22,6],days:null},o||{});this.cv=h('canvas');this.tip=h('div',{class:'tip hide'});el.append(this.cv,this.tip);this.data=[];this.hover=null;this.grow=0;this.dirty=true;
   el.addEventListener('pointermove',e=>{this.hover=e.offsetX;this.dirty=true;Ticker.start();});el.addEventListener('pointerleave',()=>{this.hover=null;this.tip.classList.add('hide');this.dirty=true;Ticker.start();});
-  this.ro=new ResizeObserver(()=>{this.dirty=true;Ticker.start();});this.ro.observe(el);Ticker.add(this);}
+  this.ro=new ResizeObserver(es=>{if(es&&es[0])measureCanvas(this.cv,es[0].contentRect);else this.cv._sz=null;this.dirty=true;Ticker.start();});this.ro.observe(el);Ticker.add(this);}
  destroy(){if(this.ro){this.ro.disconnect();this.ro=null;}Ticker.remove(this);}
  set(rows,days){this.data=rows||[];this.days=days||null;this.t0=performance.now();this.dirty=true;Ticker.start();}
  tick(t){const k=this.t0?Math.min(1,(t-this.t0)/700):1;if(!this.dirty&&k>=1)return false;this.dirty=false;this.draw(1-Math.pow(1-k,3));return k<1;}
- draw(k){const P=Palette.v,{ctx,w,h}=setupCanvas(this.cv),[pt,pr,pb,pl]=this.o.pad;ctx.clearRect(0,0,w,h);const rows=this.days?this.days.map(d=>this.data.find(r=>r.day===d)||{day:d,upload:0,download:0}):this.data;
+ draw(k){const P=Palette.v,{ctx,w,h}=setupCanvas(this.cv),[pt,pr,pb,pl]=this.o.pad;ctx.clearRect(0,0,w,h);let rows=this.data;if(this.days){const byDay=new Map();for(const r of this.data)byDay.set(r.day,r);rows=this.days.map(d=>byDay.get(d)||{day:d,upload:0,download:0});}
   if(!rows.length){ctx.fillStyle=P.muted;ctx.font='12px sans-serif';ctx.textAlign='center';ctx.fillText(KT.no_usage,w/2,h/2);ctx.textAlign='left';return;}
   const max=Math.max(1,...rows.map(r=>r.upload+r.download))*1.1,n=rows.length,slot=(w-pl-pr)/n,bw=Math.max(2,Math.min(26,slot*.62));
+  const step=niceStep(max,3);ctx.font='10px '+Palette.mono;ctx.textBaseline='bottom';ctx.textAlign='left';
+  for(let v=step;v<max*.96;v+=step){const gy=Math.round(h-pb-(h-pt-pb)*v/max)+.5;ctx.strokeStyle=alpha(P.line||'#888',.85);ctx.setLineDash([3,5]);ctx.beginPath();ctx.moveTo(pl,gy);ctx.lineTo(w-pr,gy);ctx.stroke();ctx.setLineDash([]);ctx.fillStyle=P.muted;ctx.fillText(fmt.bytes(v),pl+2,gy-2);}
   ctx.strokeStyle=P.line;ctx.beginPath();ctx.moveTo(pl,h-pb+.5);ctx.lineTo(w-pr,h-pb+.5);ctx.stroke();
   let hi=-1;if(this.hover!=null)hi=Math.max(0,Math.min(n-1,Math.floor((this.hover-pl)/slot)));
   rows.forEach((r,i)=>{const x=pl+slot*i+(slot-bw)/2,H=h-pt-pb,dh=H*r.download/max*k,uh=H*r.upload/max*k,y0=h-pb;const dim=hi>=0&&hi!==i;
@@ -242,7 +246,7 @@ class DayBars{
 function rr(ctx,x,y,w,h,r){if(h<=0)return;r=Math.min(r,h,w/2);ctx.beginPath();ctx.moveTo(x,y+h);ctx.lineTo(x,y+r);ctx.quadraticCurveTo(x,y,x+r,y);ctx.lineTo(x+w-r,y);ctx.quadraticCurveTo(x+w,y,x+w,y+r);ctx.lineTo(x+w,y+h);ctx.closePath();ctx.fill();}
 
 /* Progress ring (canvas), animates between values. */
-class Ring{constructor(el,o){this.el=el;this.o=Object.assign({width:12},o||{});this.cv=h('canvas');el.append(this.cv);this.v=0;this.to=0;this.from=0;this.t0=0;this.color='down';this.dirty=true;this.ro=new ResizeObserver(()=>{this.dirty=true;Ticker.start();});this.ro.observe(el);Ticker.add(this);}
+class Ring{constructor(el,o){this.el=el;this.o=Object.assign({width:12},o||{});this.cv=h('canvas');el.append(this.cv);this.v=0;this.to=0;this.from=0;this.t0=0;this.color='down';this.dirty=true;this.ro=new ResizeObserver(es=>{if(es&&es[0])measureCanvas(this.cv,es[0].contentRect);else this.cv._sz=null;this.dirty=true;Ticker.start();});this.ro.observe(el);Ticker.add(this);}
  destroy(){if(this.ro){this.ro.disconnect();this.ro=null;}Ticker.remove(this);}
  set(v,color){this.from=this.v;this.to=Math.max(0,Math.min(1,v));this.color=color||'down';this.t0=performance.now();this.dirty=true;Ticker.start();}
  tick(t){const k=Math.min(1,(t-this.t0)/900);if(!this.dirty&&k>=1)return false;this.dirty=false;this.v=this.from+(this.to-this.from)*(1-Math.pow(1-k,3));const P=Palette.v,{ctx,w,h}=setupCanvas(this.cv),r=Math.min(w,h)/2-this.o.width/2-2,cx=w/2,cy=h/2;ctx.clearRect(0,0,w,h);ctx.lineCap='round';ctx.lineWidth=this.o.width;ctx.strokeStyle=P['panel-3'];ctx.beginPath();ctx.arc(cx,cy,r,0,7);ctx.stroke();

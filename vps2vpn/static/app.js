@@ -152,6 +152,7 @@ const T = {
     q_revoke: '撤销这个邀请码？', revoke_tip: c => `撤销后，${c} 不能再用来注册；已经注册的账号不受影响。`, fb_del_tip: '删除后不能恢复。',
     q_remove: n => `移除「${n}」？`, q_forget: n => `不再等待「${n}」？`, q_reset_key: '更换加入码？', q_restore: '从备份恢复？',
     q_restart: '重启代理服务？', restart_tip: '使用中的连接会断开几秒，之后自动重新连接。', restart_ok: '重启',
+    clear_filter: '清除筛选', reveal: '显示', hide_secret: '隐藏',
     brand_sub: '自建 VPN', console: '管理面板', live_pill: '实时'
   },
   en: {
@@ -305,6 +306,7 @@ const T = {
     q_revoke: 'Revoke this invite code?', revoke_tip: c => `${c} can no longer be used to sign up. Accounts already created stay.`, fb_del_tip: 'This cannot be undone.',
     q_remove: n => `Remove “${n}”?`, q_forget: n => `Stop waiting for “${n}”?`, q_reset_key: 'Change the join code?', q_restore: 'Restore from backup?',
     q_restart: 'Restart proxy services?', restart_tip: 'Connections in use drop for a few seconds, then reconnect by themselves.', restart_ok: 'Restart',
+    clear_filter: 'Clear filters', reveal: 'Show', hide_secret: 'Hide',
     brand_sub: 'Self-hosted VPN', console: 'Admin console', live_pill: 'Live'
   }
 };
@@ -315,7 +317,7 @@ const tn = (k, n) => (n === 1 && T[L] && T[L][k + '_1']) || t(k);
 // protocol names as the rest of the panel writes them (the server reports its internal ids)
 const PROTO = {reality: 'VLESS + REALITY', vless: 'VLESS + REALITY', hy2: 'Hysteria 2', hysteria2: 'Hysteria 2', tuic: 'TUIC v5'};
 const protoNames = list => [...new Set((list || []).map(p => PROTO[p] || p))];
-const S = {view: 'home', data: null, days: [], daysToday: null, timer: null, charts: {}, q: '', f: 'all', sort: 'id', sel: new Set(), sys: [], sysAt: 0, viewSeq: 0, pageSeq: 0, drawerSeq: 0, refreshSeq: 0, loadSeq: 0, daysSeq: 0, sysSeq: 0, sessionSeq: 0, refreshing: false};
+const S = {view: 'home', data: null, days: [], daysToday: null, daysAt: 0, usersSig: '', timer: null, charts: {}, q: '', f: 'all', sort: 'id', sel: new Set(), sys: [], sysAt: 0, viewSeq: 0, pageSeq: 0, drawerSeq: 0, refreshSeq: 0, loadSeq: 0, daysSeq: 0, sysSeq: 0, sessionSeq: 0, refreshing: false, visBound: false};
 const GB = 1073741824;
 
 function setLang(l) {
@@ -534,15 +536,22 @@ async function load() {
   Clock.seen(S.data.health.time || Date.now() / 1000);
   return S.data;
 }
-async function loadDays() {
+async function loadDays(force) {
+  if (!force && S.daysAt && Date.now() - S.daysAt < 60000) return;
   const seq = ++S.daysSeq;
-  try { const r = await api('traffic?days=30'); if (seq === S.daysSeq) { S.days = r.days || []; S.daysToday = r.today || null; } }
+  try { const r = await api('traffic?days=30'); if (seq === S.daysSeq) { S.days = r.days || []; S.daysToday = r.today || null; S.daysAt = Date.now(); } }
   catch (e) { if (seq === S.daysSeq) { S.days = []; S.daysToday = null; } }
+}
+
+function schedulePoll() {
+  clearInterval(S.timer);
+  const ms = S.view === 'home' ? 5000 : 30000;
+  S.timer = setInterval(() => { if (!document.hidden) refresh(false); }, ms);
 }
 
 async function renderShell() {
   const session = ++S.sessionSeq;
-  await Promise.all([load(), loadDays()]);
+  await Promise.all([load(), loadDays(true)]);
   if (session !== S.sessionSeq) return;
   const doLogout = async btn => { btn.disabled = true; try { await api('logout', {}); location.reload(); } catch (e) { err(e); btn.disabled = false; } };
   const nav = v => h('button', {class: 'nav-item', 'data-view': v[0], onclick: () => go(v[0])}, icon(v[1]), t(v[2]), badge(v[0]));
@@ -573,7 +582,22 @@ async function renderShell() {
   Theme.mount();
   if (!S.escBound) {
     S.escBound = true;
-    document.addEventListener('keydown', e => { if (e.key === 'Escape' && !document.querySelector('dialog.modal[open]')) closeDrawer(); });
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !document.querySelector('dialog.modal[open]')) { closeDrawer(); return; }
+      if (e.key === '/' && S.view === 'users' && !document.querySelector('dialog.modal[open]') &&
+          !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || '')) {
+        const box = $('uSearch');
+        if (box) { e.preventDefault(); box.focus(); box.select(); }
+      }
+    });
+  }
+  if (!S.visBound && typeof document.addEventListener === 'function') {
+    S.visBound = true;
+    let hiddenAt = 0;
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) hiddenAt = Date.now();
+      else if (hiddenAt && Date.now() - hiddenAt > 5000 && $('view')) refresh(false);
+    });
   }
   // the page in the address (#users): a reload or a shared link opens it, and Back returns to the last page
   const hv = location.hash.slice(1);
@@ -593,8 +617,7 @@ async function renderShell() {
     });
   }
   go(S.view, 'replace');
-  clearInterval(S.timer);
-  S.timer = setInterval(() => { if (!document.hidden) refresh(false); }, 5000);
+  schedulePoll();
 }
 
 function go(v, how) {
@@ -610,6 +633,7 @@ function go(v, how) {
   $('viewTitle').textContent = t(vv[2]); $('viewKicker').textContent = t('k_' + v);
   S.charts = {};
   S.fresh = true; setTimeout(() => { S.fresh = false; }, 400);     // only a page change fades in, not a refresh
+  if (S.data) schedulePoll();
   ({home: drawHome, users: drawUsers, members: drawMembers, feedback: drawFeedback, servers: drawServers, monitor: drawMonitor, settings: drawSettings, system: drawSystem})[v]();
 }
 
@@ -621,7 +645,7 @@ async function refresh(manual) {
     const si = $('syncInfo'); if (si) si.textContent = t('syncing');
     await load();
     if (seq !== S.refreshSeq) return;
-    if (manual || S.view === 'home') await loadDays();
+    if (manual || S.view === 'home') await loadDays(manual);
     if (seq !== S.refreshSeq) return;
     const lp = $('livePill'), si2 = $('syncInfo');
     if (lp) lp.classList.remove('stale');
@@ -678,7 +702,7 @@ class HistChart {
     this.pts = []; this.hover = null; this.dirty = true;
     el.addEventListener('pointermove', e => { this.hover = e.offsetX; this.dirty = true; Ticker.start(); });
     el.addEventListener('pointerleave', () => { this.hover = null; this.tip.classList.add('hide'); this.dirty = true; Ticker.start(); });
-    this.ro = new ResizeObserver(() => { this.dirty = true; Ticker.start(); }); this.ro.observe(el); Ticker.add(this);
+    this.ro = new ResizeObserver(es => { if (es && es[0]) measureCanvas(this.cv, es[0].contentRect); else this.cv._sz = null; this.dirty = true; Ticker.start(); }); this.ro.observe(el); Ticker.add(this);
   }
   destroy() { if (this.ro) { this.ro.disconnect(); this.ro = null; } Ticker.remove(this); }
   set(pts) { this.pts = pts; this.dirty = true; Ticker.start(); }
@@ -888,6 +912,14 @@ function renderUsersList() {
   for (const id of [...S.sel]) if (!us.some(u => u.id === id)) S.sel.delete(id);
   const found = us.filter(u => !q || u.name.toLowerCase().includes(q) || (u.note || '').toLowerCase().includes(q));
   const list = found.filter(FILTERS[S.f] || FILTERS.all).sort(SORTS[S.sort] || SORTS.id);
+  const sig = JSON.stringify([L, S.data.node_master || '', S.q, S.f, S.sort, us.length,
+    [...S.sel].sort((a, b) => a - b),
+    list.map(u => [u.id, u.name, u.note || '', u.enabled ? 1 : 0, u.disabled_reason || '', u.used_up, u.used_down,
+      u.quota_gb, u.quota_eff, u.expire_at, u.expire_day || '', u.expire_after_days || 0, u.reset_day || 0,
+      u.max_ips || 0, u.limit_mbps || 0, u.throttled ? 1 : 0, u.remote_id || '', u.last_seen || 0,
+      u.online ? (u.online.devices != null ? u.online.devices : u.online.ips.length) + ':' + (u.online.protocols || []).join(',') : ''])]);
+  if (body.dataset.sig === sig && body.childElementCount) return;
+  body.dataset.sig = sig;
   const chips = h('div', {class: 'chips'}, Object.keys(FILTERS).map(k => {
     const n = found.filter(FILTERS[k]).length;
     return k !== 'all' && !n && S.f !== k ? null : h('button', {class: 'filter-chip', 'aria-pressed': String(S.f === k), onclick: () => { S.f = k; renderUsersList(); }}, t('f_' + k), h('span', {class: 'n'}, n));
@@ -906,13 +938,14 @@ function renderUsersList() {
       h('div', {class: 'who'}, h('span', {class: 'ava', style: 'background:' + AVA[u.id % AVA.length]}, (u.name[0] || '?').toUpperCase()),
         h('div', {style: 'min-width:0'}, h('b', null, u.online ? h('span', {class: 'on-dot', title: t('online_now')}) : null, u.name),
           h('small', null, u.online ? t('online_now') + (dev ? ' · ' + dev + (u.max_ips ? '/' + u.max_ips : '') + ' ' + tn('devices', dev) : '') + ' · ' + protoNames(u.online.protocols).join(' / ')
-            : noteText(u.note) || (u.last_seen ? t('last_seen') + ' ' + fmt.ago(u.last_seen) : '—')))),
+            : noteText(u.note) || (u.last_seen ? t('last_seen') + ' ' + fmt.ago(u.last_seen) : '—')),
+          h('div', {class: 'mob-exp' + (FILTERS.soon(u) ? ' warn' : '')}, t('expires') + ': ' + expText(u)))),
       h('div', {class: 'c-use'}, usageBar(u)),
-      h('div', {class: 'c-exp'}, h('span', {class: 'num', style: FILTERS.soon(u) ? 'color:var(--warn);font-weight:600' : null}, expText(u)), u.reset_day || u.max_ips ? h('div', {class: 'cell-sub'},
+      h('div', {class: 'c-exp'}, h('span', {class: u.expire_at || u.expire_after_days ? 'num' : null, style: FILTERS.soon(u) ? 'color:var(--warn);font-weight:600' : null}, expText(u)), u.reset_day || u.max_ips ? h('div', {class: 'cell-sub'},
         [u.reset_day ? t('reset_on').replace('{d}', u.reset_day) : '', u.max_ips ? t('dev_limit') + ' ' + u.max_ips : ''].filter(Boolean).join(' · ')) : null,
         u.limit_mbps ? h('div', {class: 'cell-sub'}, (u.throttled ? t('slowed') : t('limited_now')) + ' ' + u.limit_mbps + ' Mbps') : null),
       h('div', {class: 'c-state'}, userState(u)),
-      h('div', {class: 'row-acts c-acts'}, h('button', {class: 'btn sm primary', onclick: () => openUser(u.id)}, icon('link'), t('share')),
+      h('div', {class: 'row-acts c-acts'}, h('button', {class: 'btn sm soft', onclick: () => openUser(u.id)}, icon('link'), t('share')),
         h('button', {class: 'btn sm icon', title: t('edit'), onclick: () => editUser(u)}, icon('edit'))));
   });
   const bb = (a, ic, k, cls) => h('button', {class: 'btn sm' + (cls ? ' ' + cls : ''), onclick: () => bulk(a)}, icon(ic), t(k));
@@ -920,8 +953,13 @@ function renderUsersList() {
     h('div', {class: 'bulk-acts'}, bb('enable', 'play', 'enable'), bb('disable', 'pause', 'disable'), bb('extend', 'clock', 'b_extend'), bb('add_extra', 'plus', 'b_addextra'), bb('add_gb', 'plus', 'b_addgb'),
       bb('reset', 'refresh', 'b_reset'), bb('rotate', 'key', 'b_rotate'), bb('delete', 'x', 'del', 'danger')),
     h('button', {class: 'btn sm ghost', onclick: () => { S.sel.clear(); renderUsersList(); }}, t('clear_sel'))) : null;
+  const clearBtn = (S.q || S.f !== 'all') ? h('button', {class: 'btn sm', style: 'margin-top:8px', onclick: () => {
+    S.q = ''; S.f = 'all'; const sEl = $('uSearch'); if (sEl) sEl.value = ''; renderUsersList();
+  }}, t('clear_filter')) : null;
+  const emptyBox = us.length ? h('div', {class: 'empty-state', style: 'padding:28px 16px'}, h('p', null, t('no_match')), clearBtn)
+    : h('div', {class: 'empty'}, t('no_users'));
   body.replaceChildren(...[localNotice(us)].filter(Boolean), chips, ...[bulkBar].filter(Boolean),
-    h('div', {class: 'panel'}, head, ...(rows.length ? rows : [h('div', {class: 'empty'}, us.length ? t('no_match') : t('no_users'))])));
+    h('div', {class: 'panel'}, head, ...(rows.length ? rows : [emptyBox])));
 }
 // A server managed by a main server still has the accounts made on it before (the setup wizard's first user) and
 // any added here since. They work, but the main server neither sees nor bills them: say so, and offer to remove them.
@@ -1411,8 +1449,16 @@ async function drawServers() {
         h('div', {class: 'mini-stats'}, h('div', null, h('small', null, '↓ ' + t('down')), h('b', null, fmt.bytes(sm.tx || 0))), h('div', null, h('small', null, '↑ ' + t('up_')), h('b', null, fmt.bytes(sm.rx || 0)))),
         h('div', {class: 'form-grid'}, field(t('cap'), capIn), field(t('cap_day'), dayIn)),
         h('div', null, h('button', {class: 'btn', onclick: () => saveSettings({server_cap_gb: numOrNull(capIn.value), server_reset_day: numOrNull(dayIn.value)}, redraw)}, icon('check'), t('save')))))),
-      panel(t('join_code'), null, null, tip(t('join_tip')), h('div', {class: 'stack'}, h('div', {class: 'creds', style: 'max-height:90px;overflow:auto'}, sv.join_code),
-        h('div', {class: 'act-grid'}, h('button', {class: 'btn primary', onclick: () => copyText(sv.join_code, t('join_code'))}, icon('copy'), t('copy_btn')), resetKeyBtn))))));
+      (() => {
+        const codeBox = h('div', {class: 'creds masked', style: 'max-height:90px;overflow:auto'}, sv.join_code);
+        const toggleBtn = h('button', {class: 'btn sm ghost'}, t('reveal'));
+        toggleBtn.onclick = () => {
+          const masked = codeBox.classList.toggle('masked');
+          toggleBtn.textContent = t(masked ? 'reveal' : 'hide_secret');
+        };
+        return panel(t('join_code'), null, toggleBtn, tip(t('join_tip')), h('div', {class: 'stack'}, codeBox,
+          h('div', {class: 'act-grid'}, h('button', {class: 'btn primary', onclick: () => copyText(sv.join_code, t('join_code'))}, icon('copy'), t('copy_btn')), resetKeyBtn)));
+      })())));
   const renewIn = h('input', {type: 'date', value: s.vps_renew_at || ''}), noteIn = h('input', {type: 'text', maxlength: '40', value: s.vps_renew_note || ''});
   const left = S.data.renew_days;
   view.firstChild.append(panel(t('renew'), left != null ? t('renew_left')(left) : null, null, tip(t('renew_tip')), h('div', {class: 'stack'},
