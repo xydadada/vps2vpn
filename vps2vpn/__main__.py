@@ -25,6 +25,19 @@ def free_port():
              'set one with V2V_PANEL_PORT')
 
 
+def older_than(version, than):
+    """'0.2.56' < (0, 2, 57); False for '' or anything that is not a version (a fresh install, a dev build)."""
+    m = re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)\S*', (version or '').strip())
+    return bool(m) and tuple(int(x) for x in m.groups()) < than
+
+
+def keep_node_names(s, from_version):
+    """Flags in server names came with 0.2.57. A server set up before keeps its node names: Clash apps remember the
+    picked node by name and would fall back to the default one. The owner can turn flags on in the panel."""
+    if s['setup_done'] and older_than(from_version, (0, 2, 57)) and not db.stored('sub_flags'):
+        db.set_settings(sub_flags=False)
+
+
 def panel_url(s, setup=False):
     host = s['domain'] or s['public_host'] or '<server-ip>'
     h = '[%s]' % host if ':' in host else host
@@ -55,14 +68,13 @@ def cmd_init(a):
         if ip and not db.settings()['public_host']:
             db.set_settings(public_host=ip)
         s = certs.ensure_self_signed_saved()
+    keep_node_names(s, getattr(a, 'from_version', ''))
     if not s['setup_done'] and not web.setup_token():
         paths.write_atomic(web.SETUP_TOKEN_FILE, secure.token(16), 0o600)
     warnings = []
     if not s['setup_done']:
         best, _ = system.best_target()
-        # flags in server names: on for new servers only. Existing ones keep their names, because Clash apps
-        # remember the picked node by name and would fall back to the default one after the upgrade.
-        db.set_settings(reality_target=best, sub_flags=True)
+        db.set_settings(reality_target=best)
         warnings += pick_ports(db.settings())
     elif not os.path.exists(paths.TUIC_CONFIG):     # upgrade from a version without TUIC
         warnings += pick_ports(db.settings(), keys=(('tuic_port', 'udp'),))
@@ -356,6 +368,7 @@ def main(argv=None):
     x.add_argument('--port', type=int, default=0)
     x.add_argument('--acme', action='store_true', help='try a Let\'s Encrypt certificate right away')
     x.add_argument('--auto', action='store_true', help='finish setup without the web wizard and print the login')
+    x.add_argument('--from', dest='from_version', default='', help='the version this upgrade replaces (install.sh)')
     x.set_defaults(fn=cmd_init)
     x = sub.add_parser('serve', help='run the panel')
     x.add_argument('--port', type=int, default=0)

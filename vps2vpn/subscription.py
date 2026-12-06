@@ -49,8 +49,8 @@ def flagged(s, name, country):
     """A server's name with its country's flag in front, as most subscriptions show it, so that several servers
     with similar names ("新加坡", "新加坡2") are told apart at a glance in any app. The country is where the server
     itself measured its address to be (aicheck). A name that already holds a flag keeps it (the owner's own
-    choice wins). Setting "sub_flags": on for new installs, off for servers that existed before (names unchanged)."""
-    if not s.get('sub_flags') or _FLAG_RE.search(name):
+    choice wins). Setting "sub_flags": on, except on servers set up before 0.2.57 (their node names stay)."""
+    if not s.get('sub_flags', True) or _FLAG_RE.search(name):
         return name
     f = flag(country)
     return '%s %s' % (f, name) if f else name

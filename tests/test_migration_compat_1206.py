@@ -35,14 +35,13 @@ class Flags(_SubBase):
 
     def test_flagged_keeps_the_owners_choice(self):
         s = {'sub_flags': True}
-        self.assertEqual(subscription.flagged({}, '新加坡', 'SG'), '新加坡')          # off unless set (old servers)
+        self.assertEqual(subscription.flagged({}, '新加坡', 'SG'), SG + ' 新加坡')    # on by default
         self.assertEqual(subscription.flagged(s, '新加坡', 'SG'), SG + ' 新加坡')
         self.assertEqual(subscription.flagged(s, US + ' 美国', 'SG'), US + ' 美国')      # already has one
         self.assertEqual(subscription.flagged(s, '新加坡', ''), '新加坡')
         self.assertEqual(subscription.flagged({'sub_flags': False}, '新加坡', 'SG'), '新加坡')
 
     def test_names_in_every_format(self):
-        db.set_settings(sub_flags=True)
         with unittest.mock.patch.object(subscription, 'own_country', return_value='SG'):
             s, u = self._two_servers('新加坡', '新加坡2')
             servers = db.settings()['servers']
@@ -68,6 +67,39 @@ class Flags(_SubBase):
             info.pop('country')
         self.assertNotIn('country', info)
         self.assertEqual(subscription.flagged({}, 'X', 'Singapore'), 'X')
+
+
+class OldServersKeepTheirNames(tu.Base):
+    def test_older_than(self):
+        self.assertTrue(cli.older_than('0.2.56', (0, 2, 57)))
+        self.assertTrue(cli.older_than('v0.2.9', (0, 2, 57)))
+        for v in ('0.2.57', '0.2.58', '1.0.0', '', 'unknown', None):
+            self.assertFalse(cli.older_than(v, (0, 2, 57)), v)
+
+    def test_upgrade_from_before_flags_keeps_names(self):
+        db.set_settings(setup_done=True)
+        cli.keep_node_names(db.settings(), '')              # a reinstall of an unknown version: unchanged
+        cli.keep_node_names(db.settings(), '0.2.57')        # already had flags: unchanged
+        self.assertFalse(db.stored('sub_flags'))
+        self.assertTrue(db.settings()['sub_flags'])
+        cli.keep_node_names(db.settings(), '0.2.55')
+        self.assertFalse(db.settings()['sub_flags'])
+        db.set_settings(sub_flags=True)                     # the owner turned them on: a later upgrade keeps that
+        cli.keep_node_names(db.settings(), '0.2.55')
+        self.assertTrue(db.settings()['sub_flags'])
+
+    def test_new_install_gets_flags(self):
+        cli.keep_node_names(db.settings(), '0.2.55')        # setup not done yet: a fresh install
+        self.assertTrue(db.settings()['sub_flags'])
+
+    def test_old_backup_keeps_names(self):
+        data = db.export_all()
+        data['settings'].pop('sub_flags')
+        db.import_all(data)
+        self.assertFalse(db.settings()['sub_flags'])
+        data['settings']['sub_flags'] = True
+        db.import_all(data)
+        self.assertTrue(db.settings()['sub_flags'])
 
 
 class ServerList(_SubBase):

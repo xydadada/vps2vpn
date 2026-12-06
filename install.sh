@@ -948,7 +948,7 @@ do_install() {
   local json setup_done
   local auto=""; [ "${V2V_AUTO:-}" = 1 ] && auto="--auto"
   local inputs_before; inputs_before=$(core_inputs) || inputs_before=""
-  if ! json=$(PYTHONPATH="$LIB/app" "$PY" -m vps2vpn init --acme $auto $port | tail -1) || [ -z "$json" ]; then
+  if ! json=$(PYTHONPATH="$LIB/app" "$PY" -m vps2vpn init --acme $auto $port --from "$PREV_VERSION" | tail -1) || [ -z "$json" ]; then
     if [ -d "$LIB/app/vps2vpn.old" ]; then          # an upgrade failed during init: put the previous version back
       if restore_previous_app; then
         die "the new version failed to initialize, so the previous version was restored${SNAPSHOT:+ (the database was not changed back; to roll it back as well: sudo bash $SNAPSHOT/restore.sh)}"

@@ -1,12 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Servers set up before 0.2.57 keep their node names when they upgrade: flags in server names (new in 0.2.57) stay off there, because Clash apps (FlClash, Clash Verge...) remember the picked node by its name and would fall back to the default node. The owner can turn them on under Settings > Routing. The same holds for a backup from before 0.2.57 restored on a new server. New servers and servers already on 0.2.57 keep flags on.
+  0.2.57 之前装的服务器升级后节点名不变：服务器名前的国旗（0.2.57 新增）在这些服务器上默认关，因为 FlClash、Clash Verge 等按名字记住选中的节点，名字一变就跳回默认节点。管理员可以在「分流」设置里打开。在新服务器上恢复 0.2.57 之前的备份也一样。新装的服务器和已经是 0.2.57 的服务器仍然默认打开。
+
 ## 0.2.57
 
 0.2.56 was prepared but never tagged, so this is the first release since 0.2.55 and carries both sections: what is new since 0.2.56 was written up (below) and the 0.2.56 section after it (panel upgrades, Fix buttons, measured clock). A server on 0.2.55 or older upgrades once with the install command; from 0.2.57 on, upgrades can be done from the panel.
 0.2.56 准备好了但没有单独发布，所以这是 0.2.55 之后的第一个正式版，包含下面两部分：0.2.56 写好之后新增的内容，以及后面 0.2.56 一节（面板一键升级、自动修复、时间实测）。0.2.55 及更早的服务器要运行一次安装命令升级，从 0.2.57 起就可以在面板里升级。
 
 - **Lessons from moving an older panel's users onto vps2vpn (2026-12-05).**
-  - New servers put their country's flag in front of server names (where the server measured its own address to be), so "新加坡" and "新加坡2" are told apart at a glance in any app. Servers installed before keep their names (Clash apps remember the picked node by name) and can turn flags on in Settings > Routing. A name that already has a flag keeps it.
+  - Server names get their country's flag in front (where the server measured its own address to be), so "新加坡" and "新加坡2" are told apart at a glance in any app. A name that already has a flag keeps it; Settings > Routing can turn flags off.
   - New setting: with several servers, "Proxy" can list the servers only instead of every line of every server too (a short list in plain Clash / FlClash, like most subscriptions). Off by default, because the vps2vpn app marks single lines in that list.
   - New setting: "Auto" may also move to a server with a higher rate, after every cheaper one is down. Off by default.
   - A server's own group now picks its line by measurement (url-test with the usual tolerance) also without IPv6 copies: a fallback group kept members on Hysteria 2 while their network only slowed UDP down. "TCP first" still keeps the owner's order.
@@ -16,7 +21,7 @@
   - For a day after a server is added or removed, subscriptions ask apps to refresh hourly (Profile-Update-Interval), so plain apps show the new server within the hour instead of up to 12 hours later.
   - `vps2vpn add-server <join code> [--name] [--rate] [--via 127.0.0.1:PORT]` joins a server from the command line. `--via` reaches it through an SSH forward on this machine, so its panel port needs no opening in a cloud firewall.
   **从旧面板把用户迁到 vps2vpn 时发现的问题（2026-12-05）。**
-  - 新装的服务器在服务器名前面加国旗（按服务器自己测到的所在国家），「新加坡」「新加坡2」在任何软件里都一眼分得清。以前装的服务器名字不变（Clash 类软件按名字记住选中的节点），可以在「分流」设置里打开。名字里已经有国旗的不再加。
+  - 服务器名前面自动加国旗（按服务器自己测到的所在国家），「新加坡」「新加坡2」在任何软件里都一眼分得清。名字里已经有国旗的不再加；「分流」设置里可以关掉。
   - 新设置：多台服务器时，「节点选择」可以只列出各台服务器，不再把每台的每个节点都列一遍（普通 Clash / FlClash 里列表短得多，和多数订阅一样）。默认关，因为 vps2vpn 客户端会在这个列表里标出单个节点的推荐和状态。
   - 新设置：低倍率服务器都连不上时，「自动选择」也可以换到高倍率服务器。默认关。
   - 每台服务器自己的分组，没有 IPv6 节点时也改成按测速挑（url-test，带容差）：以前的 fallback 在网络只把 UDP 限速时，会一直停在 Hysteria 2 上。开了「TCP 优先」的仍按管理员的顺序。

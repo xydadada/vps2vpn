@@ -229,7 +229,8 @@ DEFAULTS = {
     'tune_network': True,
     'ipv6_nodes': False,        # also list IPv6 entries (when the server has public IPv6)
     'tcp_first': False,         # line order in subscriptions: Reality (TCP) before Hysteria 2 / TUIC (UDP)
-    'sub_flags': False,         # a country flag in front of each server's name (new installs: on, see cmd_init)
+    'sub_flags': True,          # a country flag in front of each server's name (off for servers set up before 0.2.57:
+                                # cmd_init --from, import_all; Clash apps remember the picked node by its name)
     'sub_compact': False,       # several servers: "Proxy" lists the servers only, not every line of each as well
     'auto_all_rates': False,    # "Auto" may also fail over to servers costing more (after the cheaper ones)
     'time_zone': '',            # monthly resets follow this ("UTC+8", "Asia/Shanghai"); '' = the server's clock
@@ -370,6 +371,11 @@ def transaction():
             raise
         finally:
             _tx_depth -= 1
+
+
+def stored(key):
+    """Whether this setting was ever saved (settings() fills in the default for one that was not)."""
+    return bool(q('SELECT 1 FROM settings WHERE key=?', (key,)))
 
 
 def q(sql, args=()):
@@ -1245,6 +1251,8 @@ def import_all(data):
     if not isinstance(data.get('settings'), dict) or not isinstance(data.get('users'), list):
         raise ValueError('not a vps2vpn backup file')
     keep = {k: v for k, v in data['settings'].items() if k in DEFAULTS}
+    if 'sub_flags' not in data['settings']:
+        keep['sub_flags'] = False       # a backup from before flags existed: its node names stay as they were
     # A node's unconfirmed last counts are kept (#304): the accounts they came from are gone, so nothing else
     # holds them. Each is tagged with the main server it served (only that one is sent it), and a main server
     # remembers the ids it billed for longer than a node keeps them, so one it already billed is not billed again.
