@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Feedback has its own page.** Members' feedback sat at the top of "Members & invites", mixed with invite codes and quota requests. It is now "Feedback" in the sidebar with its own count; open items come first. The Members badge counts only quota requests.
+  **「用户反馈」单独一页。** 会员的反馈以前挤在「会员与邀请」最上面，和邀请码、流量申请混在一起。现在侧栏有单独的「用户反馈」，有自己的待处理数，待处理的排在前面；「会员与邀请」的数字只算流量申请。
 - **User details: "Add data" and "Extend".** To give one person more data this month the owner had to raise the plan for good or reset the usage (which also dropped this period's top-up). "Add data" adds GB for the current period only, like an approved request, and switches an account paused for its quota back on once it covers what was used; "Extend" adds days. A request waiting for that person shows at the top of their details with Approve and Decline. The bulk bar has "Add data" too.
   **用户详情里的「本期加流量」和「延期」。** 以前想给某个人这个月多一点流量，只能永久改套餐，或者清零流量（还会把这期已批的加量一起抹掉）。现在「本期加流量」和批准申请一样只管这一期，够用时会把因流量用完而停用的账号恢复；「延期」直接往后加天数。这个人有待批的流量申请时，详情顶部直接显示，可以当场批准或拒绝。批量操作也有「本期加流量」。
 - **Approve requests from Telegram.** The alert for a request now has the member's reason, how much they used, and Approve / Decline buttons (only for the owner's own chat; a second press changes nothing).
