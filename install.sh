@@ -71,11 +71,14 @@ need_root() {
   [ "$(uname -s)" = Linux ] || die "Linux only"
   command -v systemctl >/dev/null || die "this system has no systemd (Alpine, OpenVZ/LXC templates without systemd are not supported).
   这个系统没有 systemd，装不了。请在云服务商控制台把系统重装成 Debian 12 或 Ubuntu 22.04 / 24.04 再装。"
+  os_supported
+}
+
+need_running_systemd() {  # install only: uninstall tolerates a systemd that is not running
   # systemctl alone is not enough: a container started without an init (docker run, WSL without systemd) has the
   # command but no running systemd, and every unit step later fails with "System has not been booted with systemd"
   [ -d "$SYSTEMD_RUN_DIR" ] || die "systemd is installed but is not running here (a container or WSL started without it).
   这个系统里 systemd 没有在运行（容器或 WSL 没用 systemd 启动），装不了。请用正常启动的 VPS（Debian 12 或 Ubuntu 22.04 / 24.04）。"
-  os_supported
 }
 
 os_supported() {  # stop early, in plain words, on a release whose packages are gone or far too old
@@ -174,7 +177,11 @@ EOF
     local pac=(python "${pkgs[@]:1}")       # Arch calls python3 "python"
     # -Syu, not -Sy: new packages built against a refreshed database next to old libraries is the "partial
     # upgrade" Arch does not support (python can then fail to start on a not-yet-upgraded library)
+    # a new kernel package deletes the running kernel's modules: load the ones vps2vpn uses before that happens
+    modprobe -a nf_tables nft_redir nft_fib_inet nft_reject_inet tcp_bbr sch_fq sch_htb ifb >/dev/null 2>&1 || true
     pacman -Syu --noconfirm --needed "${pac[@]}" >/dev/null || die "$failed"
+    [ -d "/usr/lib/modules/$(uname -r)" ] || warn "the system upgrade installed a new kernel: reboot the server soon so
+  kernel features (port hopping, speed limits) keep working. / 系统升级装了新内核，请尽快重启服务器。"
   else die "unknown package manager; install: ${pkgs[*]}"; fi
   if ! pick_python; then
     # RHEL/Rocky/Alma 8 and openSUSE Leap 15 ship Python 3.6 as python3: add a newer one next to it
@@ -548,13 +555,17 @@ systemd_new_hardening() {  # -> unit lines only systemd 245+ knows (EL8 has 239 
 # filters, the unprivileged user) works there and stays.
 SANDBOX_KEYS='PrivateTmp|PrivateDevices|ProtectSystem|ProtectHome|ProtectKernelTunables|ProtectKernelModules|ProtectControlGroups|ProtectClock|ProtectKernelLogs'
 
-sandbox_refused() {  # -> 0 only when a plain service runs here but the same one with a mount namespace cannot
+sandbox_refused() {  # new_hardening -> 0 only when systemd refuses a service with the units' sandbox (226/NAMESPACE)
   command -v systemd-run >/dev/null 2>&1 || return 1
-  local run=(systemd-run --quiet --wait --collect)
+  local run=(systemd-run --quiet --wait --collect) props=() line rc=0
   if command -v timeout >/dev/null 2>&1; then run=(timeout 60 "${run[@]}"); fi
-  "${run[@]}" -p PrivateTmp=yes -p ProtectSystem=strict -p ProtectHome=yes -p PrivateDevices=yes /bin/true \
-    >/dev/null 2>&1 && return 1
-  # the probe itself may fail for other reasons (an old systemd-run, a busy manager): keep the sandbox then
+  for line in PrivateTmp=yes ProtectSystem=strict ProtectHome=yes PrivateDevices=yes ProtectKernelTunables=yes \
+      ProtectKernelModules=yes ProtectControlGroups=yes ${1:-}; do
+    props+=(-p "$line")
+  done
+  "${run[@]}" "${props[@]}" /bin/true >/dev/null 2>&1 || rc=$?
+  # only the namespace step failing counts: a timeout, an old systemd-run or a busy manager keeps the sandbox
+  [ "$rc" = 226 ] || return 1
   "${run[@]}" /bin/true >/dev/null 2>&1
 }
 
@@ -723,7 +734,8 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 [Install]
 WantedBy=multi-user.target
 EOF
-  if sandbox_refused; then
+  # shellcheck disable=SC2086  # NEW_HARDENING: one Key=value per line
+  if sandbox_refused "$(echo $NEW_HARDENING)"; then
     warn "this server (virtualization: $(systemd-detect-virt 2>/dev/null || true)) cannot give services a private
   file system view, so vps2vpn's services run without that part of their sandbox (they still run unprivileged).
   这台服务器不支持服务的独立文件系统隔离，vps2vpn 的服务去掉这部分隔离后运行（仍以普通用户身份运行）。"
@@ -926,7 +938,7 @@ do_install() {
   local port="" activation=""
   if [ -n "${V2V_PANEL_PORT:-}" ]; then check_panel_port "$V2V_PANEL_PORT"; port="--port $V2V_PANEL_PORT"; fi
   keep_going_if_cut_off
-  need_root; detect_arch; install_packages; prepare_system; stage_app; install_cores; install_app; install_units
+  need_root; need_running_systemd; detect_arch; install_packages; prepare_system; stage_app; install_cores; install_app; install_units
   local json setup_done
   local auto=""; [ "${V2V_AUTO:-}" = 1 ] && auto="--auto"
   local inputs_before; inputs_before=$(core_inputs) || inputs_before=""

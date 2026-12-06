@@ -54,7 +54,7 @@ class FakeNft:
         self.calls.append(cmd)
         if cmd[0] != 'nft':
             return subprocess.CompletedProcess(cmd, 1, '', 'not here')
-        if cmd[1:] == ['-j', 'list', 'ruleset']:
+        if cmd[1:] == ['-j', '-t', 'list', 'ruleset']:
             if not self.json_ok:
                 return subprocess.CompletedProcess(cmd, 0, 'table inet filter {\n}\n', '')
             return subprocess.CompletedProcess(cmd, 0, json.dumps(self.ruleset), '')
@@ -67,7 +67,7 @@ class FakeNft:
 
 
 def run_nft(fake, s=SETTINGS, startup=False):
-    which = lambda n: '/usr/sbin/nft' if n == 'nft' else None          # no ufw, firewalld or iptables
+    which = lambda n: '/usr/sbin/nft' if n == 'nft' else None          # no ufw, firewalld or iptables (as iptables-nft)
     with mock.patch.object(paths, 'LIVE', True), mock.patch.object(system, 'run', fake), \
             mock.patch.object(system.shutil, 'which', side_effect=which):
         failed = []
@@ -157,7 +157,52 @@ class NftablesFirewall(unittest.TestCase):
         with mock.patch.object(paths, 'LIVE', True), mock.patch.object(system, 'run', host), \
                 mock.patch.object(system.shutil, 'which', side_effect=lambda n: '/usr/sbin/' + n):
             system.open_firewall(SETTINGS)
-        self.assertFalse([c for c in calls if c[0] == 'nft'])
+        self.assertFalse([c for c in calls if c[0] == 'nft' and c[1] in ('add', 'insert')])
+
+    def test_switching_to_ufw_removes_our_old_nft_rules_and_adds_none(self):
+        fake = FakeNft([_chain('inet', 'filter', 'input', policy='drop'),
+                        _rule('inet', 'filter', 'input', 4, OURS, comment='vps2vpn')])
+        ufw_fake = lambda cmd, check=False, timeout=60: (
+            subprocess.CompletedProcess(cmd, 0, 'Status: active\n', '') if cmd[:2] == ['ufw', 'status'] else fake(cmd))
+        with mock.patch.object(paths, 'LIVE', True), mock.patch.object(system, 'run', ufw_fake), \
+                mock.patch.object(system.shutil, 'which', side_effect=lambda n: '/usr/sbin/' + n if n in ('ufw', 'nft') else None):
+            system.open_firewall(SETTINGS)
+        self.assertEqual(fake.changes(), [['delete', 'rule', 'inet', 'filter', 'input', 'handle', '4']])
+
+    def test_protocol_wide_rejects_count_as_the_end_of_the_chain(self):
+        # the Arch wiki's stateful firewall ends with these: accepts after them are never reached
+        tcp_reset = [{'match': {'op': '==', 'left': {'payload': {'protocol': 'ip', 'field': 'protocol'}}, 'right': 'tcp'}},
+                     {'reject': {'type': 'tcp reset'}}]
+        udp = [{'match': {'op': '==', 'left': {'meta': {'key': 'l4proto'}}, 'right': 'udp'}}, {'counter': None},
+               {'reject': None}]
+        fake = FakeNft([_chain('inet', 'filter', 'input', policy='drop'), _rule('inet', 'filter', 'input', 2, BAN),
+                        _rule('inet', 'filter', 'input', 5, udp), _rule('inet', 'filter', 'input', 6, tcp_reset)])
+        run_nft(fake)
+        adds = fake.changes()
+        self.assertTrue(adds)
+        self.assertTrue(all(c[:7] == ['insert', 'rule', 'inet', 'filter', 'input', 'position', '5'] for c in adds))
+
+    def test_translated_iptables_firewall_is_handled_when_iptables_is_legacy(self):
+        fake = FakeNft([_chain('ip', 'filter', 'INPUT', policy='drop')])
+
+        def host(cmd, check=False, timeout=60):
+            if cmd[0] == 'iptables' and cmd[1] == '-V':
+                return subprocess.CompletedProcess(cmd, 0, 'iptables v1.8.9 (legacy)\n', '')
+            if cmd[0] in ('iptables', 'ip6tables'):
+                return subprocess.CompletedProcess(cmd, 0, '-P INPUT ACCEPT\n', '')
+            return fake(cmd)
+        with mock.patch.object(paths, 'LIVE', True), mock.patch.object(system, 'run', host), \
+                mock.patch.object(system.shutil, 'which', side_effect=lambda n: '/usr/sbin/' + n if n in ('nft', 'iptables') else None):
+            done = system.open_firewall(SETTINGS)
+        self.assertEqual(len(done), len(system.needed_ports(SETTINGS)))
+        self.assertTrue(all(c[:5] == ['add', 'rule', 'ip', 'filter', 'INPUT'] for c in fake.changes()))
+
+    def test_odd_json_never_raises(self):
+        for payload in ('[]', '"x"', '{"nftables": 3}', '{"nftables": [1, null, {"chain": 5}, {"rule": []}]}'):
+            with self.subTest(payload):
+                fake = FakeNft([])
+                fake.ruleset = json.loads(payload)
+                self.assertEqual(run_nft(fake), ([], []))
 
 
 NFT_LISTING = '''table inet filter { # handle 1
@@ -228,11 +273,26 @@ class ContainerSandbox(InstallReviewBase):
         self.assertEqual(r.stdout.strip(), 'REFUSED', r.stderr)
         with open(os.path.join(self.tmp, 'runs'), encoding='utf-8') as f:
             runs = f.read().splitlines()
-        self.assertIn('ProtectSystem=strict', runs[0])
+        for prop in ('ProtectSystem=strict', 'ProtectKernelTunables=yes', 'ProtectControlGroups=yes'):
+            self.assertIn(prop, runs[0])
         self.assertNotIn('-p', runs[1].split())
 
+    def test_new_hardening_lines_are_probed_too(self):
+        self.stub('systemd-run', 'echo "$*" >> "$TMPD/runs"\nexit 0\n')
+        r = self.bash('sandbox_refused "ProtectClock=yes ProtectKernelLogs=yes" || echo KEPT\n')
+        self.assertIn('KEPT', r.stdout, r.stderr)
+        with open(os.path.join(self.tmp, 'runs'), encoding='utf-8') as f:
+            first = f.read().splitlines()[0]
+        self.assertIn('-p ProtectClock=yes -p ProtectKernelLogs=yes', first)
+
+    def test_other_failures_of_the_sandboxed_probe_keep_the_sandbox(self):
+        for code in (1, 124, 4):          # failed for another reason, timed out, unknown property
+            with self.subTest(code):
+                r = self.probe('case "$*" in *PrivateTmp=yes*) exit %d ;; esac\nexit 0\n' % code)
+                self.assertEqual(r.stdout.strip(), 'KEPT', r.stderr)
+
     def test_probe_that_cannot_run_at_all_keeps_the_sandbox(self):
-        r = self.probe('exit 1\n')                    # an old systemd-run, a busy manager: never weaken on a guess
+        r = self.probe('exit 226\n')                  # not even a plain service runs: not the sandbox's fault
         self.assertEqual(r.stdout.strip(), 'KEPT', r.stderr)
 
     def test_no_systemd_run_keeps_the_sandbox(self):
@@ -262,7 +322,10 @@ class ContainerSandbox(InstallReviewBase):
         used = {line.split('=', 1)[0] for line in units.splitlines() if line.startswith(('Private', 'Protect'))}
         used |= {'ProtectClock', 'ProtectKernelLogs'}           # written through $NEW_HARDENING
         self.assertEqual(used - keys, set())
-        self.assertLess(units.index('sandbox_refused'), units.rindex('systemctl daemon-reload'))
+        self.assertLess(units.index('sandbox_refused "$(echo $NEW_HARDENING)"'), units.rindex('systemctl daemon-reload'))
+        probed = src[src.index('sandbox_refused() {'):src.index('unsandbox_units() {')]
+        for key in keys - {'ProtectClock', 'ProtectKernelLogs'}:
+            self.assertIn(key + '=', probed)
 
 
 @unittest.skipUnless(TEST_BASH, 'needs bash (on Windows set V2V_TEST_BASH to Git bash)')
@@ -271,7 +334,7 @@ class SystemdNotRunning(InstallReviewBase):
         self.stub('id', 'echo 0\n')
         self.stub('uname', 'echo Linux\n')
         self.stub('systemctl', 'exit 0\n')
-        return self.bash('SYSTEMD_RUN_DIR="%s"\nOS_RELEASE="$TMPD/missing"\nneed_root\necho FINE\n' % run_dir)
+        return self.bash('SYSTEMD_RUN_DIR="%s"\nOS_RELEASE="$TMPD/missing"\nneed_root\nneed_running_systemd\necho FINE\n' % run_dir)
 
     def test_stops_with_advice(self):
         r = self.go(_posix(os.path.join(self.tmp, 'no-such-dir')))
@@ -285,6 +348,17 @@ class SystemdNotRunning(InstallReviewBase):
         r = self.go(_posix(os.path.join(self.tmp, 'systemd')))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('FINE', r.stdout)
+
+
+class UninstallWithoutRunningSystemd(unittest.TestCase):
+    def test_only_the_install_path_requires_it(self):
+        with open(INSTALL_SH, encoding='utf-8') as f:
+            src = f.read()
+        self.assertIn('need_root; need_running_systemd;', src[src.index('do_install() {'):])
+        un = src[src.index('do_uninstall() {'):src.index('one_at_a_time() {')]
+        self.assertNotIn('need_running_systemd', un)
+        need_root = src[src.index('need_root() {'):src.index('need_running_systemd() {')]
+        self.assertNotIn('SYSTEMD_RUN_DIR', need_root)
 
 
 class ArchFullUpgrade(unittest.TestCase):
