@@ -229,6 +229,7 @@ DEFAULTS = {
     'block_ads': True,
     'block_bt': True,           # stop BitTorrent through the server (abuse complaints)
     'ai_group': True,
+    'block_quic': True,         # refuse QUIC (UDP 443) to proxied sites: apps use TCP, faster through a line (#426)
     'custom_direct': [],        # owner's own domain lists, ahead of every built-in rule
     'custom_proxy': [],
     'custom_block': [],

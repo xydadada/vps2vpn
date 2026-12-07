@@ -34,7 +34,7 @@ const T = {
     hy2: 'Hysteria 2', hy2_d: 'UDP + QUIC。网络有丢包时可尝试；速度取决于实际网络，建议与 TCP 对比。', hy2_port: 'UDP 端口', hy2_hop: 'UDP 端口跳跃（单端口限速时可尝试，仍需 UDP）',
     hy2_hop_range: '跳跃端口范围', hy2_obfs: '混淆密码（可留空；QUIC 被过滤时可尝试，仍需 UDP）',
     tuic: 'TUIC v5', tuic_d: 'UDP + QUIC。另一种可选传输，需与 Hysteria 2 实测比较。', tuic_port: 'UDP 端口',
-    block_ads: '屏蔽广告', block_bt: '禁止 BT 下载走服务器（防止机房投诉）', ai_group: '单独的「AI 服务」分组（ChatGPT、Claude、Gemini 等）',
+    block_ads: '屏蔽广告', block_bt: '禁止 BT 下载走服务器（防止机房投诉）', ai_group: '单独的「AI 服务」分组（ChatGPT、Claude、Gemini 等）', block_quic: '走代理的网站不用 QUIC（HTTP/3），浏览器和 App 自动改用 TCP：经代理时更快，有丢包时快几倍；直连的国内网站不受影响',
     ipv6_nodes: '同时提供 IPv6 节点（IPv4 网络较慢时可以改用）',
     tcp_first: 'TCP 优先：在 vps2vpn 客户端和 Clash 格式的软件里先用 Reality，再用 Hysteria 2 / TUIC（适合 UDP 常被限速的网络；sing-box 格式的软件只把 Reality 排在前面，自动测速不按顺序）',
     sub_flags: '服务器名前加国旗（按服务器测到的所在国家；名字里已经有国旗的不再加）',
@@ -198,7 +198,7 @@ const T = {
     hy2: 'Hysteria 2', hy2_d: 'UDP + QUIC. An option for lossy routes; compare with TCP on your network.', hy2_port: 'UDP port', hy2_hop: 'UDP port hopping (may help with per-port limits; needs UDP)',
     hy2_hop_range: 'Hopping range', hy2_obfs: 'Obfuscation password (optional; may help if QUIC is filtered, needs UDP)',
     tuic: 'TUIC v5', tuic_d: 'UDP + QUIC. Another transport to compare with Hysteria 2 on your network.', tuic_port: 'UDP port',
-    block_ads: 'Block ads', block_bt: 'Block BitTorrent through the server (avoids abuse complaints)', ai_group: 'Separate "AI" group (ChatGPT, Claude, Gemini…)',
+    block_ads: 'Block ads', block_bt: 'Block BitTorrent through the server (avoids abuse complaints)', ai_group: 'Separate "AI" group (ChatGPT, Claude, Gemini…)', block_quic: 'No QUIC (HTTP/3) to proxied sites, so browsers and apps use TCP: faster through the proxy, several times faster with packet loss; sites reached directly keep it',
     ipv6_nodes: 'Also offer IPv6 entries (handy when the IPv4 route is slow)',
     tcp_first: 'TCP first: tries Reality before Hysteria 2 / TUIC in the vps2vpn app and Clash-format apps (for networks that slow UDP down; sing-box apps only list Reality first)',
     sub_flags: 'Put a country flag in front of each server\'s name (the country the server measured itself in; names that already have a flag keep it)',
@@ -1721,7 +1721,7 @@ function drawSettings() {
         field(t('support_url'), inp('support_url', 'url')), field(t('sub_update_hours'), inp('sub_update_hours', 'number')),
         check(t('tune'), cb('tune_network')), s.public_ipv6 ? check(t('ipv6_nodes') + ' · ' + s.public_ipv6, cb('ipv6_nodes')) : null,
         check(t('ip_limit_pause'), cb('ip_limit_pause')))),
-      panel(t('s_route'), null, null, h('div', {class: 'stack'}, check(t('tcp_first'), cb('tcp_first')), check(t('sub_flags'), cb('sub_flags')), check(t('sub_compact'), cb('sub_compact')), check(t('auto_all_rates'), cb('auto_all_rates')), check(t('block_ads'), cb('block_ads')), check(t('ai_group'), cb('ai_group')), check(t('block_bt'), cb('block_bt'))))),
+      panel(t('s_route'), null, null, h('div', {class: 'stack'}, check(t('tcp_first'), cb('tcp_first')), check(t('sub_flags'), cb('sub_flags')), check(t('sub_compact'), cb('sub_compact')), check(t('auto_all_rates'), cb('auto_all_rates')), check(t('block_ads'), cb('block_ads')), check(t('ai_group'), cb('ai_group')), check(t('block_quic'), cb('block_quic')), check(t('block_bt'), cb('block_bt'))))),
     panel(t('routing_custom'), null, null, tip(t('routing_tip')), h('div', {class: 'grid g-3'},
       ...[['custom_direct', 'c_direct', 'ok'], ['custom_proxy', 'c_proxy', 'info'], ['custom_block', 'c_block', 'bad']].map(([k, lk, c]) => {
         const ta = bind(k, h('textarea', {rows: '6', spellcheck: 'false', class: 'mono', placeholder: k === 'custom_direct' ? 'example.cn\nmy-nas.com' : k === 'custom_proxy' ? 'example.com' : 'ads.example.com'}));

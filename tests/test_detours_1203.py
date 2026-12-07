@@ -38,7 +38,9 @@ class LastIpListResolves(tu.Base):
         cn_ip = [r for r in rules if r.startswith('RULE-SET,cn-ip,')]
         self.assertEqual(len(cn_ip), 1)
         self.assertFalse(cn_ip[0].endswith(',no-resolve'))
-        self.assertEqual(rules.index(cn_ip[0]), len(rules) - 2)          # right before MATCH: last resort
+        # last resort: right before MATCH (and the QUIC refusal for what MATCH sends through the proxy, #426)
+        self.assertEqual(rules.index(cn_ip[0]), len(rules) - 3)
+        self.assertEqual(rules[-2], 'AND,((NETWORK,UDP),(DST-PORT,443)),REJECT')
         for name in ('private-ip', 'telegram-ip'):
             line = next(r for r in rules if r.startswith('RULE-SET,%s,' % name))
             self.assertTrue(line.endswith(',no-resolve'), line)
