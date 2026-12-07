@@ -359,14 +359,21 @@ def _node_upgrade(want):
             from . import jobs
             threading.Thread(target=upgrade.start, args=(db.settings(), jobs.log), kwargs={'why': 'main server'},
                              daemon=True, name='upgrade').start()
-            return {'can': True, 'running': True, 'error': ''}
-    return {'can': True, 'running': bool(upgrade.running(st)), 'error': str(failed)[:200]}
+            return dict(_last_of(last), can=True, running=True, error='')
+    return dict(_last_of(last), can=True, running=bool(upgrade.running(st)), error=str(failed)[:200])
 
 
-def request_upgrade(sid):
+def _last_of(last):
+    """How this server's last upgrade went, for the main server's "upgrade every server" (upgradeall.py)."""
+    if not last or not isinstance(last.get('to'), str) or not VERSION_RE.fullmatch(last['to']):
+        return {}
+    return {'last_to': last['to'], 'last_ok': last.get('ok') is True, 'rolled_back': last.get('rolled_back') is True}
+
+
+def request_upgrade(sid, latest=None):
     """The owner pressed "Upgrade" for a joined server: ask it in the next syncs (for an hour) to install the
     newest release this server knows of. Raises ValueError when there is nothing to do."""
-    latest = upgrade.load().get('latest') or ''
+    latest = latest or upgrade.load().get('latest') or ''
     with _lock:
         servers = db.settings()['servers']
         x = next((x for x in servers if x['id'] == sid), None)
@@ -901,6 +908,9 @@ def _apply_sync_answer(server, ans, got_pin, log=print, sent=None):
     if isinstance(up, dict):
         server['upgrade'] = {'can': up.get('can') is True, 'running': up.get('running') is True,
                              'error': up.get('error')[:200] if isinstance(up.get('error'), str) else ''}
+        if isinstance(up.get('last_to'), str) and VERSION_RE.fullmatch(up['last_to']):
+            server['upgrade'].update(last_to=up['last_to'], last_ok=up.get('last_ok') is True,
+                                     rolled_back=up.get('rolled_back') is True)
     else:
         server.pop('upgrade', None)      # a version without remote upgrades
     if server.get('upgrade_to') and (not upgrade.newer(server['upgrade_to'], server['version'] or '0')

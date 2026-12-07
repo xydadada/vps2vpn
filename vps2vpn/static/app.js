@@ -61,13 +61,19 @@ const T = {
     upg: '版本与升级', upg_current: '当前版本', upg_latest: '最新版本', upg_checked: '检查于', upg_check: '检查更新', upg_new: v => '有新版本 ' + v,
     upg_uptodate: '已经是最新版', upg_unknown: '还没检查过', upg_check_failed: '暂时无法连接 GitHub，查不到最新版本，稍后会自动再查',
     upg_go: v => '一键升级到 ' + v, upg_notes: '更新说明',
-    q_upgrade: v => '升级到 ' + v + '？', upg_tip: '大约 1–2 分钟。升级前自动备份；新版本起不来会自动退回旧版本。期间代理会断开几秒，之后自动重连，用户和设置都保留。',
+    q_upgrade: (v, all) => (all ? '把全部服务器升级到 ' : '升级到 ') + v + '？', upg_tip: '大约 1–2 分钟。升级前自动备份；新版本起不来会自动退回旧版本。期间代理会断开几秒，之后自动重连，用户和设置都保留。',
     upg_running: v => '升级到 ' + v + ' 中，大约 1–2 分钟，页面会自动刷新…', upg_ok: v => '已升级到 ' + v,
     upg_failed: v => '上次升级到 ' + v + ' 没成功，已自动退回原来的版本，服务正常。', upg_log: '安装日志',
-    upg_auto: '自动升级：有新版本时，在每天最空闲的时段（按最近一天的流量算）自动安装',
+    upg_auto: '自动升级：有新版本时，在每天最空闲的时段（按最近一天的流量算）自动升级全部服务器（主服务器先升，子服务器一台一台来）',
     upg_busy: '已经在升级了', upg_err: '没能开始升级：',
     srv_upg: v => '升级到 ' + v, srv_upg_run: '升级中', srv_upg_failed: '上次升级没成功，已退回原来的版本：',
     srv_upg_old: v => '版本 ' + v + ' 较旧：在那台服务器上运行一次安装命令升级（升级后就能在这里一键升级）',
+    upg_all_go: v => '一键升级全部服务器到 ' + v,
+    upg_all_tip: n => (n ? '先升级这台主服务器，再一台一台升级 ' + n + ' 台子服务器。' : '') + '每台升级前自动备份，升级后检查代理是否都正常；不正常就自动退回原来的版本并停下，不会再去升级别的服务器。每台大约 1–2 分钟，期间那台的节点断开几秒。不用守着，结束后发 Telegram 告诉你结果。',
+    upg_all_run: '全部服务器升级中', upg_all_main: '主服务器', upg_all_wait: '升级中…', upg_all_left: n => '还有 ' + n + ' 台排队',
+    upg_all_ok: v => '全部服务器已升级到 ' + v, upg_all_stop: v => '升级到 ' + v + ' 停下了', upg_all_rb: '，已自动退回原来的版本',
+    upg_all_skip: {paused: '已暂停，没动', unreachable: '无法连接，没动', old: '版本太旧，要在那台运行一次安装命令', removed: '已删除'},
+    upg_nodes_behind: n => n + ' 台子服务器不是最新版',
     q_srv_upgrade: n => '升级「' + n + '」？', srv_upg_tip: '那台服务器会自己从 GitHub 下载最新正式版、核对校验值后安装，大约 1–2 分钟，期间那台的节点断开几秒；新版本起不来会自动退回旧版本。',
     fix: '怎么修', tg: 'Telegram 告警', tg_tip: '流量快用完、有用户被停用、服务停止或 IP 变化时给你发消息。① 在 Telegram 找 @BotFather 发送 /newbot 创建一个机器人，把它给的 token 粘贴到下面；② 将下面的配对命令发给你与机器人的私聊；③ 点击「连接」。',
     tg_token: '机器人 token', tg_connect: '连接', tg_off: '关闭告警', tg_on: '告警已开启', tg_no_chat: '找不到匹配的私聊配对消息：发送下面的完整命令后，再点击「连接」。', tg_bad: 'token 不对，请从 @BotFather 重新复制。',
@@ -217,13 +223,19 @@ const T = {
     upg: 'Version & upgrades', upg_current: 'This version', upg_latest: 'Newest version', upg_checked: 'checked', upg_check: 'Check for updates', upg_new: v => 'New version ' + v,
     upg_uptodate: 'Up to date', upg_unknown: 'Not checked yet', upg_check_failed: 'GitHub cannot be reached right now; checked again later by itself',
     upg_go: v => 'Upgrade to ' + v, upg_notes: 'Release notes',
-    q_upgrade: v => 'Upgrade to ' + v + '?', upg_tip: 'About 1–2 minutes. A backup is made first; if the new version does not start, the previous one comes back by itself. The proxy drops for a few seconds; users and settings are kept.',
+    q_upgrade: (v, all) => (all ? 'Upgrade every server to ' : 'Upgrade to ') + v + '?', upg_tip: 'About 1–2 minutes. A backup is made first; if the new version does not start, the previous one comes back by itself. The proxy drops for a few seconds; users and settings are kept.',
     upg_running: v => 'Upgrading to ' + v + ', about 1–2 minutes; this page reloads by itself…', upg_ok: v => 'Upgraded to ' + v,
     upg_failed: v => 'The last upgrade to ' + v + ' did not work; the previous version was put back and is running.', upg_log: 'Installer log',
-    upg_auto: 'Automatic upgrades: install new versions by themselves in the day\'s quietest hour (measured from the last day\'s traffic)',
+    upg_auto: 'Automatic upgrades: upgrade every server by itself in the day\'s quietest hour (measured from the last day\'s traffic): this one first, then the joined servers one at a time',
     upg_busy: 'An upgrade is already running', upg_err: 'The upgrade did not start: ',
     srv_upg: v => 'Upgrade to ' + v, srv_upg_run: 'Upgrading', srv_upg_failed: 'The last upgrade did not work; the previous version was put back: ',
     srv_upg_old: v => 'Version ' + v + ' is old: run the install command on that server once (after that it can be upgraded from here)',
+    upg_all_go: v => 'Upgrade all servers to ' + v,
+    upg_all_tip: n => (n ? 'This server first, then the ' + n + (n === 1 ? ' joined server. ' : ' joined servers one at a time. ') : '') + 'Each one is backed up first and checked afterwards: if a proxy does not come back, that server puts its previous version back by itself and the run stops there, so the others are not touched. About 1–2 minutes each; that server\'s entries drop for a few seconds. Nothing to watch: Telegram tells you the result.',
+    upg_all_run: 'Upgrading all servers', upg_all_main: 'This server', upg_all_wait: 'upgrading…', upg_all_left: n => n + ' waiting',
+    upg_all_ok: v => 'Every server is on ' + v, upg_all_stop: v => 'Upgrading to ' + v + ' stopped', upg_all_rb: '; it put its previous version back',
+    upg_all_skip: {paused: 'paused, left as it is', unreachable: 'unreachable, left as it is', old: 'too old: run the install command on it once', removed: 'removed'},
+    upg_nodes_behind: n => n + (n === 1 ? ' joined server is' : ' joined servers are') + ' not on the newest version',
     q_srv_upgrade: n => 'Upgrade "' + n + '"?', srv_upg_tip: 'That server downloads the newest release from GitHub, checks it and installs it, about 1–2 minutes; its entries drop for a few seconds. If the new version does not start, the previous one comes back by itself.',
     fix: 'Fix', tg: 'Telegram alerts', tg_tip: 'Get a message when quota runs low, a user is paused, a service is down or the IP changes. 1) In Telegram, message @BotFather with /newbot and paste the token below. 2) Send the pairing command below to the bot in a private chat. 3) Click "Connect".',
     tg_token: 'Bot token', tg_connect: 'Connect', tg_off: 'Turn off', tg_on: 'Alerts are on', tg_no_chat: 'No matching private-chat pairing message: send the full command below, then click "Connect".', tg_bad: 'That token is not valid; copy it again from @BotFather.',
@@ -873,12 +885,14 @@ function updateHome() {
   const sm = d.server_month || {}, cap = d.settings.server_cap_gb * GB, smu = (sm.rx || 0) + (sm.tx || 0);
   const up = d.upgrade || {};
   const upgFailed = !!(up.last && !up.last.ok && !up.running && up.last.at > Date.now() / 1000 - 7 * 86400 && (!up.newer || up.last.to === up.latest));
+  const upAll = up.all || {}, upAllRun = !!(upAll.run && !upAll.run.ended), upBehind = upAll.nodes_can || 0;
+  const upHasNodes = !!upAll.nodes;
   const alertSig = JSON.stringify([lang, s.reality_enabled && d.services.xray === false,
     s.hy2_enabled && d.services.hysteria === false, s.tuic_enabled && d.services.tuic === false,
     quotaPaused, d.pending_requests || 0, d.open_feedback || 0,
     cap && smu >= cap * .8 ? [fmt.bytes(smu), fmt.bytes(cap), smu >= cap] : 0,
     d.line_trouble || [], d.renew_days != null && d.renew_days <= 7 ? [d.renew_days, s.vps_renew_note || ''] : 0,
-    up.newer && !up.running && !s.auto_upgrade ? up.latest : 0, upgFailed ? up.last.to : 0]);
+    (up.newer || upBehind) && !up.running && !upAllRun && !s.auto_upgrade ? [up.latest, upBehind, upHasNodes] : 0, upgFailed ? up.last.to : 0]);
   const alertsEl = $('alerts');
   const alertsDs = alertsEl && (alertsEl.dataset || (alertsEl.dataset = {}));
   if (alertsEl && alertsDs.sig !== alertSig) {
@@ -896,8 +910,9 @@ function updateHome() {
     if (d.renew_days != null && d.renew_days <= 7)
       al.push(h('div', {class: 'alert' + (d.renew_days <= 1 ? ' bad' : '')}, icon('clock'), t('renew_left')(d.renew_days) + (s.vps_renew_note ? ' · ' + s.vps_renew_note : ''),
         h('button', {class: 'btn sm', onclick: () => go('servers')}, t('nav_servers'))));
-    if (up.newer && !up.running && !s.auto_upgrade)
-      al.push(h('div', {class: 'alert'}, icon('arrowUp'), t('upg_new')(up.latest), h('button', {class: 'btn sm', onclick: () => go('system')}, t('upg_go')(up.latest))));
+    if ((up.newer || upBehind) && !up.running && !upAllRun && !s.auto_upgrade)
+      al.push(h('div', {class: 'alert'}, icon('arrowUp'), up.newer ? t('upg_new')(up.latest) : t('upg_nodes_behind')(upBehind),
+        h('button', {class: 'btn sm', onclick: () => go('system')}, upHasNodes ? t('upg_all_go')(up.latest) : t('upg_go')(up.latest))));
     if (upgFailed)
       al.push(h('div', {class: 'alert bad'}, icon('alert'), t('upg_failed')(up.last.to), h('button', {class: 'btn sm', onclick: () => go('system')}, t('upg'))));
     alertsEl.replaceChildren(...al);
@@ -1522,8 +1537,12 @@ async function drawServers() {
     resetKeyBtn.disabled = true;
     try { await api('node-key', {}); if (!current()) return; await load(); if (!current()) return; redraw(); } catch (e) { if (current()) err(e); resetKeyBtn.disabled = false; }
   };
+  const upA = (S.data.upgrade || {}).all || {}, upRun = upA.run && !upA.run.ended;
   view.replaceChildren(h('section', {class: 'page'},
     sv.node_master ? h('div', {class: 'alert'}, icon('server'), t('managed_by') + sv.node_master) : null,
+    !sv.node_master && (upA.nodes_can || upRun) ? h('div', {class: 'alert'}, icon('arrowUp'),
+      upRun ? t('upg_all_run') : t('upg_nodes_behind')(upA.nodes_can),
+      h('button', {class: 'btn sm', onclick: () => go('system')}, upRun ? t('upg') : t('upg_all_go')(S.data.upgrade.latest))) : null,
     panel(t('servers'), null, null, tip(t('servers_tip')), h('div', {class: 'stack'},
       h('div', {class: 'tl'}, ...(rows.length ? rows : [h('div', {class: 'empty', style: 'padding:18px'}, t('no_servers'))])),
       h('div', {class: 'form-grid'}, field(t('paste_code'), code), field(t('server_name'), name)), h('div', null, add),
@@ -1869,11 +1888,18 @@ function upgradePanel() {
       try { draw(await api('upgrade', {action: 'check'})); }
       catch (e) { if (page()) toast(t('upg_check_failed'), 'err'); checkBtn.disabled = false; }
     };
-    const goBtn = u.newer && !u.running ? h('button', {class: 'btn primary'}, icon('arrowUp'), t('upg_go')(u.latest)) : null;
+    // one button for everything: this server, then its joined servers one by one (upgradeall.py)
+    const all = u.all || {}, run = all.run, runOn = !!(run && !run.ended), nodes = all.nodes || 0, behind = all.nodes_can || 0;
+    const goLabel = nodes ? t('upg_all_go')(u.latest) : t('upg_go')(u.latest);
+    const goBtn = (u.newer || behind) && !u.running && !runOn ? h('button', {class: 'btn primary'}, icon('arrowUp'), goLabel) : null;
     if (goBtn) goBtn.onclick = async () => {
-      if (!await confirmBox(t('q_upgrade')(u.latest), t('upg_tip'), {confirm: t('upg_go')(u.latest)})) return;
+      if (!await confirmBox(t('q_upgrade')(u.latest, nodes), nodes ? t('upg_all_tip')(behind) : t('upg_tip'), {confirm: goLabel})) return;
       goBtn.disabled = true;
-      try { await api('upgrade', {action: 'start'}); toast(t('upg_running')(u.latest)); draw(Object.assign({}, u, {running: {to: u.latest}})); watchUpgrade(); }
+      try {
+        const r = await api('upgrade', {action: 'all'});
+        if (u.newer) { toast(t('upg_running')(u.latest)); draw(Object.assign({}, r, {running: r.running || {to: u.latest}})); watchUpgrade(); }
+        else draw(r);
+      }
       catch (e) { if (page()) toast(e.message === 'busy' ? t('upg_busy') : t('upg_err') + e.message, 'err'); goBtn.disabled = false; }
     };
     const auto = h('input', {type: 'checkbox', checked: !!d.settings.auto_upgrade});
@@ -1889,8 +1915,26 @@ function upgradePanel() {
         last.log ? xdetail(t('upg_log'), last.log, 'srv-err warn') : null) : null,
       h('div', {style: 'display:flex;flex-wrap:wrap;gap:8px'}, goBtn, checkBtn,
         u.newer && u.notes_url ? h('a', {class: 'btn sm ghost', href: u.notes_url, target: '_blank', rel: 'noopener noreferrer'}, t('upg_notes')) : null),
+      run ? allBox(run, u) : null,
       check(t('upg_auto'), auto)].filter(Boolean));
     if (u.running) watchUpgrade();
+    else if (runOn) setTimeout(async () => { if (!page()) return; try { draw(await api('upgrade', undefined, {quiet: true})); } catch (e) { draw(u); } }, 5000);
+  };
+  // the "upgrade every server" run: each server's result, the one upgrading now, how many wait; the last run
+  // stays for a week
+  const allBox = (run, u) => {
+    if (run.ended && run.ended < Date.now() / 1000 - 7 * 86400) return null;
+    const rows = run.results.map(r => h('div', {class: 'svc'}, h('b', null, r.main ? t('upg_all_main') : r.name),
+      r.ok ? chip('ok', run.to) : r.skipped ? chip('off', (t('upg_all_skip') || {})[r.skipped] || r.skipped)
+        : chip('bad', t('srv_upg_failed').replace(/[:：]$/, '')), h('small', {style: 'overflow-wrap:anywhere'}, r.ok || r.skipped ? '' : (r.error || '') + (r.rolled_back ? t('upg_all_rb') : ''))));
+    if (!run.ended && run.phase === 'main' && !run.results.length) rows.push(h('div', {class: 'svc'}, h('b', null, t('upg_all_main')), chip('info', t('upg_all_wait'))));
+    if (run.current) rows.push(h('div', {class: 'svc'}, h('b', null, run.current.name), chip('info', t('upg_all_wait'))));
+    if (!run.ended && run.queue && run.queue.length) rows.push(h('div', {class: 'muted', style: 'font-size:12.5px'}, t('upg_all_left')(run.queue.length)));
+    const head = !run.ended ? chip('info', t('upg_all_run') + ' → ' + run.to) : run.ok ? chip('ok', t('upg_all_ok')(run.to)) : chip('warn', t('upg_all_stop')(run.to));
+    const failedRow = run.results.some(r => !r.ok && !r.skipped);
+    if (run.ended && !run.ok && run.error && !failedRow)
+      rows.push(h('div', {class: 'muted', style: 'font-size:12.5px;overflow-wrap:anywhere'}, run.error.replace(/^main:/, t('upg_all_main') + ': ')));
+    return h('div', {class: 'stack', style: 'gap:6px'}, head, ...rows);
   };
   draw(d.upgrade || {current: d.version});
   return panel(t('upg'), null, null, box);
