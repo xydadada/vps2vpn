@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.59
+
 - Optional: the panel opens the cloud firewall itself (#463). On AWS Lightsail, an access key that may only change the firewall (Health & upkeep → Firewall ports) lets the panel open every port it needs, at once and after every port change. Rules are only added; the key stays on the server and is not in backups.
   可选：面板自己放行云防火墙（#463）。AWS Lightsail 上填一个只能改防火墙的访问密钥（「体检与维护」→「防火墙端口」），面板需要的端口它自己放行，换端口时也一样。只加规则；密钥只存在服务器上，不进备份。
 - **Move the main server in one step** (#462). Health & upkeep → "Move to a new server" (admin password again; or `vps2vpn move-ticket`) gives one line for the new machine: it installs with the same panel port, copies everything straight from the old panel over HTTPS pinned to its certificate, and restores it. The old server then stops syncing the joined servers and sending alerts; without a domain it sends subscription and member-page requests on to the new address and shows how many accounts still come. With a domain the new panel asks for its certificate as soon as the DNS points to it.
