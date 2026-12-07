@@ -16,7 +16,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: The signing secret matches the key built into the panel
         env:
           SIGNING_KEY: ${{ secrets.SERVER_RELEASE_SIGNING_KEY }}
