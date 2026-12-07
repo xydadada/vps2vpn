@@ -203,15 +203,7 @@ function frame(card) {
       h('div', {class: 'points'}, h('span', null, icon('shield'), t('art_1')), h('span', null, icon('bolt'), t('art_2')), h('span', null, icon('gauge'), t('art_3')))), cv);
   document.body.replaceChildren(h('div', {class: 'login'}, art, h('section', {class: 'login-form'}, h('div', {class: 'login-card'}, card))));
   Ticker.add({el: cv, tick(tm) {
-    const {ctx, w, h: hh} = setupCanvas(cv); ctx.clearRect(0, 0, w, hh);
-    [['#3fe0c5', .62], ['#7b93ff', .74], ['#ff6b4a', .86]].forEach(([c, y0], k) => {
-      const pts = []; for (let i = 0; i <= 40; i++) pts.push([i / 40 * w, hh * y0 + Math.sin(i / 6 + k * 2) * hh * .05]);
-      ctx.strokeStyle = alpha(c, .35); ctx.lineWidth = 2; ctx.beginPath(); traceMonotone(ctx, pts, true); ctx.stroke();
-      const p = ((tm / 9000 + k * .3) % 1), i = Math.floor(p * 40), a = pts[i], b = pts[Math.min(40, i + 1)], f = p * 40 - i;
-      const x = a[0] + (b[0] - a[0]) * f, y = a[1] + (b[1] - a[1]) * f, g = ctx.createRadialGradient(x, y, 0, x, y, 14);
-      g.addColorStop(0, alpha(c, .9)); g.addColorStop(1, alpha(c, 0)); ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, 14, 0, 7); ctx.fill();
-    });
-    return !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    return drawAmbientWaves(cv, tm, [['#3fe0c5', .62], ['#7b93ff', .74], ['#ff6b4a', .86]], 1);
   }});
 }
 function renderLogin(code) {
