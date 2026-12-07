@@ -282,6 +282,7 @@ class Entrances(tu.Base):
             text = jobs.tg_command('/upgrade')
         st.assert_called_once()
         self.assertIn('1 台子服务器', text)
+        self.assertIn('主服务器先升', text)
 
     def test_telegram_up_to_date(self):
         upgrade.save(latest=VERSION, tag='v' + VERSION)

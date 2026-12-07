@@ -970,11 +970,12 @@ def tg_command(text):
         ok, why = upgradeall.start(s, log, why='telegram')
         st = upgrade.load()
         if ok:
-            n = len(upgradeall.nodes_behind(s, st.get('latest')))
-            return (('⏳ 正在升级到 %s：%s，一台一台来，完成后会告诉你结果。' % (
-                st['latest'], '主服务器先升，然后 %d 台子服务器' % n if n else '大约 1–2 分钟')) if zh else
-                    ('⏳ Upgrading to %s: %s; you will be told how it went.' % (
-                        st['latest'], 'this server first, then %d joined server(s) one by one' % n if n else 'about 1-2 minutes')))
+            n = sum(1 for x in upgradeall.nodes_behind(s, st.get('latest')) if upgradeall._can(x))
+            me = upgrade.newer(st.get('latest'))
+            zh_how = ('主服务器先升，然后 %d 台子服务器一台一台来' % n if me else '%d 台子服务器一台一台来' % n) if n else '大约 1–2 分钟'
+            en_how = ('this server first, then %d joined one by one' % n if me else '%d joined one by one' % n) if n else 'about 1-2 minutes'
+            return ('⏳ 开始升级到 %s：%s，完成后会告诉你结果。' % (st['latest'], zh_how)) if zh else \
+                ('⏳ Upgrading to %s: %s; you will be told how it went.' % (st['latest'], en_how))
         if why == 'up_to_date':
             return ('✅ 全部服务器都是最新版 %s' % upgrade.VERSION) if zh else ('✅ Every server runs the newest version, %s' % upgrade.VERSION)
         if why == 'busy':
