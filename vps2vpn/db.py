@@ -335,13 +335,29 @@ def _invalidate_settings():
         _settings_cache = None
 
 
+_IMMUTABLE = (str, int, float, bool, type(None))
+
+
+def _clone_json(v):
+    """Deep-clone JSON-shaped settings trees without copy.deepcopy's memo/dispatch overhead."""
+    t = type(v)
+    if t in _IMMUTABLE:
+        return v
+    if t is dict:
+        return {k: (val if type(val) in _IMMUTABLE else _clone_json(val)) for k, val in v.items()}
+    if t is list:
+        return [item if type(item) in _IMMUTABLE else _clone_json(item) for item in v]
+    return copy.deepcopy(v)
+
+
 def _clone_settings(src):
     out = dict(src)
     for k, v in out.items():
-        if isinstance(v, list):
-            out[k] = list(v) if k in _STR_LIST_KEYS else copy.deepcopy(v)
-        elif isinstance(v, dict):
-            out[k] = copy.deepcopy(v)
+        t = type(v)
+        if t is list:
+            out[k] = list(v) if k in _STR_LIST_KEYS else _clone_json(v)
+        elif t is dict:
+            out[k] = _clone_json(v)
     return out
 
 

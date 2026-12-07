@@ -710,6 +710,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     server_version = 'nginx'
     sys_version = ''
     protocol_version = 'HTTP/1.1'
+    disable_nagle_algorithm = True
     is_tls = False
 
     def log_message(self, *a):
@@ -1125,18 +1126,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except Exception as e:          # only for the heads-up text: never fail the subscription over it
             jobs.log('could not work out the effective quota: %r' % e)
             quota_eff = None
-        if not _render_slots.acquire(blocking=False):
+        slots = _render_slots
+        if not slots.acquire(blocking=False):
             return self.send(503, 'busy, try again shortly', headers=_BUSY)
-        try:            # held until the body is written: the rendered body is what takes the memory
+        try:
             ctype, body, headers = subscription.render(fmt, s, u, base, quota_eff)
             if self.command == 'GET':
                 try:
                     db.record_sub_fetch(u, ua)
                 except Exception as e:      # bookkeeping only: never fail the subscription itself over it
                     jobs.log('could not record a subscription fetch: %r' % e)
-            return self.send(200, body, ctype, headers)
         finally:
-            _render_slots.release()
+            slots.release()
+        return self.send(200, body, ctype, headers)
 
     def rule_file(self, name, ext):
         if name not in rules.SETS:
@@ -1668,6 +1670,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         names = {u['id']: u['name'] for u in all_users}
         invitees = members.invitee_index(all_users)
         online = online_all(s)
+        now = time.time()
+        tz = clock.zone()
         for u in all_users:
             sub = '%s/s/%s' % (base, u['sub_token'])
             row = {k: u[k] for k in ('id', 'name', 'quota_gb', 'expire_at', 'reset_day', 'used_up', 'used_down',
@@ -1675,11 +1679,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                      'invite_deduct', 'remote_id', 'max_ips', 'paused_until', 'expire_after_days',
                                      'sub_fetched_at', 'sub_ua', 'speed_mbps', 'throttle_mbps', 'throttled', 'extra_gb')}
             row['servers'] = db.server_list(u)
-            row['expire_day'] = clock.date_of(u['expire_at'])      # in the panel's time zone, not the browser's
+            row['expire_day'] = clock.date_of(u['expire_at'], tz=tz)      # in the panel's time zone, not the browser's
             row['limit_mbps'] = db.limit_mbps(u)
             row['sub_url'] = sub
-            row['quota_eff'] = members.effective_quota(u, index=invitees)
-            row['shared_gb'] = members.given_away(u['id'], index=invitees)
+            shared = members.given_away(u['id'], now=now, index=invitees)
+            row['quota_eff'] = members.effective_quota(u, now=now, index=invitees, shared=shared)
+            row['shared_gb'] = shared
             row['has_login'] = bool(u['login_hash'])
             row['invited_by_name'] = names.get(u['invited_by'], '')
             row['online'] = (online or {}).get(u['id'])
@@ -2309,12 +2314,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json({'ok': True}, headers={'Set-Cookie': self.member_cookie('', 0)})
         if api == 'me':
             # config_version builds the account's whole Clash config to hash it: same budget as a subscription
-            if not _render_slots.acquire(blocking=False):
+            slots = _render_slots
+            if not slots.acquire(blocking=False):
                 return self.json({'error': 'busy, try again shortly'}, 503, headers=_BUSY)
             try:
-                return self.json(self.member_view(s, u, by_link))
+                view = self.member_view(s, u, by_link)
             finally:
-                _render_slots.release()
+                slots.release()
+            return self.json(view)
         if api == 'qr':
             try:          # same as the other two QR codes: a link too long to encode is refused, not a 500
                 image = qr.svg('%s/s/%s' % (self.base_url(s), u['sub_token']), scale=5)

@@ -1018,8 +1018,14 @@ def health():
         with open('/proc/loadavg') as f:
             out['load'] = float(f.read().split()[0])
         out['cpus'] = os.cpu_count()
+        mi = {}
         with open('/proc/meminfo') as f:
-            mi = dict((k, int(v.split()[0])) for k, v in (l.split(':', 1) for l in f if ':' in l))
+            for line in f:
+                if line.startswith(('MemTotal:', 'MemAvailable:', 'MemFree:')):
+                    k, v = line.split(':', 1)
+                    mi[k] = int(v.split()[0])
+                    if len(mi) == 3:
+                        break
         out['mem_total'] = mi['MemTotal'] * 1024
         out['mem_used'] = (mi['MemTotal'] - mi.get('MemAvailable', mi['MemFree'])) * 1024
         with open('/proc/uptime') as f:

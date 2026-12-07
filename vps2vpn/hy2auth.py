@@ -54,7 +54,12 @@ def check(auth):
     return uid
 
 
+_DENY_BODY = b'{"ok":false,"id":""}'
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    disable_nagle_algorithm = True
     server_version = 'vps2vpn'
     sys_version = ''
     timeout = 5
@@ -62,36 +67,63 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):        # one line per login would flood the journal
         pass
 
-    def _answer(self, code, body=b''):
+    def _answer(self, code, body=b'', close=False):
+        if close:
+            self.close_connection = True
         self.send_response(code)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
+        if close:
+            self.send_header('Connection', 'close')
         self.end_headers()
-        self.wfile.write(body)
+        if body:
+            self.wfile.write(body)
 
     def do_POST(self):
         if not hmac.compare_digest(self.path.encode(), self.server.auth_path.encode()):
-            return self._answer(404)
+            return self._answer(404, close=True)
         try:
             n = int(self.headers.get('Content-Length') or 0)
         except ValueError:
             n = -1
         if not 0 < n <= MAX_BODY:
-            return self._answer(400)
+            return self._answer(400, close=True)
         try:
             req = json.loads(self.rfile.read(n))
             uid = check(req.get('auth')) if isinstance(req, dict) else None
         except (ValueError, UnicodeDecodeError):
             return self._answer(400)
-        self._answer(200, json.dumps({'ok': uid is not None, 'id': uid or ''}).encode())
+        body = _DENY_BODY if uid is None else json.dumps({'ok': True, 'id': uid}, separators=(',', ':')).encode()
+        self._answer(200, body)
 
     def do_GET(self):
-        self._answer(404)
+        self._answer(404, close=True)
 
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 128
+
+    def __init__(self, addr, handler):
+        self._sem = threading.BoundedSemaphore(64)
+        super().__init__(addr, handler)
+
+    def process_request(self, request, client_address):
+        if not self._sem.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._sem.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._sem.release()
 
 
 def start(s, log=print):
