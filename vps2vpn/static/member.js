@@ -147,7 +147,7 @@ const chip = (kind, text) => h('span', {class: 'chip ' + kind}, text);
 const brand = () => {
   const logo = M.hello && M.hello.brand_logo, name = (M.hello && M.hello.node_name) || 'vps2vpn';
   document.title = name;
-  return h('div', {class: 'brand'}, logo ? h('span', {class: 'seal logo'}, h('img', {src: logo, alt: ''})) : h('span', {class: 'seal'}, 'V'),
+  return h('div', {class: 'brand'}, logo ? h('span', {class: 'seal logo'}, h('img', {src: logo, alt: ''})) : h('span', {class: 'seal'}, sealText(M.hello && M.hello.brand_seal)),
     h('div', null, h('b', null, name), h('small', null, L === 'zh' ? '会员中心' : 'MEMBER')));
 };
 // a day as the member reads it: 11月26日 / Nov 26, and 2026年11月26日 / Nov 26, 2026 when it is not this year.

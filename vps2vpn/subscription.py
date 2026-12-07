@@ -695,7 +695,7 @@ _last_settings = [None]
 def _shared_settings(sa):
     """The settings part of a cache key, one object per version of the settings: every account's key holds the
     same one instead of its own copy of the owner's (possibly long) lists."""
-    frozen = _freeze({k: v for k, v in sa.items() if k not in ('line_reports', 'brand_logo')})
+    frozen = _freeze({k: v for k, v in sa.items() if k not in ('line_reports', 'brand_logo', 'brand_seal')})
     with _cfg_ver_lock:
         if frozen == _last_settings[0]:
             return _last_settings[0]
