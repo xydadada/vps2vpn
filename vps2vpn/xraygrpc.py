@@ -4,6 +4,7 @@ Replaces spawning the Go `xray api ...` binary on every traffic poll (every 20 s
 (N+1 spawns every 5 s) with a persistent HTTP/2 connection to 127.0.0.1:<traffic_api_port>.
 Callers fall back to the CLI on GrpcError or OSError.
 """
+import select
 import socket
 import struct
 import threading
@@ -502,8 +503,20 @@ class _H2Conn:
             raise GrpcError('invalid padded DATA frame')
         return payload[1:end]
 
+    def _idle_peer_gone(self):
+        # Unary calls are serialised, so an idle connection has no open streams.  If it is
+        # readable now, Xray either closed it (restart: EOF/GOAWAY) or sent housekeeping
+        # frames; reconnecting costs one local handshake and avoids sending a reset=True
+        # query into a dead socket, which would fail that whole collection cycle.
+        try:
+            readable, _, _ = select.select([self._sock], [], [], 0)
+        except (OSError, ValueError):
+            return True
+        return bool(readable)
+
     def _unary_once(self, path, req_bytes, timeout, deadline):
-        if self._sock is None or self._closing or self._next_sid >= _MAX_STREAM_ID:
+        if (self._sock is None or self._closing or self._next_sid >= _MAX_STREAM_ID
+                or self._idle_peer_gone()):
             self._connect(deadline)
         sid = self._next_sid
         self._next_sid += 2

@@ -284,6 +284,19 @@ class GrpcAndStaticCacheTests(_Web):
         finally:
             srv.close()
 
+    def test_xray_grpc_reconnects_when_idle_peer_closed(self):
+        # Xray restart closes the pooled connection while idle: the next reset=True query
+        # must open a fresh connection instead of failing the collection cycle.
+        conn = xraygrpc._H2Conn('127.0.0.1', 1)
+        a, b = socket.socketpair()
+        try:
+            conn._sock = a
+            self.assertFalse(conn._idle_peer_gone())
+            b.close()
+            self.assertTrue(conn._idle_peer_gone())
+        finally:
+            conn.close()
+
     def test_xray_grpc_falls_back_to_cli_when_unreachable(self):
         # Bind and immediately close a loopback port so connect gets ConnectionRefusedError immediately.
         sk = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
