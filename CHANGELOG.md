@@ -1,6 +1,19 @@
 # Changelog
 
 ## Unreleased
+
+- **Routing fixes from comparing the old panel's rules with vps2vpn's** (12-06):
+  - Chinese banks and payment (ICBC, CCB, Ping An, UnionPay, Alipay, Tenpay and others, 44 names) always go direct, are looked up by the Chinese resolver and get their real address, never a fake one; several are .com names that went through the proxy before. The owner's own lists still come first.
+  - What AI sites load from other companies (sign-in, captchas, Stripe, Statsig, Sentry, Intercom, more Gemini names) and Anthropic's address ranges follow the AI group, so one session no longer leaves from two servers.
+  - All of Windows Update and Office downloads go direct (`windowsupdate.com`, `update.microsoft.com`, `delivery.mp.microsoft.com`, `officecdn.microsoft.com`).
+  - sing-box subscriptions write a run of names going to the same place as one rule.
+  - `tools/legend_import.py` leaves out old rules vps2vpn's own rules already route the same way (checked against the server's rule files; `--keep-all-rules` keeps them), whole top-level domains like `cn`, and blocks of the built-in exceptions (Google Analytics and the like). An old template of ~7800 rules had put them all ahead of every built-in correction.
+  **对比旧面板分流后的修正**（12-06）：
+  - 国内银行和支付（工行、建行、平安、银联、支付宝、财付通等 44 个域名）一律直连，用国内 DNS 解析，拿真实 IP，不用虚拟 IP；其中好几个是 .com 域名，以前会走代理。自己的名单仍然优先。
+  - AI 网站用到的第三方服务（登录、验证码、Stripe、Statsig、Sentry、Intercom、更多 Gemini 域名）和 Anthropic 的 IP 段都跟「AI」分组走，同一次使用不再从两台服务器出去。
+  - Windows 更新和 Office 下载全部直连（`windowsupdate.com`、`update.microsoft.com`、`delivery.mp.microsoft.com`、`officecdn.microsoft.com`）。
+  - sing-box 订阅里去向相同的连续域名合成一条规则。
+  - `tools/legend_import.py` 不再导入和内置规则去向相同的旧规则（对照服务器上的规则文件判断；要全部保留加 `--keep-all-rules`），也不导入管整个顶级域（如 `cn`）的规则和拦截内置例外（Google Analytics 这类）的规则。旧模板约 7800 条规则以前全排在内置修正前面。
 - **Clash: names of apps that dial addresses, and no IPv6 DNS answers.** The Clash file now sniffs connections made to a bare address (`parse-pure-ip`, `force-dns-mapping`), so an app that looked a name up itself still meets the name rules, and its DNS gives no IPv6 answers, so Chinese sites reached directly no longer wait for a poor home IPv6 first. Lines to IPv6 server addresses keep working. Both as in the old panel's files (comparison of 2026-12-06).
   **Clash：自己解析地址的软件也按域名分流；DNS 不再给 IPv6 地址。** Clash 配置会从直连 IP 的连接里读出域名（`parse-pure-ip`、`force-dns-mapping`），软件自己解析了地址也照样按域名规则走；DNS 不再返回 IPv6 地址，家里 IPv6 不好时直连国内网站不用先等 IPv6。走 IPv6 地址的线路照常可用。两项都和旧面板的配置一样（12-06 新旧分流对比）。
 - **Certificate renewal goes through a local WARP proxy when Let's Encrypt can't be reached directly.** Some hosts have Let's Encrypt's API address filtered on the way out; renewal then failed every time. Now, when the direct try fails and Cloudflare WARP in proxy mode answers on this server (127.0.0.1:40000), the request goes through it; only certificate requests use it. New setting `acme_proxy`: `auto` (default), `direct`, or `http://host:port` for another proxy; `vps2vpn cert --proxy URL --save` tries one and keeps it (#403).

@@ -250,7 +250,7 @@ class KeywordsAndAddressBlocks(_SubBase):
             self.assertIn(line, clash)
         sb = subscription.singbox(s, u, BASE)['route']['rules']
         self.assertTrue(any(r.get('domain_keyword') == ['tracker'] for r in sb))
-        self.assertIn({'ip_cidr': ['203.0.113.0/24'], 'outbound': 'direct'}, sb)
+        self.assertIn({'ip_cidr': ['203.0.113.0/24', '2001:db8::/32'], 'outbound': 'direct'}, sb)   # one rule
         sr = subscription.shadowrocket(s, u, BASE)
         self.assertIn('\nDOMAIN-KEYWORD,tracker,REJECT\n', sr)
         self.assertIn('\nIP-CIDR6,2001:db8::/32,DIRECT,no-resolve\n', sr)
@@ -281,6 +281,68 @@ class KeywordsAndAddressBlocks(_SubBase):
         _, body = rules.custom_file(s, m.group(1), m.group(2), 'list')
         self.assertTrue(body.startswith(b'IP-CIDR,10.0.0.0/24\n'))
         self.assertIsNone(rules.custom_file(s, 'custom-proxy', m.group(2), 'txt'))   # the names' file is another
+
+
+class RoutingComparison1206(_SubBase):
+    """What comparing the old panel's routing with vps2vpn's showed (12-06)."""
+
+    def first(self, plan, name):
+        for kind, value, to in plan:
+            if kind == 'suffix' and (name == value or name.endswith('.' + value)):
+                return to
+        return None
+
+    def test_banks_go_direct_with_their_real_address(self):
+        db.set_settings(hy2_enabled=True, reality_enabled=True)
+        s, u = db.settings(), _mk('ann', 10)
+        plan = rules.route_plan(s)
+        for name in ('mybank.icbc.com', 'www.pinganbank.com', 'mclient.alipay.com', 'cashier.95516.com'):
+            self.assertEqual(self.first(plan, name), 'direct', name)
+        bank = plan.index(('suffix', 'icbc.com', 'direct'))
+        self.assertLess(bank, plan.index(('set', 'ads', 'reject')))
+        self.assertLess(bank, plan.index(('set', 'proxy', 'proxy')))
+        self.assertIn(('icbc.com', 'local'), rules.dns_plan(s))
+        clash = subscription.clash(s, u, BASE)
+        self.assertIn('+.icbc.com', clash['dns']['fake-ip-filter'])
+        self.assertIn('DOMAIN-SUFFIX,icbc.com,DIRECT', clash['rules'])
+        sb = subscription.singbox(s, u, BASE)['dns']['rules']
+        local = next(r for r in sb if 'icbc.com' in r.get('domain_suffix', ()))
+        self.assertEqual(local['server'], 'local')                  # not the fake addresses
+        db.set_settings(custom_proxy=['icbc.com'])                     # the owner still decides
+        self.assertEqual(self.first(rules.route_plan(db.settings()), 'icbc.com'), 'proxy')
+
+    def test_what_ai_sites_load_follows_the_ai_group(self):
+        s = db.settings()
+        plan = rules.route_plan(s)
+        for name in ('api.statsig.com', 'js.stripe.com', 'o1.ingest.sentry.io', 'newassets.hcaptcha.com',
+                     'auth0.com', 'challenges.cloudflare.com', 'gemini.google'):
+            self.assertEqual(self.first(plan, name), 'ai', name)
+        self.assertIn(('cidr', '160.79.104.0/23', 'ai'), plan)
+        self.assertLess(plan.index(('suffix', 'sentry.io', 'ai')), plan.index(('set', 'ads', 'reject')))
+        db.set_settings(ai_group=False)
+        plan = rules.route_plan(db.settings())
+        self.assertIsNone(self.first(plan, 'js.stripe.com'))
+        self.assertNotIn(('cidr', '160.79.104.0/23', 'ai'), plan)
+
+    def test_windows_and_office_downloads_go_direct(self):
+        plan = rules.route_plan(db.settings())
+        for name in ('download.windowsupdate.com', 'ctldl.windowsupdate.com', 'fe3.delivery.mp.microsoft.com',
+                     'officecdn.microsoft.com', 'fe2.update.microsoft.com'):
+            self.assertEqual(self.first(plan, name), 'cn', name)
+
+    def test_sing_box_joins_a_run_of_names_into_one_rule(self):
+        db.set_settings(custom_block=['a.example', 'b.example'], custom_direct=['c.example'],
+                        custom_proxy=['d.example', 'e.example'], hy2_enabled=True, reality_enabled=True)
+        rr = subscription.singbox(db.settings(), _mk('ann', 10), BASE)['route']['rules']
+        own = [r for r in rr if set(r.get('domain_suffix', ())) & {'a.example', 'c.example', 'd.example'}]
+        self.assertEqual(own[0], {'domain_suffix': ['a.example', 'b.example'], 'action': 'reject'})
+        self.assertEqual(own[1], {'domain_suffix': ['c.example'], 'outbound': 'direct'})
+        self.assertEqual(own[2]['domain_suffix'][:2], ['d.example', 'e.example'])
+        # the same order of first matches as one rule per name
+        flat = [(d, r.get('outbound') or r.get('action')) for r in rr for d in r.get('domain_suffix', ())]
+        plan = [(v, to) for k, v, to in rules.route_plan(db.settings()) if k == 'suffix']
+        self.assertEqual([d for d, _ in flat], [d for d, _ in plan])
+        self.assertLess(len(rr), 40)
 
 
 class RuleFileHttp(tu.Web):

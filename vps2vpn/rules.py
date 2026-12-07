@@ -42,8 +42,9 @@ AD_EXCEPTIONS_PROXY = ['googletagmanager.com', 'google-analytics.com', 'app-meas
 # Google's .cn names (Play Store downloads use services.googleapis.cn) resolve to Google servers that are blocked
 # in China; the cn list's catch-all "DOMAIN-SUFFIX,cn" would send them direct and Google Play stalls.
 FOREIGN_CN_PROXY = ['googleapis.cn', 'google.cn', 'g.cn']
-CN_DIRECT_SUFFIX = ['steamcontent.com', 'steamserver.net', 'dl.steam.clngaa.com', 'download.windowsupdate.com',
-                    'dl.delivery.mp.microsoft.com', 'officecdn.microsoft.com.edgesuite.net', 'mzstatic.com',
+CN_DIRECT_SUFFIX = ['steamcontent.com', 'steamserver.net', 'dl.steam.clngaa.com', 'windowsupdate.com',
+                    'update.microsoft.com', 'delivery.mp.microsoft.com', 'officecdn.microsoft.com',
+                    'officecdn.microsoft.com.edgesuite.net', 'mzstatic.com',
                     'cdn-apple.com', 'epicgames-download1-1251447533.file.myqcloud.com']
 # Microsoft 365 (Office, Outlook, Teams, work OneDrive on SharePoint) and iCloud are reachable from China and have
 # edges there, but the geolocation-!cn list would send them through the proxy: mail, meetings and sync then cross
@@ -56,6 +57,19 @@ OFFICE_CLOUD_DIRECT = ['office.com', 'office.net', 'office365.com', 'microsoft36
                        'sharepoint.com', 'onenote.com', 'lync.com', 'teams.microsoft.com', 'teams.live.com',
                        'icloud.com', 'icloud-content.com', 'apple-cloudkit.com', 'me.com']
 
+# Chinese banks, payment and their risk checks: always direct (not the "国内服务" choice), looked up by the
+# Chinese resolver and given their real address, never a fake one. A bank app that sees a foreign exit or a
+# 198.18.x.x address may refuse to log in or flag the account; several of these names are .com names that the cn
+# list does not have, so they would otherwise go through the proxy.
+BANK_DIRECT = ['icbc.com.cn', 'icbc.com', 'ccb.com', 'abchina.com', 'abchina.com.cn', 'boc.cn',
+               'bankofchina.com', 'bankcomm.com', 'cmbchina.com', 'cmbimg.com', 'cmbc.com.cn', 'spdb.com.cn',
+               'cib.com.cn', 'citicbank.com', 'cebbank.com', 'hxb.com.cn', 'pingan.com', 'pingan.com.cn',
+               'pinganbank.com', 'psbc.com', 'cgbchina.com.cn', 'bankofbeijing.com.cn', 'bosc.cn', 'czbank.com',
+               'webank.com', 'mybank.cn', 'unionpay.com', 'unionpaysecure.com', '95516.com', 'chinaums.com',
+               'alipay.com', 'alipay.cn', 'alipayobjects.com', 'tenpay.com',
+               'jdpay.com', 'bestpay.com.cn', 'cmpay.com', 'yeepay.com', 'lakala.com', 'chinapay.com',
+               '95599.cn', 'cfca.com.cn', 'chinabond.com.cn', 'chinaclear.cn']
+
 # AI services, kept inline so they are routed right even before the rule files are downloaded. They all go to
 # the "AI" group, which stays on one server until that server is down (see subscription.ai_failover).
 AI_SUFFIX = ['anthropic.com', 'claude.ai', 'claude.com', 'claudeusercontent.com', 'clau.de', 'openai.com',
@@ -63,6 +77,15 @@ AI_SUFFIX = ['anthropic.com', 'claude.ai', 'claude.com', 'claudeusercontent.com'
              'aistudio.google.com', 'generativelanguage.googleapis.com', 'notebooklm.google.com',
              'alkalimakersuite-pa.clients6.google.com', 'proactivebackend-pa.googleapis.com',
              'ai.google.dev', 'deepmind.google', 'x.ai', 'grok.com', 'perplexity.ai']
+# What the AI sites load from other companies while you use them: sign-in, captchas, payments, feature flags and
+# error reports. Through the normal proxy they would leave from another server than the AI site itself, and two
+# exits in one session is what their risk checks flag. They follow the AI group too (only while it is on).
+AI_HELPER_SUFFIX = ['auth0.com', 'hcaptcha.com', 'arkoselabs.com', 'challenges.cloudflare.com',
+                    'stripe.com', 'stripe.network', 'stripecdn.com', 'statsig.com', 'statsigapi.net',
+                    'featuregates.org', 'sentry.io', 'intercom.io', 'intercomcdn.com',
+                    'gemini.google', 'bard.google.com', 'makersuite.google.com', 'aisandbox-pa.googleapis.com']
+# Anthropic's published address ranges (for apps that connect by address)
+AI_CIDR = ['160.79.104.0/23', '2607:6bc0::/48']
 
 
 # The owner's own lists (custom_block / custom_direct / custom_proxy). Up to this many domains in a list are written
@@ -187,11 +210,16 @@ def route_plan(s):
         if d not in seen:
             seen.add(d)
             plan.append(('suffix', d, 'proxy'))
+    for d in BANK_DIRECT:                 # banks: before the ad, AI and proxy lists
+        if d not in seen:
+            seen.add(d)
+            plan.append(('suffix', d, 'direct'))
     if s.get('ai_group', True):
-        for d in AI_SUFFIX:
+        for d in AI_SUFFIX + AI_HELPER_SUFFIX:
             if d not in seen:
                 seen.add(d)
                 plan.append(('suffix', d, 'ai'))
+        plan += [('cidr', n, 'ai') for n in AI_CIDR]
     if s.get('block_ads', True):
         plan.append(('set', 'ads', 'reject'))
     if s.get('ai_group', True):

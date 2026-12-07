@@ -530,3 +530,46 @@ class LegendLines(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PruneBuiltin(unittest.TestCase):
+    """The old template repeats the public lists: entries vps2vpn's own rules already route the same way are
+    dropped, so the owner's lists hold only what differs (12-06 routing comparison)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix='builtin-rules-')
+        for name, body in (('proxy', 'DOMAIN-SUFFIX,youtube.com\nDOMAIN-SUFFIX,github.com\nDOMAIN,only.example\n'),
+                           ('cn', 'DOMAIN-SUFFIX,baidu.com\nDOMAIN-SUFFIX,qq.com\n'),
+                           ('ads', 'DOMAIN-SUFFIX,doubleclick.net\nDOMAIN-SUFFIX,youtube-ads.example\n')):
+            with open(os.path.join(self.dir, name + '.list'), 'w', encoding='utf-8') as f:
+                f.write(body)
+        for name in ('ai', 'cn-download', 'steam-cn', 'apple-cn', 'microsoft-cn', 'telegram'):
+            open(os.path.join(self.dir, name + '.list'), 'w').close()
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_drops_what_the_built_in_rules_already_do(self):
+        lists = {'block': ['doubleclick.net', 'google-analytics.com', 'tracker.example', 'keyword:ad'],
+                 'direct': ['baidu.com', 'cn', 'mybank.example', 'qq.com', '203.0.113.0/24'],
+                 'proxy': ['youtube.com', 'github.com', 'news.qq.com', 'only.example', 'blog.example']}
+        out, rep = li.prune_builtin(lists, self.dir)
+        self.assertEqual(out['block'], ['tracker.example', 'keyword:ad'])
+        # qq.com stays: news.qq.com sits under it in another list, dropping it would change that name's match
+        self.assertEqual(out['direct'], ['mybank.example', 'qq.com', '203.0.113.0/24'])
+        # only.example is an exact name in the built-in list, so subdomains would differ: kept
+        self.assertEqual(out['proxy'], ['news.qq.com', 'only.example', 'blog.example'])
+        self.assertEqual(rep, {'builtin': 4, 'tld': 1, 'exception': 1})
+
+    def test_without_the_rule_files_only_inline_rules_count(self):
+        # only the inline rules before the first rule list can be checked: banks, Google's .cn names
+        lists = {'block': ['doubleclick.net'], 'direct': ['icbc.com', 'baidu.com'],
+                 'proxy': ['google.cn', 'youtube.com']}
+        out, rep = li.prune_builtin(lists, None)
+        self.assertEqual(out, {'block': ['doubleclick.net'], 'direct': ['baidu.com'], 'proxy': ['youtube.com']})
+        self.assertEqual(rep['builtin'], 2)
+
+    def test_a_direct_entry_the_built_ins_send_through_the_proxy_stays(self):
+        out, rep = li.prune_builtin({'block': [], 'direct': ['youtube.com'], 'proxy': ['baidu.com']}, self.dir)
+        self.assertEqual(out, {'block': [], 'direct': ['youtube.com'], 'proxy': ['baidu.com']})
+        self.assertEqual(rep['builtin'], 0)

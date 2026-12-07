@@ -603,7 +603,8 @@ def clash(s, u, base_url):
             # or two for IPv6 first. Lines to the servers are written as addresses, so IPv6 lines still work.
             'enable': True, 'ipv6': False, 'enhanced-mode': 'fake-ip', 'fake-ip-range': '198.18.0.1/16',
             'fake-ip-filter': ['*.lan', '*.local', 'localhost.ptlogin2.qq.com', '+.msftconnecttest.com',
-                               '+.msftncsi.com', 'time.*.com', 'ntp.*.com', '+.stun.*.*', '+.stun.*.*.*'],
+                               '+.msftncsi.com', 'time.*.com', 'ntp.*.com', '+.stun.*.*', '+.stun.*.*.*']
+            + ['+.' + d for d in rules.BANK_DIRECT],          # banks get their real address
             'respect-rules': True,
             'default-nameserver': ['223.5.5.5', '119.29.29.29'],
             'proxy-server-nameserver': cn_dns,
@@ -760,6 +761,13 @@ def singbox(s, u, base_url):
             rule['action'] = 'reject'
         else:
             rule['outbound'] = target[to]
+        last = route_rules[-1]
+        if (kind in ('suffix', 'cidr') and set(rule) == set(last) and len(rule) == 2
+                and all(last[k] == rule[k] for k in ('action', 'outbound') if k in rule)):
+            # a run of names (or address blocks) going to the same place is one rule: same first match, fewer rules
+            field = 'domain_suffix' if kind == 'suffix' else 'ip_cidr'
+            last[field] = last[field] + rule[field]
+            continue
         route_rules.append(rule)
         if kind == 'set':
             rule_sets.append({'type': 'remote', 'tag': value, 'format': 'binary',
