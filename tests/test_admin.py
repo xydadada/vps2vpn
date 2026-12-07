@@ -134,7 +134,8 @@ class Routing(tu.Base):
         self.assertIn('DOMAIN-SUFFIX,tracker.example,REJECT', clash['rules'])
         self.assertIn('DOMAIN-SUFFIX,news.example,%s' % subscription.names(s)['proxy'], clash['rules'])
         sb = subscription.singbox(s, u, 'https://x')
-        self.assertIn({'domain_suffix': ['tracker.example'], 'action': 'reject'}, sb['route']['rules'])
+        self.assertTrue(any('tracker.example' in r.get('domain_suffix', ()) and r.get('action') == 'reject'
+                            for r in sb['route']['rules']))
         sr = subscription.shadowrocket(s, u, 'https://x')
         self.assertIn('DOMAIN-SUFFIX,tracker.example,REJECT', sr)
 

@@ -272,6 +272,108 @@ class PerfCachingTests(_Web):
         self.assertIsNone(hdrs.get('Content-Encoding'))
         self.assertTrue(len(small_body) < 1024)
 
+    def test_broadly_covered_indexed_matches_reference(self):
+        own = {
+            'custom_block': ('ads.example', 'sub.google.cn'),
+            'custom_direct': ('cn', 'bank.example.org', 'claude.ai'),
+            'custom_proxy': ('googleapis.cn', 'deep.sub.bank.example.org'),
+        }
+        words = {
+            'custom_block': (),
+            'custom_direct': ('specialword',),
+            'custom_proxy': (),
+        }
+        entries = {e for key, _ in rules.CUSTOM_TARGET for e in own[key]}
+        parents = set()
+        for e in entries:
+            idx = e.find('.')
+            while idx != -1:
+                parents.add(e[idx + 1:])
+                idx = e.find('.', idx + 1)
+        all_words = tuple(w for key, _ in rules.CUSTOM_TARGET for w in words[key])
+        cases = [
+            'services.googleapis.cn',   # covered by parent googleapis.cn and cn
+            'google.cn',                # subdomain sub.google.cn explicitly named -> False
+            'claude.ai',                # exact match -> False
+            'api.claude.ai',            # parent claude.ai -> True
+            'bank.example.org',         # exact match + subdomain -> False
+            'sub.bank.example.org',     # has subdomain deep.sub.bank.example.org -> False
+            'other.bank.example.org',   # covered by bank.example.org -> True
+            'foo.specialword.net',      # keyword match -> True
+            'unrelated.invalid',        # not covered -> False
+            'a.cn',                     # covered by TLD cn -> True
+        ]
+        for d in cases:
+            self.assertEqual(
+                rules._broadly_covered_indexed(d, entries, parents, all_words),
+                rules.broadly_covered(d, own, words),
+                d,
+            )
+
+    def test_cert_pem_and_pin_and_aicheck_latest_meta(self):
+        pem1, pin1 = certs.cert_pem_and_pin(paths.SELF_CRT)
+        self.assertEqual(pin1, certs.fingerprint(paths.SELF_CRT))
+        self.assertIn('BEGIN CERTIFICATE', pem1)
+        with mock.patch('builtins.open', side_effect=AssertionError('re-read cert')):
+            pem2, pin2 = certs.cert_pem_and_pin(paths.SELF_CRT)
+        self.assertEqual((pem2, pin2), (pem1, pin1))
+
+        with tempfile.TemporaryDirectory() as td:
+            ai_file = os.path.join(td, 'ai.json')
+            sites_ok = {name: {'status': 'ok'} for name in aicheck.SITES}
+            with open(ai_file, 'w') as f:
+                json.dump({'country': 'US', 'ip': {'country': 'US'}, 'sites': sites_ok}, f)
+            with mock.patch.object(aicheck, 'FILE', ai_file):
+                self.assertEqual(aicheck.latest_meta(), ('US', 4))
+                with mock.patch.object(aicheck.copy, 'deepcopy', side_effect=AssertionError('deepcopied')):
+                    self.assertEqual(aicheck.latest_meta(), ('US', 4))
+                with open(ai_file, 'w') as f:
+                    json.dump({'country': 'JP', 'ip': {'country': 'JP'}, 'sites': dict(sites_ok, gemini={'status': 'blocked'})}, f)
+                self.assertEqual(aicheck.latest_meta(), ('JP', 3))
+            with mock.patch.object(aicheck, 'FILE', os.path.join(td, 'missing.json')):
+                self.assertEqual(aicheck.latest_meta(), ('', -1))
+
+    def test_subscription_render_cache_and_invalidations(self):
+        uid = db.add_user('renderuser', 10)
+        u = db.user(uid)
+        s = db.settings()
+        base = 'https://192.0.2.1:%d' % s['panel_port']
+        with subscription._render_lock:
+            subscription._render_cache.clear()
+
+        # Warm clash, singbox, shadowrocket, links caches and verify second call skips rule_plan & builders.
+        _, clash1, _ = subscription.render('clash', s, u, base)
+        _, sb1, _ = subscription.render('singbox', s, u, base)
+        _, sr1, _ = subscription.render('shadowrocket', s, u, base)
+        _, lnk1, _ = subscription.render('links', s, u, base)
+        with mock.patch.object(rules, 'route_plan', side_effect=AssertionError('recomputed routes')):
+            _, clash2, _ = subscription.render('clash', s, u, base)
+            _, sb2, _ = subscription.render('singbox', s, u, base)
+            _, sr2, _ = subscription.render('shadowrocket', s, u, base)
+            _, lnk2, _ = subscription.render('links', s, u, base)
+        self.assertEqual(clash2.split('\n', 1)[1], clash1.split('\n', 1)[1])
+        self.assertEqual(sb2, sb1)
+        self.assertEqual(sr2.split('\n', 2)[2], sr1.split('\n', 2)[2])
+        self.assertEqual(lnk2, lnk1)
+
+        # User rename updates header comment immediately even on render cache hit.
+        u_renamed = dict(u, name='renameduser')
+        with mock.patch.object(rules, 'route_plan', side_effect=AssertionError('recomputed routes')):
+            clash_ren = subscription.clash_yaml(s, u_renamed, base)
+            sr_ren = subscription.shadowrocket(s, u_renamed, base, base + '/s/' + u['sub_token'])
+        self.assertTrue(clash_ren.startswith('# vps2vpn renameduser - '))
+        self.assertTrue(sr_ren.startswith('# vps2vpn renameduser - '))
+
+        # Settings change and sub_url change invalidate immediately.
+        _, clash_port, _ = subscription.render('clash', dict(s, hy2_port=9443), u, base)
+        self.assertNotEqual(clash_port.split('\n', 1)[1], clash1.split('\n', 1)[1])
+        sr_other_url = subscription.shadowrocket(s, u, base, base + '/s/other')
+        self.assertIn('update-url = %s/s/other?format=shadowrocket' % base, sr_other_url)
+
+        # Monkeypatching subscription.clash bypasses the render cache cleanly.
+        with mock.patch.object(subscription, 'clash', return_value={'mocked': True}):
+            self.assertIn('"mocked": true', subscription.clash_yaml(s, u, base))
+
 
 if __name__ == '__main__':
     unittest.main()

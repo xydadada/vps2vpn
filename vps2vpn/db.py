@@ -221,6 +221,7 @@ DEFAULTS = {
     'cert_mode': 'auto',
     'domain': '',
     'acme_email': '',
+    'acme_proxy': 'auto',       # how to reach Let's Encrypt: auto (direct, else a local WARP proxy), direct, http://h:p
     'cert_status': '',
     # Routing in client subscriptions
     'block_ads': True,

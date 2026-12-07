@@ -351,14 +351,14 @@ def current(host=None):
     return paths.SELF_CRT, paths.SELF_KEY
 
 
-def fingerprint(cert_path):
-    """SHA-256 of the leaf certificate (hex), what clients pin for a self-signed cert."""
+def cert_pem_and_pin(cert_path):
+    """(pem text, SHA-256 hex fingerprint) of the leaf certificate, stat-cached."""
     st = os.stat(cert_path)
     stamp = (cert_path, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
     with _fp_lock:
         cached = _fp_cache.get(cert_path)
         if cached is not None and cached[0] == stamp:
-            return cached[1]
+            return cached[2], cached[1]
     with open(cert_path, encoding='utf-8') as f:
         pem = f.read()
     m = _FIRST_CERT_RE.search(pem)
@@ -368,8 +368,13 @@ def fingerprint(cert_path):
     with _fp_lock:
         if len(_fp_cache) > 64:
             _fp_cache.clear()
-        _fp_cache[cert_path] = (stamp, fp)
-    return fp
+        _fp_cache[cert_path] = (stamp, fp, pem)
+    return pem, fp
+
+
+def fingerprint(cert_path):
+    """SHA-256 of the leaf certificate (hex), what clients pin for a self-signed cert."""
+    return cert_pem_and_pin(cert_path)[1]
 
 
 # --- ACME -------------------------------------------------------------------------
@@ -377,10 +382,59 @@ class AcmeError(RuntimeError):
     pass
 
 
+# Cloudflare WARP in proxy mode listens here unless its port was changed (`warp-cli proxy port`). Some hosts cannot
+# reach Let's Encrypt directly (its API address is filtered on the way out) but can through WARP.
+WARP_PROXY = 'http://127.0.0.1:40000'
+DIRECT_PROBE = 20     # seconds to wait for Let's Encrypt directly before looking for another way out
+
+
+def proxy_setting_error(v):
+    """None if `v` is a valid acme_proxy value: 'auto', 'direct' or http://host:port."""
+    v = (v or '').strip()
+    if v in ('auto', 'direct'):
+        return None
+    m = re.fullmatch(r'http://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+):(\d{1,5})/?', v)
+    if not m or not 0 < int(m.group(2)) < 65536:
+        return 'certificate proxy must be auto, direct or http://host:port'
+    return None
+
+
+def _port_answers(url, timeout=3):
+    host, _, port = url.split('://', 1)[1].rstrip('/').rpartition(':')
+    try:
+        with socket.create_connection((host.strip('[]'), int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def acme_route(directory, setting='auto', log=print):
+    """How to reach the ACME server: (proxy or None, its directory). 'auto' tries directly first and, when that
+    fails, a local WARP proxy if one answers. Raises OSError / AcmeError when no way works."""
+    v = (setting or 'auto').strip() or 'auto'
+    if v not in ('auto', 'direct'):
+        return v, _Acme.fetch(directory, v)
+    try:
+        return None, _Acme.fetch(directory, None, timeout=DIRECT_PROBE if v == 'auto' else 30)
+    except (OSError, ValueError) as e:
+        if v == 'direct' or not _port_answers(WARP_PROXY):
+            raise
+        direct_error = e
+    try:
+        found = _Acme.fetch(directory, WARP_PROXY)
+    except (OSError, ValueError) as e:
+        raise AcmeError('cannot reach Let\'s Encrypt directly (%s) or through the local WARP proxy %s (%s)'
+                        % (direct_error, WARP_PROXY, e)) from None
+    log('ACME: Let\'s Encrypt is not reachable directly (%s); going through the local WARP proxy %s'
+        % (direct_error, WARP_PROXY))
+    return WARP_PROXY, found
+
+
 class _Acme:
-    def __init__(self, directory, account_key):
+    def __init__(self, directory, account_key, proxy=None, found=None):
         self.key = account_key
-        self.dir = self._get(directory)
+        self.proxy = proxy
+        self.dir = found if found is not None else self.fetch(directory, proxy)
         self.kid = None
         self._nonce = None
         mod = _openssl('rsa', '-in', account_key, '-noout', '-modulus').decode().strip().split('=', 1)[1]
@@ -390,16 +444,19 @@ class _Acme:
         self.thumbprint = secure.b64url(hashlib.sha256(thumb).digest())
 
     @staticmethod
-    def _get(url):
-        with netio.urlopen(url, ACME_DEADLINE, timeout=30) as r:
-            return json.loads(r.read())
+    def fetch(url, proxy=None, timeout=30):
+        with netio.urlopen(url, ACME_DEADLINE, timeout=timeout, proxy=proxy) as r:
+            got = json.loads(r.read())
+        if not isinstance(got, dict) or 'newOrder' not in got:
+            raise ValueError('not an ACME directory')
+        return got
 
     def _nonce_get(self):
         if self._nonce:
             n, self._nonce = self._nonce, None
             return n
         req = urllib.request.Request(self.dir['newNonce'], method='HEAD')
-        with netio.urlopen(req, ACME_DEADLINE, timeout=30) as r:
+        with netio.urlopen(req, ACME_DEADLINE, timeout=30, proxy=self.proxy) as r:
             return r.headers['Replay-Nonce']
 
     def post(self, url, payload, tries=3):
@@ -415,7 +472,7 @@ class _Acme:
         req = urllib.request.Request(url, data=body, headers={'Content-Type': 'application/jose+json',
                                                               'User-Agent': 'vps2vpn-acme'})
         try:
-            with netio.urlopen(req, ACME_DEADLINE, timeout=60) as r:
+            with netio.urlopen(req, ACME_DEADLINE, timeout=60, proxy=self.proxy) as r:
                 self._nonce = r.headers.get('Replay-Nonce')
                 raw = r.read()
                 return r, (json.loads(raw) if raw and 'json' in r.headers.get('Content-Type', '') else raw)
@@ -511,8 +568,9 @@ def _ensure_acme_account():
     paths.write_atomic(paths.ACME_ACCOUNT, pem.replace(b'\r', b''), 0o600)
 
 
-def issue(host, email='', staging=False, log=print):
-    """Get a Let's Encrypt certificate for a domain or an IP address. Raises AcmeError on failure."""
+def issue(host, email='', staging=False, log=print, proxy='auto'):
+    """Get a Let's Encrypt certificate for a domain or an IP address. Raises AcmeError on failure.
+    `proxy`: the acme_proxy setting: 'auto', 'direct' or http://host:port."""
     raw = (host or '').strip()
     if not raw or any(c in raw for c in '/\\\n\r,[]=\x00 \t'):
         # Bracketed IPv6 literals are valid input before normalization; reject brackets only if not an IP.
@@ -524,7 +582,9 @@ def issue(host, email='', staging=False, log=print):
     with _issue_lock:
         paths.ensure_dirs()
         _ensure_acme_account()
-        ac = _Acme(LE_STAGING if staging else LE_DIRECTORY, paths.ACME_ACCOUNT)
+        directory = LE_STAGING if staging else LE_DIRECTORY
+        via, found = acme_route(directory, proxy, log)
+        ac = _Acme(directory, paths.ACME_ACCOUNT, via, found)
         reg = {'termsOfServiceAgreed': True}
         if email:
             reg['contact'] = ['mailto:' + email]
@@ -609,7 +669,7 @@ def renew_if_needed(s, log=print):
     if trusted(host) and acme_valid(min_hours):
         return None
     try:
-        issue(host, s['acme_email'], log=log)
+        issue(host, s['acme_email'], log=log, proxy=s.get('acme_proxy') or 'auto')
         return 'ok'
     except (AcmeError, OSError, RuntimeError) as e:
         log('ACME failed: %s' % e)

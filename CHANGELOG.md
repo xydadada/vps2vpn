@@ -1,7 +1,30 @@
 # Changelog
 
 ## Unreleased
+- Shadowrocket: banks and payment sites get their real address (`always-real-ip`), as in the Clash file. / 小火箭：银行和支付网站拿真实地址（`always-real-ip`），和 Clash 配置一样。
 
+- **A broad entry in the owner's own lists no longer overrides the built-in exceptions under it** (#426): with `cn` in the direct list (an old panel's import had it), Google's `.cn` names (Play Store downloads) still go through the proxy, and the same holds for the ad-list exceptions, banks and the AI services under a parent domain or a keyword. An entry that names the exception itself still wins.
+  **自己名单里的大范围条目不再盖住内置例外**（#426）：直连名单里写了 `cn`（旧面板导入时带过来的），Google 的 `.cn` 域名（Play 商店下载）照样走代理；广告例外、银行、AI 服务被上级域名或关键词盖住时也一样。直接写了这个域名本身的条目仍然优先。
+- **Chinese push and device-check SDKs (Getui, Umeng) are no longer blocked by the ad list**: bank apps' sign-in and face checks and app notifications need them. More of what AI sites load (Statsig, FunCaptcha, WorkOS, Segment, Datadog, LiveKit and others) and a few more AI services (Character.AI, Replicate, Suno, Runway) follow the AI group, as in the old panel.
+  **国内推送和设备校验 SDK（个推、友盟）不再被广告名单拦截**：银行 App 登录、人脸核验和 App 推送要用。AI 网站要用的更多服务（Statsig、FunCaptcha、WorkOS、Segment、Datadog、LiveKit 等）和几个 AI 服务（Character.AI、Replicate、Suno、Runway）跟「AI」分组走，和旧面板一样。
+- Tests: a corpus of common names checks that Clash, sing-box and Shadowrocket subscriptions route each the same way and as expected (#426).
+  测试：一组常见域名在 Clash、sing-box、小火箭三种订阅里的去向必须一致且符合预期（#426）。
+- **Routing fixes from comparing the old panel's rules with vps2vpn's** (12-06):
+  - Chinese banks and payment (ICBC, CCB, Ping An, UnionPay, Alipay, Tenpay and others, 44 names) always go direct, are looked up by the Chinese resolver and get their real address, never a fake one; several are .com names that went through the proxy before. The owner's own lists still come first.
+  - What AI sites load from other companies (sign-in, captchas, Stripe, Statsig, Sentry, Intercom, more Gemini names) and Anthropic's address ranges follow the AI group, so one session no longer leaves from two servers.
+  - All of Windows Update and Office downloads go direct (`windowsupdate.com`, `update.microsoft.com`, `delivery.mp.microsoft.com`, `officecdn.microsoft.com`).
+  - sing-box subscriptions write a run of names going to the same place as one rule.
+  - `tools/legend_import.py` leaves out old rules vps2vpn's own rules already route the same way (checked against the server's rule files; `--keep-all-rules` keeps them), whole top-level domains like `cn`, and blocks of the built-in exceptions (Google Analytics and the like). An old template of ~7800 rules had put them all ahead of every built-in correction.
+  **对比旧面板分流后的修正**（12-06）：
+  - 国内银行和支付（工行、建行、平安、银联、支付宝、财付通等 44 个域名）一律直连，用国内 DNS 解析，拿真实 IP，不用虚拟 IP；其中好几个是 .com 域名，以前会走代理。自己的名单仍然优先。
+  - AI 网站用到的第三方服务（登录、验证码、Stripe、Statsig、Sentry、Intercom、更多 Gemini 域名）和 Anthropic 的 IP 段都跟「AI」分组走，同一次使用不再从两台服务器出去。
+  - Windows 更新和 Office 下载全部直连（`windowsupdate.com`、`update.microsoft.com`、`delivery.mp.microsoft.com`、`officecdn.microsoft.com`）。
+  - sing-box 订阅里去向相同的连续域名合成一条规则。
+  - `tools/legend_import.py` 不再导入和内置规则去向相同的旧规则（对照服务器上的规则文件判断；要全部保留加 `--keep-all-rules`），也不导入管整个顶级域（如 `cn`）的规则和拦截内置例外（Google Analytics 这类）的规则。旧模板约 7800 条规则以前全排在内置修正前面。
+- **Clash: names of apps that dial addresses, and no IPv6 DNS answers.** The Clash file now sniffs connections made to a bare address (`parse-pure-ip`, `force-dns-mapping`), so an app that looked a name up itself still meets the name rules, and its DNS gives no IPv6 answers, so Chinese sites reached directly no longer wait for a poor home IPv6 first. Lines to IPv6 server addresses keep working. Both as in the old panel's files (comparison of 2026-12-06).
+  **Clash：自己解析地址的软件也按域名分流；DNS 不再给 IPv6 地址。** Clash 配置会从直连 IP 的连接里读出域名（`parse-pure-ip`、`force-dns-mapping`），软件自己解析了地址也照样按域名规则走；DNS 不再返回 IPv6 地址，家里 IPv6 不好时直连国内网站不用先等 IPv6。走 IPv6 地址的线路照常可用。两项都和旧面板的配置一样（12-06 新旧分流对比）。
+- **Certificate renewal goes through a local WARP proxy when Let's Encrypt can't be reached directly.** Some hosts have Let's Encrypt's API address filtered on the way out; renewal then failed every time. Now, when the direct try fails and Cloudflare WARP in proxy mode answers on this server (127.0.0.1:40000), the request goes through it; only certificate requests use it. New setting `acme_proxy`: `auto` (default), `direct`, or `http://host:port` for another proxy; `vps2vpn cert --proxy URL --save` tries one and keeps it (#403).
+  **直连连不上 Let's Encrypt 时，证书续期改走本机 WARP 代理。** 有的机器出口挡住了 Let's Encrypt 的接口地址，续期次次失败。现在直连失败、而本机有代理模式的 Cloudflare WARP（127.0.0.1:40000）时，就经它申请，只有证书请求走它。新设置 `acme_proxy`：`auto`（默认）、`direct`，或别的代理 `http://地址:端口`；`vps2vpn cert --proxy 地址 --save` 试一次并保存（#403）。
 - **Own routing lists take keywords and IP addresses.** Besides domains, a line can be an IP address or block (`203.0.113.0/24`, `2001:db8::/32`; it matches connections made straight to that address, no lookup for every name) or `keyword:word` (any name containing the word). A list with more than 100 addresses goes out as its own rule file, like long domain lists. `tools/legend_import.py` now carries an older panel's `DOMAIN-KEYWORD` and `IP-CIDR` rules over instead of dropping them, keeping their first-match order; `GEOIP` / `IP-ASN` rules are still left out (#407).
   **自定义名单能写关键词和 IP。** 除了域名，一行还可以写 IP 或 IP 段（`203.0.113.0/24`、`2001:db8::/32`，只管直接连这个 IP 的连接，不会为每个域名先查 IP），或者 `keyword:关键词`（域名里带这个词就算）。IP 超过 100 条时和长域名名单一样，单独做成规则文件下发。`tools/legend_import.py` 现在把旧面板的 `DOMAIN-KEYWORD` 和 `IP-CIDR` 规则照原来的先后顺序导进来，不再丢掉；`GEOIP`、`IP-ASN` 规则仍不导入（#407）。
 - `tools/legend_import.py` can keep the old panel's own billing rate (`--rate 2`) and its admin address, user name and password (`--admin-path admin --admin-user NAME --admin-password-file FILE`), so the owner signs in where and as before. Accounts limited to some old nodes are listed with those nodes (#407).

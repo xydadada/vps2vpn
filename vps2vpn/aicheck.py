@@ -285,9 +285,7 @@ _latest_lock = threading.Lock()
 _latest_cache = {}
 
 
-def latest():
-    """The last saved result, or None when there is none or it is not shaped like one (a damaged file must
-    not break the panel, the deployers or the servers that read it through public_info)."""
+def _load_latest():
     try:
         st = os.stat(FILE)
     except OSError:
@@ -295,7 +293,7 @@ def latest():
     stamp = (FILE, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
     with _latest_lock:
         if _latest_cache.get('stamp') == stamp:
-            return copy.deepcopy(_latest_cache['res'])
+            return _latest_cache['res'], _latest_cache['meta']
     try:
         with open(FILE, encoding='utf-8') as f:
             res = json.load(f)
@@ -320,10 +318,32 @@ def latest():
         site = sites.get(name)
         if not isinstance(site, dict) or type(site.get('status')) is not str or site['status'] not in allowed:
             return None
+    cc = res.get('country') if isinstance(res.get('country'), str) else ''
+    meta = (cc, score(res))
     with _latest_lock:
         _latest_cache.clear()
-        _latest_cache.update(stamp=stamp, res=copy.deepcopy(res))
-    return res
+        _latest_cache.update(stamp=stamp, res=res, meta=meta)
+    return res, meta
+
+
+def latest():
+    """The last saved result, or None when there is none or it is not shaped like one (a damaged file must
+    not break the panel, the deployers or the servers that read it through public_info)."""
+    loaded = _load_latest()
+    return copy.deepcopy(loaded[0]) if loaded is not None else None
+
+
+_ORIG_LATEST = latest
+
+
+def latest_meta():
+    """(country, score) from the last saved result without deep-copying the JSON tree."""
+    if latest is not _ORIG_LATEST:
+        res = latest()
+        cc = res.get('country') if isinstance(res, dict) and isinstance(res.get('country'), str) else ''
+        return cc, score(res)
+    loaded = _load_latest()
+    return loaded[1] if loaded is not None else ('', -1)
 
 
 def summary(res):

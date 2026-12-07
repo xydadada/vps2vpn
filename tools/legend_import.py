@@ -59,7 +59,8 @@ AI_SUFFIX = ('anthropic.com', 'claude.ai', 'claude.com', 'claudeusercontent.com'
              'chatgpt.com', 'oaistatic.com', 'oaiusercontent.com', 'sora.com', 'gemini.google.com',
              'aistudio.google.com', 'generativelanguage.googleapis.com', 'notebooklm.google.com',
              'alkalimakersuite-pa.clients6.google.com', 'proactivebackend-pa.googleapis.com',
-             'ai.google.dev', 'deepmind.google', 'x.ai', 'grok.com', 'perplexity.ai')   # = vps2vpn rules.AI_SUFFIX
+             'ai.google.dev', 'deepmind.google', 'x.ai', 'grok.com', 'perplexity.ai', 'chatgptusercontent.com',
+             'character.ai', 'replicate.com', 'suno.com', 'runwayml.com')   # = vps2vpn rules.AI_SUFFIX
 UUID_RE = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 # what Hysteria 2 (user:password), TUIC and the Shadowrocket lines can carry as they are written
 HY2_PASS_RE = re.compile(r'^[A-Za-z0-9._~!@#$%^&*+=:;?/|-]{6,128}$')
@@ -480,6 +481,79 @@ def convert_rules(rules, targets=TARGETS):
     return lists, rep
 
 
+def _set_names(path):
+    """(suffixes, exact names and their parents) of a built-in rule list as the panel mirrors it for Shadowrocket (*.list)."""
+    suffix, exact = set(), set()
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            for line in f:
+                kind, _, name = line.strip().partition(',')
+                (suffix if kind == 'DOMAIN-SUFFIX' else exact if kind == 'DOMAIN' else set()).add(name.lower())
+    except OSError:
+        return None
+    return suffix, {a for e in exact for a in _ancestors(e)}      # exact names and every name they sit under
+
+
+def _builtin_target(d, plan, sets):
+    """Where vps2vpn's own rules send the name d without the owner's lists ('reject', 'direct', 'proxy', 'ai',
+    'cn', or None when no rule decides it from the name alone). None too when a list it reaches is not here, or
+    when a list names only some of the names under d (the owner's entry covers them all)."""
+    names = _ancestors(d)
+    for kind, value, to in plan:
+        if kind == 'suffix' and value in names:
+            return to
+        if kind == 'set' and value in SETS_BY_NAME:
+            found = sets.get(value)
+            if found is None:
+                return None                     # can't tell: keep the owner's entry
+            suffix, under = found
+            if any(a in suffix for a in names):
+                return to
+            if d in under:
+                return None                     # only some names under d match here: the entry covers more
+    return None
+
+
+SETS_BY_NAME = ('ads', 'ai', 'cn-download', 'steam-cn', 'apple-cn', 'microsoft-cn', 'telegram', 'proxy', 'cn')
+SAME = {'block': ('reject',), 'direct': ('direct', 'cn'), 'proxy': ('proxy',)}
+
+
+def prune_builtin(lists, rules_dir=None):
+    """Drop the old rules vps2vpn's own rules already handle the same way (an old panel's template repeats the
+    usual public lists: thousands of entries that only hide the few that matter, and, since the owner's lists
+    come first, would override vps2vpn's corrections). Also dropped: a whole top-level domain ("cn": the
+    built-in lists route .cn names, with exceptions) and a built-in exception an old list blocks (Google
+    Analytics, push SDKs, what AI sites load: blocked, they break sites, bank apps and AI sign-in). Keywords and address blocks stay. An entry under or over
+    another entry stays, so nothing else changes its match. Returns (lists, {'builtin': n, 'tld': n, 'exception': n})."""
+    rules = _panel('rules')
+    plan = [p for p in rules.route_plan({'block_ads': True, 'ai_group': True}) if p[0] in ('suffix', 'set')]
+    sets = {}
+    if rules_dir:
+        for name in SETS_BY_NAME:
+            found = _set_names(os.path.join(rules_dir, name + '.list'))
+            if found is not None:
+                sets[name] = found
+    every = {d for entries in lists.values() for d in entries if '/' not in d and ':' not in d}
+    parents = {a for d in every for a in _ancestors(d)[1:]}       # names some other entry sits under
+    exceptions = set(rules.AD_EXCEPTIONS_PROXY + rules.AD_EXCEPTIONS_DIRECT + rules.AI_HELPER_SUFFIX)
+    out, rep = {k: [] for k in lists}, {'builtin': 0, 'tld': 0, 'exception': 0}
+    for to, entries in lists.items():
+        for d in entries:
+            if '/' in d or ':' in d:            # keyword:... or an address block
+                out[to].append(d)
+            elif '.' not in d:
+                rep['tld'] += 1
+            elif to == 'block' and any(a in exceptions for a in _ancestors(d)):
+                rep['exception'] += 1
+            elif (not any(a in every for a in _ancestors(d)[1:])
+                  and d not in parents
+                  and _builtin_target(d, plan, sets) in SAME[to]):
+                rep['builtin'] += 1
+            else:
+                out[to].append(d)
+    return out, rep
+
+
 def merge_rules(backup, lists):
     s = dict(backup.get('settings') or {})
     for to, key in LIST_KEY.items():
@@ -653,6 +727,17 @@ def describe(report, rules_report, settings):
                         len(settings.get('custom_block') or []), n))
         if r['ai']:
             lines.append('  · %d 条 AI 网站规则交给 vps2vpn 自带的 “AI” 分组，不写进名单。' % r['ai'])
+        pruned = r.get('pruned') or {}
+        if pruned.get('builtin'):
+            lines.append('  · %d 条和 vps2vpn 内置规则去向一样，没有写进名单（写进去反而会盖住内置规则的修正；'
+                         '要全部保留就加 --keep-all-rules）。' % pruned['builtin'])
+        if pruned.get('tld'):
+            lines.append('  · %d 条管整个顶级域（例如 cn）的规则没有写进名单：内置规则已按国内外分开处理，'
+                         '还会把 google.cn 这类境外服务排除在外。' % pruned['tld'])
+        if pruned.get('exception'):
+            lines.append('  · %d 条拦截的是内置例外（Google Analytics、个推、友盟、AI 网站要用的服务这类，拦了会让网站、'
+                         '银行 App 或 AI 登录出问题），没有写进名单。'
+                         % pruned['exception'])
         if r['dead']:
             lines.append('  · %d 条在旧模板里被更早的规则盖住、从来没生效过，跳过。' % r['dead'])
         if r['exact']:
@@ -775,6 +860,8 @@ def main(argv=None):
     ap.add_argument('--template', help='旧面板 template.json 的副本（导入分流规则时才需要）')
     ap.add_argument('--map', action='append', default=[], metavar='分组=proxy|direct|block',
                     help='旧模板里其他分组名该放进哪个名单')
+    ap.add_argument('--rules-dir', help='vps2vpn 的内置规则文件目录（在服务器上不用写）：用来去掉和内置规则重复的旧规则')
+    ap.add_argument('--keep-all-rules', action='store_true', help='旧模板的规则全部写进名单，不去掉和内置规则重复的')
     ap.add_argument('--lines', help='旧线路设置的副本（/etc/legend-tiered/config.json）：沿用 Reality 私钥和端口，旧链接不断')
     ap.add_argument('--compat-out', help='写出 legacy-compat.json：旧软件的 HY2 只发密码、旧 TUIC 账号照样能登录')
     ap.add_argument('--member-path', default='member', help='会员中心沿用的旧地址，默认 member（即 /member/）；空字符串表示不改')
@@ -805,6 +892,9 @@ def main(argv=None):
             if not isinstance(template, dict):
                 raise Problem('旧模板 template.json 不是对象')
             lists, rules_report = convert_rules(template.get('rules'), targets)
+            if not a.keep_all_rules:
+                rules_dir = a.rules_dir if a.rules_dir is not None else _panel('paths').RULES
+                lists, rules_report['pruned'] = prune_builtin(lists, rules_dir if os.path.isdir(rules_dir) else None)
             out = merge_rules(out, lists)
         if a.lines:
             report['lines'] = convert_lines(read_json(a.lines, '旧线路设置 config.json'))

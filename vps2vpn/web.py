@@ -1069,18 +1069,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except Exception as e:          # only for the heads-up text: never fail the subscription over it
             jobs.log('could not work out the effective quota: %r' % e)
             quota_eff = None
-        if not _render_slots.acquire(blocking=False):
+        slots = _render_slots
+        if not slots.acquire(blocking=False):
             return self.send(503, 'busy, try again shortly', headers=_BUSY)
-        try:            # held until the body is written: the rendered body is what takes the memory
+        try:
             ctype, body, headers = subscription.render(fmt, s, u, base, quota_eff)
-            if self.command == 'GET':
-                try:
-                    db.record_sub_fetch(u, ua)
-                except Exception as e:      # bookkeeping only: never fail the subscription itself over it
-                    jobs.log('could not record a subscription fetch: %r' % e)
-            return self.send(200, body, ctype, headers)
         finally:
-            _render_slots.release()
+            slots.release()
+        if self.command == 'GET':
+            try:
+                db.record_sub_fetch(u, ua)
+            except Exception as e:      # bookkeeping only: never fail the subscription itself over it
+                jobs.log('could not record a subscription fetch: %r' % e)
+        return self.send(200, body, ctype, headers)
 
     def rule_file(self, name, ext):
         if name not in rules.SETS:
@@ -2243,12 +2244,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json({'ok': True}, headers={'Set-Cookie': self.member_cookie('', 0)})
         if api == 'me':
             # config_version builds the account's whole Clash config to hash it: same budget as a subscription
-            if not _render_slots.acquire(blocking=False):
+            slots = _render_slots
+            if not slots.acquire(blocking=False):
                 return self.json({'error': 'busy, try again shortly'}, 503, headers=_BUSY)
             try:
-                return self.json(self.member_view(s, u, by_link))
+                view = self.member_view(s, u, by_link)
             finally:
-                _render_slots.release()
+                slots.release()
+            return self.json(view)
         if api == 'qr':
             try:          # same as the other two QR codes: a link too long to encode is refused, not a 500
                 image = qr.svg('%s/s/%s' % (self.base_url(s), u['sub_token']), scale=5)
@@ -2680,7 +2683,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         def go():
             try:
-                certs.issue(host, s['acme_email'], log=jobs.log)
+                certs.issue(host, s['acme_email'], log=jobs.log, proxy=s.get('acme_proxy') or 'auto')
                 db.set_settings(cert_status='ok')
                 apply_async(force=True)
             except Exception as e:
@@ -3004,6 +3007,12 @@ def validate_settings(d, s):
         out['acme_email'] = e
     if 'cert_mode' in d:
         out['cert_mode'] = 'self' if d['cert_mode'] == 'self' else 'auto'
+    if 'acme_proxy' in d:
+        v = str(d['acme_proxy'] or '').strip() or 'auto'
+        err = certs.proxy_setting_error(v)
+        if err:
+            return err
+        out['acme_proxy'] = v
     if 'reality_target' in d:
         t = str(d['reality_target']).strip().lower()
         if not HOST_RE.match(t):

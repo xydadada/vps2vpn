@@ -27,8 +27,8 @@ def tls_info(s):
     old = legacycompat.cert()
     if old:                 # the old panel's certificate, pinned as the old panel's subscriptions did
         try:
-            with open(old['crt'], encoding='utf-8') as f:
-                return {'sni': old['sni'], 'pin': certs.fingerprint(old['crt']), 'pem': f.read()}
+            pem, pin = certs.cert_pem_and_pin(old['crt'])
+            return {'sni': old['sni'], 'pin': pin, 'pem': pem}
         except (OSError, ValueError):
             pass
     host = s.get('domain') or s['public_host']
@@ -36,10 +36,9 @@ def tls_info(s):
         return {'sni': host, 'pin': '', 'pem': ''}
     cert, _ = certs.current(host)
     try:
-        with open(cert, encoding='utf-8') as f:
-            pem = f.read()
-        return {'sni': host, 'pin': certs.fingerprint(cert), 'pem': pem}
-    except OSError:
+        pem, pin = certs.cert_pem_and_pin(cert)
+        return {'sni': host, 'pin': pin, 'pem': pem}
+    except (OSError, ValueError):
         return {'sni': host, 'pin': '', 'pem': ''}
 
 
@@ -68,8 +67,7 @@ def flagged(s, name, country):
 def own_country():
     """This server's country as its own AI check measured it, or ''."""
     from . import aicheck
-    res = aicheck.latest() or {}
-    cc = res.get('country') if isinstance(res.get('country'), str) else ''
+    cc, _ = aicheck.latest_meta()
     return cc if flag(cc) else ''
 
 
@@ -121,11 +119,14 @@ def nodes(s, u, _tls=None):
     # a server the owner marked "maintenance" (and announces: client_node_status) is left out of "Auto"
     from . import nodestatus
     marked = nodestatus.on(s)
-    for n in out:
-        n['ai_score'] = aicheck.score(aicheck.latest())
-        n['rate'] = main_rate
-        n['server_id'] = db.MAIN_SERVER
-        n['maintenance'] = marked and nodestatus.of(s, db.MAIN_SERVER)['state'] == 'maintenance'
+    if out:
+        own_ai_score = aicheck.latest_meta()[1]
+        main_down = marked and nodestatus.of(s, db.MAIN_SERVER)['state'] == 'maintenance'
+        for n in out:
+            n['ai_score'] = own_ai_score
+            n['rate'] = main_rate
+            n['server_id'] = db.MAIN_SERVER
+            n['maintenance'] = main_down
     seen_labels = {_sr_label(main_label)}
     for x in s.get('servers') or []:
         info, lid = x.get('info'), (x.get('idmap') or {}).get(str(u['id']))
@@ -445,12 +446,14 @@ def placeholder_link(u):
 
 
 def links_base64(s, u):
-    # TUIC links have no certificate pinning, so they are only listed with a publicly trusted certificate
-    lines = [share_link(n) for n in nodes(s, u) if n['type'] != 'tuic' or not n.get('pin')]
-    if not lines and placeholder_link(u):
-        lines = [placeholder_link(u)]      # a disabled account: one dead entry that names the reason
-    text = '\n'.join(lines) + '\n'
-    return base64.b64encode(text.encode()).decode()
+    def _build(tls):
+        # TUIC links have no certificate pinning, so they are only listed with a publicly trusted certificate
+        lines = [share_link(n) for n in nodes(s, u, _tls=tls) if n['type'] != 'tuic' or not n.get('pin')]
+        if not lines and placeholder_link(u):
+            lines = [placeholder_link(u)]      # a disabled account: one dead entry that names the reason
+        text = '\n'.join(lines) + '\n'
+        return base64.b64encode(text.encode()).decode()
+    return _render_cached('links', s, u, '', '', _build)
 
 
 # --- Clash / mihomo -----------------------------------------------------------------
@@ -596,13 +599,19 @@ def clash(s, u, base_url, _tls=None):
         'mixed-port': 7890, 'allow-lan': False, 'mode': 'rule', 'log-level': 'warning', 'ipv6': True,
         'unified-delay': True, 'tcp-concurrent': True, 'find-process-mode': 'strict',
         'profile': {'store-selected': True, 'store-fake-ip': True},
-        'sniffer': {'enable': True, 'sniff': {'HTTP': {'ports': [80, '8080-8880'], 'override-destination': True},
-                                              'TLS': {'ports': [443, 8443]}, 'QUIC': {'ports': [443, 8443]}},
+        # parse-pure-ip: an app that dialled an address it resolved itself still gets its name from the
+        # TLS / HTTP header, so the name rules apply (as the old panel's files did).
+        'sniffer': {'enable': True, 'force-dns-mapping': True, 'parse-pure-ip': True,
+                    'sniff': {'HTTP': {'ports': [80, '8080-8880'], 'override-destination': True},
+                              'TLS': {'ports': [443, 8443]}, 'QUIC': {'ports': [443, 8443]}},
                     'skip-domain': ['Mijia Cloud', '+.push.apple.com']},
         'dns': {
-            'enable': True, 'ipv6': True, 'enhanced-mode': 'fake-ip', 'fake-ip-range': '198.18.0.1/16',
+            # No AAAA answers: on a home line with poor IPv6, Chinese sites reached directly waited a second
+            # or two for IPv6 first. Lines to the servers are written as addresses, so IPv6 lines still work.
+            'enable': True, 'ipv6': False, 'enhanced-mode': 'fake-ip', 'fake-ip-range': '198.18.0.1/16',
             'fake-ip-filter': ['*.lan', '*.local', 'localhost.ptlogin2.qq.com', '+.msftconnecttest.com',
-                               '+.msftncsi.com', 'time.*.com', 'ntp.*.com', '+.stun.*.*', '+.stun.*.*.*'],
+                               '+.msftncsi.com', 'time.*.com', 'ntp.*.com', '+.stun.*.*', '+.stun.*.*.*']
+            + ['+.' + d for d in rules.BANK_DIRECT],          # banks get their real address
             'respect-rules': True,
             'default-nameserver': ['223.5.5.5', '119.29.29.29'],
             'proxy-server-nameserver': cn_dns,
@@ -638,6 +647,9 @@ def for_account(s, u):
 _CFG_VER_MAX = 256
 _cfg_ver_lock = threading.Lock()
 _cfg_ver_cache = collections.OrderedDict()
+_RENDER_CACHE_MAX = 64
+_render_lock = threading.Lock()
+_render_cache = collections.OrderedDict()
 _CUSTOM_KEYS = ('custom_direct', 'custom_proxy', 'custom_block')
 
 
@@ -653,8 +665,8 @@ def _freeze(v):
 
 def _cfg_version_key(sa, u, base_url, tls):
     from . import aicheck, cores, nodestatus, shaper
-    ai_cc = own_country()
-    ai_score = aicheck.score(aicheck.latest())
+    ai_cc_raw, ai_score = aicheck.latest_meta()
+    ai_cc = (ai_cc_raw if flag(ai_cc_raw) else '') if own_country is _ORIG_OWN_COUNTRY else own_country()
     ns_on = nodestatus.on(sa)
     ns_main = nodestatus.of(sa, db.MAIN_SERVER)['state'] if ns_on else ''
     ns_joined = tuple((x.get('id'), nodestatus.current(x.get('status'))['state'] == 'maintenance')
@@ -675,7 +687,7 @@ def _cfg_version_key(sa, u, base_url, tls):
     )
     return (
         base_url, u_key, tuple(s_items),
-        (tls['sni'], tls['pin']),
+        (tls['sni'], tls['pin'], tls.get('pem', '')),
         (ai_cc, ai_score),
         _freeze(legacycompat.layout()),
         bool(system.hopping_listed(sa)),
@@ -683,6 +695,46 @@ def _cfg_version_key(sa, u, base_url, tls):
         bool(cores.can_slow_here(sa)),
         bool(ns_on), ns_main, ns_joined,
     )
+
+
+def _render_cacheable(fmt):
+    if nodes is not _ORIG_NODES:
+        return False
+    if fmt == 'clash':
+        return clash is _ORIG_CLASH and ai_servers is _ORIG_AI_SERVERS
+    if fmt == 'singbox':
+        return singbox is _ORIG_SINGBOX and ai_servers is _ORIG_AI_SERVERS
+    if fmt == 'shadowrocket':
+        return shadowrocket_proxy is _ORIG_SR_PROXY and ai_servers is _ORIG_AI_SERVERS
+    if fmt == 'links':
+        return share_link is _ORIG_SHARE_LINK
+    return False
+
+
+def _render_cached(fmt, s, u, base_url, extra, builder):
+    tls = tls_info(s)
+    if not _render_cacheable(fmt):
+        return builder(tls)
+    key = (fmt, extra, _cfg_version_key(s, u, base_url, tls))
+    try:
+        with _render_lock:
+            cached = _render_cache.get(key)
+            if cached is not None:
+                _render_cache.move_to_end(key)
+                return cached
+    except TypeError:
+        key = None
+    body = builder(tls)
+    if key is not None:
+        with _render_lock:
+            try:
+                _render_cache[key] = body
+                _render_cache.move_to_end(key)
+                if len(_render_cache) > _RENDER_CACHE_MAX:
+                    _render_cache.popitem(last=False)
+            except TypeError:
+                pass
+    return body
 
 
 def config_version(s, u, base_url):
@@ -720,15 +772,16 @@ def clash_yaml(s, u, base_url):
     """JSON is valid YAML 1.2, and every Clash/mihomo build reads it as a YAML profile."""
     # a comment line: a line break in the name (older panels let a rename through) would end it and add YAML
     name = re.sub(r'[\x00-\x1f\x7f\u0085  ]+', ' ', str(u['name']))
-    return '# vps2vpn %s - %s\n' % (name, time.strftime('%Y-%m-%d %H:%M')) + \
-        json.dumps(clash(s, u, base_url), ensure_ascii=False, indent=1)
+    body = _render_cached('clash', s, u, base_url, '',
+                          lambda tls: json.dumps(clash(s, u, base_url, _tls=tls), ensure_ascii=False, indent=1))
+    return '# vps2vpn %s - %s\n' % (name, time.strftime('%Y-%m-%d %H:%M')) + body
 
 
 # --- sing-box (1.12+ format) -----------------------------------------------------
-def singbox(s, u, base_url):
+def singbox(s, u, base_url, _tls=None):
     g = names(s)
     outs = []
-    ns = nodes(s, u)
+    ns = nodes(s, u, _tls=_tls)
     for n in ns:
         if n['type'] == 'hy2':
             o = {'type': 'hysteria2', 'tag': n['name'], 'server': n['server'],
@@ -830,6 +883,13 @@ def singbox(s, u, base_url):
             rule['action'] = 'reject'
         else:
             rule['outbound'] = target[to]
+        last = route_rules[-1]
+        if (kind in ('suffix', 'cidr') and set(rule) == set(last) and len(rule) == 2
+                and all(last[k] == rule[k] for k in ('action', 'outbound') if k in rule)):
+            # a run of names (or address blocks) going to the same place is one rule: same first match, fewer rules
+            field = 'domain_suffix' if kind == 'suffix' else 'ip_cidr'
+            last[field] = last[field] + rule[field]
+            continue
         route_rules.append(rule)
         if kind == 'set':
             rule_sets.append({'type': 'remote', 'tag': value, 'format': 'binary',
@@ -956,9 +1016,9 @@ def _sr_line_group(s, label, members, test):
     return '%s = fallback, %s, %s' % (label, ', '.join(members) or 'REJECT', test)
 
 
-def shadowrocket(s, u, base_url, sub_url=''):
+def _shadowrocket_body(s, u, base_url, sub_url='', _tls=None):
     g = names(s)
-    ns = nodes(s, u)
+    ns = nodes(s, u, _tls=_tls)
     old = bool(legacycompat.layout())
     if old:     # a panel moved over: like its Shadowrocket file, Reality over IPv4 only
         ns = [n for n in ns if n['type'] == 'reality' and ':' not in n['server']]
@@ -1045,14 +1105,27 @@ def shadowrocket(s, u, base_url, sub_url=''):
         'always-reject-url-rewrite = false',
         'private-ip-answer = true',
         'dns-direct-fallback-proxy = true',
+        # banks and payment: their apps get the real address, not a fake one (as Clash's fake-ip-filter)
+        'always-real-ip = ' + ', '.join(x for d in rules.BANK_DIRECT for x in (d, '*.' + d)),
         'udp-policy-not-supported-behaviour = REJECT',
     ]
     if sub_url:
         general.append('update-url = %s?format=shadowrocket' % sub_url)
+    return '\n'.join(general) + '\n\n[Proxy]\n' + '\n'.join(lines) + '\n\n[Proxy Group]\n' + \
+        '\n'.join(groups) + '\n\n[Rule]\n' + '\n'.join(rule_lines) + '\n'
+
+
+def shadowrocket(s, u, base_url, sub_url=''):
+    body = _render_cached('shadowrocket', s, u, base_url, sub_url,
+                          lambda tls: _shadowrocket_body(s, u, base_url, sub_url, _tls=tls))
     head = '# vps2vpn %s - %s\n# Nodes, routing and DNS in one file. Pick this config, set Global Routing to "Config".\n' % (
         _sr_label(u['name']), time.strftime('%Y-%m-%d %H:%M'))
-    return head + '\n'.join(general) + '\n\n[Proxy]\n' + '\n'.join(lines) + '\n\n[Proxy Group]\n' + \
-        '\n'.join(groups) + '\n\n[Rule]\n' + '\n'.join(rule_lines) + '\n'
+    return head + body
+
+
+def _singbox_json(s, u, base_url):
+    return _render_cached('singbox', s, u, base_url, '',
+                          lambda tls: json.dumps(singbox(s, u, base_url, _tls=tls), ensure_ascii=False, indent=1))
 
 
 # --- choose a format from the client's User-Agent ---------------------------------
@@ -1115,7 +1188,7 @@ def render(fmt, s, u, base_url, quota_gb=None):
     if fmt == 'clash':
         return 'text/yaml; charset=utf-8', clash_yaml(s, u, base_url), headers
     if fmt == 'singbox':
-        return 'application/json; charset=utf-8', json.dumps(singbox(s, u, base_url), ensure_ascii=False, indent=1), headers
+        return 'application/json; charset=utf-8', _singbox_json(s, u, base_url), headers
     if fmt == 'shadowrocket':
         headers['Content-Disposition'] = "attachment; filename*=UTF-8''%s.conf" % qname
         return 'text/plain; charset=utf-8', shadowrocket(s, u, base_url, '%s/s/%s' % (base_url, u['sub_token'])), headers
@@ -1158,3 +1231,12 @@ def import_links(sub_url, name, pin=''):
         'stash': 'stash://install-config?url=%s&name=%s' % (urllib.parse.quote(sub_url + '?format=clash', safe=''), qn),
         'karing': 'karing://install-config?url=%s&name=%s' % (q, qn),
     }
+
+
+_ORIG_OWN_COUNTRY = own_country
+_ORIG_NODES = nodes
+_ORIG_AI_SERVERS = ai_servers
+_ORIG_CLASH = clash
+_ORIG_SINGBOX = singbox
+_ORIG_SR_PROXY = shadowrocket_proxy
+_ORIG_SHARE_LINK = share_link

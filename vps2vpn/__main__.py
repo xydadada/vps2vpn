@@ -87,7 +87,7 @@ def cmd_init(a):
     cert_host = s_cur['domain'] or s_cur['public_host']
     if a.acme and s_cur['cert_mode'] == 'auto' and cert_host and not certs.trusted(cert_host):
         try:
-            certs.issue(cert_host, s_cur['acme_email'])
+            certs.issue(cert_host, s_cur['acme_email'], proxy=s_cur.get('acme_proxy') or 'auto')
             db.set_settings(cert_status='ok')
         except Exception as e:      # never fail the install over a certificate
             db.set_settings(cert_status='failed: %s' % str(e)[:200])
@@ -263,7 +263,15 @@ def cmd_cert(a):
     if not host:
         sys.exit('no server address or domain configured')
     try:
-        certs.issue(host, s['acme_email'], staging=a.staging)
+        if a.proxy:
+            err = certs.proxy_setting_error(a.proxy)
+            if err:
+                sys.exit(err)
+        proxy = a.proxy or s.get('acme_proxy') or 'auto'
+        before = certs.current(host)
+        certs.issue(host, s['acme_email'], staging=a.staging, proxy=proxy)
+    except SystemExit:
+        raise
     except Exception as e:
         if not a.staging:
             db.set_settings(cert_status='failed: %s' % str(e)[:200])
@@ -272,8 +280,16 @@ def cmd_cert(a):
         # a staging certificate is untrusted and stored aside: do not mark the real one ok or hand it to the cores
         print('staging certificate obtained (test only; nothing was changed)')
         return
+    if a.proxy and a.save:
+        db.set_settings(acme_proxy=a.proxy.strip())
+        print('certificate proxy saved: renewals use %s from now on' % a.proxy.strip())
     db.set_settings(cert_status='ok')
-    print('changed:', cores.apply(force=True) or 'nothing')     # force: same config text, new certificate files
+    if certs.current(host) != before:
+        print('changed:', cores.apply() or 'nothing')       # other certificate files: the configs change
+    else:
+        # same files, new certificate: Hysteria and sing-box reload it on their next handshakes (see
+        # jobs.Scheduler's renewal), so no restart that would drop every connection
+        print('certificate renewed; Hysteria and TUIC load it on their next handshakes')
 
 
 def cmd_doctor(a):
@@ -303,7 +319,7 @@ def cmd_fix(a):
 
 def _cert_now(s):
     try:
-        certs.issue(s['domain'] or s['public_host'], s['acme_email'])
+        certs.issue(s['domain'] or s['public_host'], s['acme_email'], proxy=s.get('acme_proxy') or 'auto')
         db.set_settings(cert_status='ok')
     except Exception as e:
         db.set_settings(cert_status='failed: %s' % str(e)[:200])
@@ -407,6 +423,9 @@ def main(argv=None):
     sub.add_parser('rules', help='refresh the routing rule mirror').set_defaults(fn=cmd_rules)
     x = sub.add_parser('cert', help='get a Let\'s Encrypt certificate now')
     x.add_argument('--staging', action='store_true')
+    x.add_argument('--proxy', default='', help='auto (default: direct, else a local WARP proxy), direct, '
+                   'or http://host:port to reach Let\'s Encrypt through')
+    x.add_argument('--save', action='store_true', help='keep --proxy for automatic renewals once it worked')
     x.set_defaults(fn=cmd_cert)
     x = sub.add_parser('doctor', help='check everything and say how to fix problems')
     x.add_argument('--json', action='store_true')

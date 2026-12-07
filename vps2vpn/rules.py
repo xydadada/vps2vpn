@@ -40,11 +40,15 @@ SETS = {
 
 # Small, high-value lists kept inline (no download needed).
 AD_EXCEPTIONS_PROXY = ['googletagmanager.com', 'google-analytics.com', 'app-measurement.com', 'clarity.ms']
+# Chinese push and device-check SDKs the ad list blocks: bank apps' sign-in and face checks and app notifications
+# need them (the old panel let them through; the owner chose the same on 12-07). Direct, before the ad list.
+AD_EXCEPTIONS_DIRECT = ['getui.com', 'igexin.com', 'umeng.com', 'umengcloud.com']
 # Google's .cn names (Play Store downloads use services.googleapis.cn) resolve to Google servers that are blocked
 # in China; the cn list's catch-all "DOMAIN-SUFFIX,cn" would send them direct and Google Play stalls.
 FOREIGN_CN_PROXY = ['googleapis.cn', 'google.cn', 'g.cn']
-CN_DIRECT_SUFFIX = ['steamcontent.com', 'steamserver.net', 'dl.steam.clngaa.com', 'download.windowsupdate.com',
-                    'dl.delivery.mp.microsoft.com', 'officecdn.microsoft.com.edgesuite.net', 'mzstatic.com',
+CN_DIRECT_SUFFIX = ['steamcontent.com', 'steamserver.net', 'dl.steam.clngaa.com', 'windowsupdate.com',
+                    'update.microsoft.com', 'delivery.mp.microsoft.com', 'officecdn.microsoft.com',
+                    'officecdn.microsoft.com.edgesuite.net', 'mzstatic.com',
                     'cdn-apple.com', 'epicgames-download1-1251447533.file.myqcloud.com']
 # Microsoft 365 (Office, Outlook, Teams, work OneDrive on SharePoint) and iCloud are reachable from China and have
 # edges there, but the geolocation-!cn list would send them through the proxy: mail, meetings and sync then cross
@@ -57,13 +61,40 @@ OFFICE_CLOUD_DIRECT = ['office.com', 'office.net', 'office365.com', 'microsoft36
                        'sharepoint.com', 'onenote.com', 'lync.com', 'teams.microsoft.com', 'teams.live.com',
                        'icloud.com', 'icloud-content.com', 'apple-cloudkit.com', 'me.com']
 
+# Chinese banks, payment and their risk checks: always direct (not the "国内服务" choice), looked up by the
+# Chinese resolver and given their real address, never a fake one. A bank app that sees a foreign exit or a
+# 198.18.x.x address may refuse to log in or flag the account; several of these names are .com names that the cn
+# list does not have, so they would otherwise go through the proxy.
+BANK_DIRECT = ['icbc.com.cn', 'icbc.com', 'ccb.com', 'abchina.com', 'abchina.com.cn', 'boc.cn',
+               'bankofchina.com', 'bankcomm.com', 'cmbchina.com', 'cmbimg.com', 'cmbc.com.cn', 'spdb.com.cn',
+               'cib.com.cn', 'citicbank.com', 'cebbank.com', 'hxb.com.cn', 'pingan.com', 'pingan.com.cn',
+               'pinganbank.com', 'psbc.com', 'cgbchina.com.cn', 'bankofbeijing.com.cn', 'bosc.cn', 'czbank.com',
+               'webank.com', 'mybank.cn', 'unionpay.com', 'unionpaysecure.com', '95516.com', 'chinaums.com',
+               'alipay.com', 'alipay.cn', 'alipayobjects.com', 'tenpay.com',
+               'jdpay.com', 'bestpay.com.cn', 'cmpay.com', 'yeepay.com', 'lakala.com', 'chinapay.com',
+               '95599.cn', 'cfca.com.cn', 'chinabond.com.cn', 'chinaclear.cn']
+
 # AI services, kept inline so they are routed right even before the rule files are downloaded. They all go to
 # the "AI" group, which stays on one server until that server is down (see subscription.ai_failover).
 AI_SUFFIX = ['anthropic.com', 'claude.ai', 'claude.com', 'claudeusercontent.com', 'clau.de', 'openai.com',
              'chatgpt.com', 'oaistatic.com', 'oaiusercontent.com', 'sora.com', 'gemini.google.com',
              'aistudio.google.com', 'generativelanguage.googleapis.com', 'notebooklm.google.com',
              'alkalimakersuite-pa.clients6.google.com', 'proactivebackend-pa.googleapis.com',
-             'ai.google.dev', 'deepmind.google', 'x.ai', 'grok.com', 'perplexity.ai']
+             'ai.google.dev', 'deepmind.google', 'x.ai', 'grok.com', 'perplexity.ai', 'chatgptusercontent.com',
+             'character.ai', 'replicate.com', 'suno.com', 'runwayml.com']
+# What the AI sites load from other companies while you use them: sign-in, captchas, payments, feature flags, usage
+# and error reports (the old panel's AI group had them too; several are in the ad list, which comes later). Through the normal proxy they would leave from another server than the AI site itself, and two
+# exits in one session is what their risk checks flag. They follow the AI group too (only while it is on).
+AI_HELPER_SUFFIX = ['auth0.com', 'hcaptcha.com', 'arkoselabs.com', 'challenges.cloudflare.com',
+                    'stripe.com', 'stripe.network', 'stripecdn.com', 'statsig.com', 'statsigapi.net',
+                    'featuregates.org', 'statsigcdn.com', 'featureassets.org', 'prodregistryv2.org',
+                    'funcaptcha.com', 'workos.com', 'workoscdn.com', 'growthbook.io', 'usefathom.com',
+                    'livekit.cloud', 'segment.io', 'segment.com', 'datadoghq.com', 'browser-intake-datadoghq.com',
+                    'anthropic.com.cdn.cloudflare.net',
+                    'sentry.io', 'intercom.io', 'intercom.com', 'intercomcdn.com',
+                    'gemini.google', 'bard.google.com', 'makersuite.google.com', 'aisandbox-pa.googleapis.com']
+# Anthropic's published address ranges (for apps that connect by address)
+AI_CIDR = ['160.79.104.0/23', '2607:6bc0::/48']
 
 
 # The owner's own lists (custom_block / custom_direct / custom_proxy). Up to this many domains in a list are written
@@ -186,12 +217,69 @@ def cidr_rule(net):
     return 'IP-CIDR6' if ':' in net else 'IP-CIDR'
 
 
+def safety_exceptions(s):
+    """[(domain, target)] of the built-in names that must keep their route even under a broad entry of the
+    owner's: Google's .cn names, the ad-list exceptions, banks and the AI services."""
+    out = [(d, 'proxy') for d in FOREIGN_CN_PROXY] + [(d, 'direct') for d in BANK_DIRECT]
+    if s.get('block_ads', True):
+        out += [(d, 'proxy') for d in AD_EXCEPTIONS_PROXY] + [(d, 'cn') for d in AD_EXCEPTIONS_DIRECT]
+    if s.get('ai_group', True):
+        out += [(d, 'ai') for d in AI_SUFFIX + AI_HELPER_SUFFIX]
+    return out
+
+
+def _safety_exceptions_flags(block_ads, ai_group):
+    out = [(d, 'proxy') for d in FOREIGN_CN_PROXY] + [(d, 'direct') for d in BANK_DIRECT]
+    if block_ads:
+        out += [(d, 'proxy') for d in AD_EXCEPTIONS_PROXY] + [(d, 'cn') for d in AD_EXCEPTIONS_DIRECT]
+    if ai_group:
+        out += [(d, 'ai') for d in AI_SUFFIX + AI_HELPER_SUFFIX]
+    return out
+
+
+def _broadly_covered_indexed(d, entries, parents, all_words):
+    if d in entries or d in parents:
+        return False
+    idx = d.find('.')
+    while idx != -1:
+        if d[idx + 1:] in entries:
+            return True
+        idx = d.find('.', idx + 1)
+    return any(w in d for w in all_words)
+
+
+def broadly_covered(d, own, words):
+    """True when an owner's entry covers d only as part of something larger (a parent domain or a keyword)
+    and no entry names d or a name under it."""
+    entries = {e for key, _ in CUSTOM_TARGET for e in own[key]}
+    if d in entries or any(e.endswith('.' + d) for e in entries):
+        return False
+    parts = d.split('.')
+    return (any('.'.join(parts[i:]) in entries for i in range(1, len(parts)))
+            or any(w in d for key, _ in CUSTOM_TARGET for w in words[key]))
+
+
 @functools.lru_cache(maxsize=32)
 def _plan_bundle_cached(block_t, direct_t, proxy_t, block_ads, ai_group):
     plan = [('set', 'private', 'direct'), ('set', 'private-ip', 'direct')]
-    # The owner's own lists come first: block, then direct, then proxy (a domain in two lists: first wins).
     seen = set()
     own, words, nets, _ = _split_custom_cached(block_t, direct_t, proxy_t)
+    # A broad entry of the owner's (a whole top-level domain like "cn", a parent domain, a keyword) does not
+    # swallow the built-in exceptions under it: services.googleapis.cn still goes through the proxy when the
+    # direct list says "cn" (#426). An entry that names the exception itself, or a name under it, still wins.
+    entries = {e for key, _ in CUSTOM_TARGET for e in own[key]}
+    parents = set()
+    for e in entries:
+        idx = e.find('.')
+        while idx != -1:
+            parents.add(e[idx + 1:])
+            idx = e.find('.', idx + 1)
+    all_words = tuple(w for key, _ in CUSTOM_TARGET for w in words[key])
+    for d, to in _safety_exceptions_flags(block_ads, ai_group):
+        if _broadly_covered_indexed(d, entries, parents, all_words):
+            seen.add(d)
+            plan.append(('suffix', d, to))
+    # The owner's own lists come first: block, then direct, then proxy (a domain in two lists: first wins).
     for key, to in CUSTOM_TARGET:
         seen.update(own[key])
         if len(own[key]) > CUSTOM_INLINE_MAX:
@@ -212,11 +300,21 @@ def _plan_bundle_cached(block_t, direct_t, proxy_t, block_ads, ai_group):
         if d not in seen:
             seen.add(d)
             plan.append(('suffix', d, 'proxy'))
+    for d in BANK_DIRECT:                 # banks: before the ad, AI and proxy lists
+        if d not in seen:
+            seen.add(d)
+            plan.append(('suffix', d, 'direct'))
+    if block_ads:          # next to the banks: both are looked up by the Chinese resolver
+        for d in AD_EXCEPTIONS_DIRECT:
+            if d not in seen:
+                seen.add(d)
+                plan.append(('suffix', d, 'cn'))
     if ai_group:
-        for d in AI_SUFFIX:
+        for d in AI_SUFFIX + AI_HELPER_SUFFIX:
             if d not in seen:
                 seen.add(d)
                 plan.append(('suffix', d, 'ai'))
+        plan += [('cidr', n, 'ai') for n in AI_CIDR]
     if block_ads:
         plan.append(('set', 'ads', 'reject'))
     if ai_group:
