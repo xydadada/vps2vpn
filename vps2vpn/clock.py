@@ -84,9 +84,13 @@ def forget():
         _cached = (0.0, None, None)
 
 
-def local(ts=None):
+_UNSET = object()
+
+
+def local(ts=None, tz=_UNSET):
     ts = time.time() if ts is None else ts
-    tz = zone()
+    if tz is _UNSET:
+        tz = zone()
     if tz is None:
         return time.localtime(ts)
     return dt.datetime.fromtimestamp(ts, tz).timetuple()
@@ -141,9 +145,12 @@ def strftime(fmt, ts=None):
     return time.strftime(fmt, local(ts))
 
 
-def date_of(ts):
+def date_of(ts, tz=_UNSET):
     """'2026-12-31' for a moment in the owner's time zone; '' for 0 (never)."""
-    return strftime('%Y-%m-%d', ts) if ts else ''
+    if not ts:
+        return ''
+    t = local(ts, tz=tz)
+    return '%04d-%02d-%02d' % (t.tm_year, t.tm_mon, t.tm_mday)
 
 
 def day_end(text):

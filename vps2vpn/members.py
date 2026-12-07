@@ -157,11 +157,12 @@ def given_away(uid, users=None, now=None, index=None):
     return _given_away(uid, index, now, set())
 
 
-def effective_quota(u, users=None, now=None, index=None):
+def effective_quota(u, users=None, now=None, index=None, shared=None):
     """Quota in GB after what the user shares with invitees (0 = unlimited)."""
     if not u['quota_gb']:
         return 0
-    return max(0.0, u['quota_gb'] + extra(u) - given_away(u['id'], users, now, index))
+    used_shared = given_away(u['id'], users, now, index) if shared is None else shared
+    return max(0.0, u['quota_gb'] + extra(u) - used_shared)
 
 
 def extra(u):

@@ -710,6 +710,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     server_version = 'nginx'
     sys_version = ''
     protocol_version = 'HTTP/1.1'
+    disable_nagle_algorithm = True
     is_tls = False
 
     def log_message(self, *a):
@@ -1669,6 +1670,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         names = {u['id']: u['name'] for u in all_users}
         invitees = members.invitee_index(all_users)
         online = online_all(s)
+        now = time.time()
+        tz = clock.zone()
         for u in all_users:
             sub = '%s/s/%s' % (base, u['sub_token'])
             row = {k: u[k] for k in ('id', 'name', 'quota_gb', 'expire_at', 'reset_day', 'used_up', 'used_down',
@@ -1676,11 +1679,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                      'invite_deduct', 'remote_id', 'max_ips', 'paused_until', 'expire_after_days',
                                      'sub_fetched_at', 'sub_ua', 'speed_mbps', 'throttle_mbps', 'throttled', 'extra_gb')}
             row['servers'] = db.server_list(u)
-            row['expire_day'] = clock.date_of(u['expire_at'])      # in the panel's time zone, not the browser's
+            row['expire_day'] = clock.date_of(u['expire_at'], tz=tz)      # in the panel's time zone, not the browser's
             row['limit_mbps'] = db.limit_mbps(u)
             row['sub_url'] = sub
-            row['quota_eff'] = members.effective_quota(u, index=invitees)
-            row['shared_gb'] = members.given_away(u['id'], index=invitees)
+            shared = members.given_away(u['id'], now=now, index=invitees)
+            row['quota_eff'] = members.effective_quota(u, now=now, index=invitees, shared=shared)
+            row['shared_gb'] = shared
             row['has_login'] = bool(u['login_hash'])
             row['invited_by_name'] = names.get(u['invited_by'], '')
             row['online'] = (online or {}).get(u['id'])
