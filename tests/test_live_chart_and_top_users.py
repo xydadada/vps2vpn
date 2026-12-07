@@ -221,6 +221,85 @@ assert.equal(S.livePts.length, 1, 'updateHome persists live points into S.livePt
         res = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=15)
         self.assertEqual(res.returncode, 0, res.stderr)
 
+    @unittest.skipUnless(shutil.which('node'), 'needs Node.js')
+    def test_liquid_pill_spring_physics_and_css_details(self):
+        kit = (STATIC / 'kit.js').read_text(encoding='utf-8')
+        app = (STATIC / 'app.js').read_text(encoding='utf-8')
+        css = (STATIC / 'style.css').read_text(encoding='utf-8')
+        # Verify overlooked CSS & accessibility details are present
+        for tok in (
+            '--glass-rim-grad:', 'mask-composite:exclude', '.login-card{max-width:400px;padding:',
+            '.side{gap:16px;overflow-x:hidden;overflow-y:auto;', '.lg-pill{', '.has-lg-pill',
+            '.check input[type=checkbox]{', '.c-sel input[type=checkbox]{', 'select,.toolbar select{',
+            '.fix{margin-top:6px;', '.panel-b code:not(.code-chip)', '.panel details:not(.more)>summary{',
+            '@media (prefers-reduced-transparency:reduce),(prefers-contrast:more)',
+        ):
+            self.assertIn(tok, css, tok)
+        self.assertIn('LiquidPill.mount(', app)
+        self.assertIn('LiquidPill.syncAll()', app)
+        self.assertIn('ctx.rect(pl, pt - 4, plotW, plotH + 6); ctx.clip()', app)
+
+        sec_pill = kit[kit.index('const LiquidPill=(()=>{'):kit.index('/* Liquid Glass specular sheen:')]
+        script = r'''
+const assert = require('node:assert/strict');
+let reduced = false;
+const isReducedMotion = () => reduced;
+const Ticker = {items: new Set(), add(o){this.items.add(o);}, remove(o){this.items.delete(o);}, start(){}};
+function mkEl(tag) {
+  const cls = new Set();
+  return {
+    tag, style: {}, isConnected: true, offsetWidth: 200, offsetHeight: 40,
+    offsetLeft: 0, offsetTop: 0, children: [],
+    classList: {add: c => cls.add(c), remove: c => cls.delete(c), contains: c => cls.has(c)},
+    prepend(el) { this.children.unshift(el); },
+    querySelector(sel) { return this._active || null; },
+  };
+}
+function h(tag, attrs) { const e = mkEl(tag); if (attrs && attrs.class) e.classList.add(attrs.class); return e; }
+''' + sec_pill + r'''
+// 1. Real spring physics converges cleanly to target and reaches idle
+const st = {x: 0, y: 0, w: 100, h: 36, vx: 0, vy: 0, vw: 0, vh: 0, tx: 0, ty: 120, tw: 100, th: 36};
+let steps = 0, running = true;
+while (running && steps < 120) { running = LiquidPill.stepSpring(st, 1 / 60); steps++; }
+assert.equal(running, false, 'damped spring settles to idle within 2 seconds');
+assert.ok(steps >= 10 && steps < 80, 'spring glides over realistic frame count: ' + steps);
+assert.equal(st.y, 120);
+assert.equal(st.vy, 0);
+
+// 2. Mount snaps initially, springs on switch, and snaps immediately under reduced motion
+const nav = mkEl('nav');
+const a1 = Object.assign(mkEl('button'), {offsetLeft: 0, offsetTop: 10, offsetWidth: 180, offsetHeight: 36});
+const a2 = Object.assign(mkEl('button'), {offsetLeft: 0, offsetTop: 94, offsetWidth: 180, offsetHeight: 36});
+nav._active = a1;
+const inst = LiquidPill.mount(nav, '.nav-item[aria-current=page]');
+assert.equal(inst.st.y, 10, 'initial mount snaps directly to active item');
+assert.equal(inst.pill.style.opacity, '1');
+nav._active = a2;
+assert.equal(inst.sync(false), true, 'switching active item triggers spring motion');
+assert.equal(inst.tick(100), true, 'first frame moves toward target with spring velocity');
+assert.ok(inst.st.y > 10 && inst.st.y < 94, 'intermediate frame smoothly interpolated');
+assert.ok(inst.pill.style.transform.includes('scale('), 'velocity-coupled stretch applied while gliding');
+
+// 3. Reduced motion snaps instantaneously without animation frames
+reduced = true;
+nav._active = a1;
+assert.equal(inst.sync(false), false, 'reduced motion skips animation');
+assert.equal(inst.st.y, 10);
+
+// 4. Hidden container hides pill cleanly and snaps on reveal without fly-in
+reduced = false;
+nav.offsetWidth = 0;
+inst.sync(false);
+assert.equal(inst.pill.style.opacity, '0', 'hidden container hides pill');
+nav.offsetWidth = 200;
+nav._active = a2;
+assert.equal(inst.sync(false), false, 'reveal after hidden snaps directly to target');
+assert.equal(inst.st.y, 94);
+'''
+        res = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=15)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+
 
 # Turn off inherited AdminWeb tests so they do not run twice (see AGENTS.md).
 for _name in list(vars(ta.AdminWeb)):

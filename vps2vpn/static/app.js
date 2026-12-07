@@ -637,6 +637,11 @@ async function renderShell() {
   const scrim = h('div', {class: 'scrim', id: 'scrim', onclick: closeDrawer});
   document.body.replaceChildren(h('div', {class: 'app'}, side, h('main', {class: 'main'}, top, h('div', {id: 'view'}))), tabbar, scrim, drawer);
   Theme.mount();
+  if (typeof LiquidPill !== 'undefined') {
+    const navEl = side.querySelector('.nav');
+    if (navEl) LiquidPill.mount(navEl, '.nav-item[aria-current=page]');
+    LiquidPill.mount(tabbar, 'button[aria-current=page]');
+  }
   if (!S.escBound) {
     S.escBound = true;
     document.addEventListener('keydown', e => {
@@ -686,6 +691,7 @@ function go(v, how) {
   S.viewSeq++;
   for (const ch of Object.values(S.charts)) if (ch && ch.destroy) ch.destroy();
   for (const b of document.querySelectorAll('[data-view]')) b.setAttribute('aria-current', b.dataset.view === v ? 'page' : 'false');
+  if (typeof LiquidPill !== 'undefined') LiquidPill.syncAll();
   const vv = VIEWS.find(x => x[0] === v);
   $('viewTitle').textContent = t(vv[2]); $('viewKicker').textContent = t('k_' + v);
   S.charts = {};
@@ -806,7 +812,7 @@ class HistChart {
     ctx.textAlign = 'left';
     const vis = pts.filter(p => p.t >= t0);
     const curves = new Map();
-    ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.save(); ctx.beginPath(); ctx.rect(pl, pt - 4, plotW, plotH + 6); ctx.clip(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     for (const s of [...this.o.series].reverse()) {
       const col = P[s.color] || s.color, segs = [[]], list = [];
       vis.forEach((p, i) => { if (i && p.t - vis[i - 1].t > 900) segs.push([]); if (p[s.key] != null) segs[segs.length - 1].push([X(p.t), Y(p[s.key])]); });
@@ -865,6 +871,8 @@ class HistChart {
       } else {
         this.tip.classList.add('hide');
       }
+    } else {
+      this.tip.classList.add('hide');
     }
   }
 }
@@ -1752,7 +1760,12 @@ function spark(cv, vals) {
     const ok = vals.filter(v => v != null), max = Math.max(200, ...ok) * 1.15, n = Math.max(1, vals.length - 1);
     vals.forEach((v, i) => { if (v == null) { ctx.fillStyle = alpha(P.danger || '#e5432a', .7); ctx.fillRect(i / n * w - 1, 0, 2, hh); } });
     const pts = vals.map((v, i) => v == null ? null : [i / n * w, hh - 2 - v / max * (hh - 4)]).filter(Boolean);
-    if (pts.length > 1) { ctx.strokeStyle = P.down; ctx.lineWidth = 1.6; ctx.beginPath(); traceMonotone(ctx, pts, true); ctx.stroke(); }
+    if (pts.length > 1) {
+      const m = monotoneSlopes(pts), g = ctx.createLinearGradient(0, 0, 0, hh);
+      g.addColorStop(0, alpha(P.down, .24)); g.addColorStop(1, alpha(P.down, 0));
+      ctx.beginPath(); traceMonotone(ctx, pts, true, m); ctx.lineTo(pts[pts.length - 1][0], hh); ctx.lineTo(pts[0][0], hh); ctx.closePath(); ctx.fillStyle = g; ctx.fill();
+      ctx.strokeStyle = P.down; ctx.lineWidth = 1.65; ctx.lineCap = 'round'; ctx.beginPath(); traceMonotone(ctx, pts, true, m); ctx.stroke();
+    }
     return false;
   }});
   Ticker.start();
