@@ -738,13 +738,26 @@ class ServerMonth(tu.Base):
     def test_rates_use_only_interfaces_seen_both_times(self):
         samples = iter([{'eth0': [1000, 1000], 'wg0': [10 ** 9, 10 ** 9]},
                         {'eth0': [3000, 2000], 'wg1': [10 ** 9, 10 ** 9]}])
-        clock = iter([100.0, 102.0])
+        clock = iter([100.0, 104.0])
         with mock.patch.dict(system._last_net, clear=True), \
                 mock.patch.object(system, 'net_counters', lambda: next(samples)), \
                 mock.patch.object(system.time, 'monotonic', lambda: next(clock)):
             system.health()
             out = system.health()
-        self.assertEqual((out['rx_rate'], out['tx_rate']), (1000, 500))     # wg0 gone, wg1 new: no spike
+        self.assertEqual((out['rx_rate'], out['tx_rate']), (500, 250))      # wg0 gone, wg1 new: no spike
+
+    def test_rate_is_never_taken_over_a_moment(self):
+        # Two readers a moment apart (a poll, the scheduler, another tab): the second gets the rate of the
+        # last full window, not a burst over 0.3 s that the live chart would draw as a spike.
+        samples = iter([{'eth0': [0, 0]}, {'eth0': [5000, 5000]}, {'eth0': [9000, 5300]}, {'eth0': [10000, 6000]}])
+        clock = iter([100.0, 105.0, 105.3, 109.0])
+        with mock.patch.dict(system._last_net, clear=True), \
+                mock.patch.object(system, 'net_counters', lambda: next(samples)), \
+                mock.patch.object(system.time, 'monotonic', lambda: next(clock)):
+            system.health()
+            self.assertEqual(system.health()['rx_rate'], 1000)
+            self.assertEqual(system.health()['rx_rate'], 1000)               # 0.3 s later: unchanged
+            self.assertEqual(system.health()['rx_rate'], 1250)               # 4 s after the window began
 
     def test_upgrade_from_summed_counters_continues(self):
         s = db.settings()

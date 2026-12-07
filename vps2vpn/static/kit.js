@@ -186,7 +186,7 @@ function drawAmbientWaves(cv,tm,lanes,dots){if(!cv._wave){cv._wave={pts:Array.fr
 /* Streaming chart: the time axis glides continuously; rendering trails real time by
    ~1.5 sample intervals so the newest segment is always already known (no jumps). */
 class LiveChart{
- constructor(el,o){this.el=el;this.o=Object.assign({span:180,delay:7.5,axis:true,series:[{key:'down',color:'down',fill:true},{key:'up',color:'up',fill:false}],min:0.2,pad:[10,8,18,8],head:true},o||{});
+ constructor(el,o){this.el=el;this.o=Object.assign({span:180,delay:7.5,axis:true,series:[{key:'down',color:'down',fill:true},{key:'up',color:'up',fill:false}],min:0.05,pad:[10,8,18,8],head:true},o||{});
   this.cv=h('canvas');el.append(this.cv);this.pts=[];this.ymax=null;this.last=0;this._lastDraw=0;this.dirty=true;
   if(this.o.tooltip!==false&&this.o.axis){this.tip=h('div',{class:'tip hide'});el.append(this.tip);el.addEventListener('pointermove',e=>{this.hover=e.offsetX;this.dirty=true;Ticker.start();});el.addEventListener('pointerleave',()=>{this.hover=null;this.tip.classList.add('hide');});}
   this.ro=new ResizeObserver(es=>{if(es&&es[0])measureCanvas(this.cv,es[0].contentRect);else this.cv._sz=null;this.dirty=true;Ticker.start();});this.ro.observe(el);Ticker.add(this);}
@@ -197,7 +197,8 @@ class LiveChart{
  draw(t){const P=Palette.v,{ctx,w,h}=setupCanvas(this.cv),[pt,pr,pb,pl]=this.o.pad;ctx.clearRect(0,0,w,h);const right=Clock.now()-this.o.delay,left=right-this.o.span;const X=tt=>pl+(w-pl-pr)*(tt-left)/(right-left);
   const vis=this.pts.filter((p,i,a)=>(p.t>=left&&p.t<=right)||(a[i+1]&&a[i+1].t>=left&&p.t<left)||(a[i-1]&&a[i-1].t<=right&&p.t>right));
   let target=this.o.min;for(const p of vis)for(const s of this.o.series)target=Math.max(target,p[s.key]||0);target*=1.18;
-  const dt=this.lastT?Math.min(.1,(t-this.lastT)/1000):0;this.lastT=t;this.ymax=this.ymax==null?target:this.ymax+(target-this.ymax)*Math.min(1,dt*2.5);
+  const dt=this.lastT?Math.min(.1,(t-this.lastT)/1000):0;this.lastT=t;/* Y axis follows the traffic in view: up fast when it jumps, back down gently once the peak scrolls out. */
+  this.ymax=this.ymax==null?target:this.ymax+(target-this.ymax)*Math.min(1,dt*(target>this.ymax?8:2.5));
   const Y=v=>pt+(h-pt-pb)*(1-Math.max(0,v)/this.ymax);
   if(this.o.axis){const step=niceStep(this.ymax,3);ctx.font='10.5px '+Palette.mono;ctx.textBaseline='bottom';for(let v=step;v<this.ymax;v+=step){const y=Math.round(Y(v))+.5;ctx.strokeStyle=alpha(P.line||'#888',.9);ctx.setLineDash([3,5]);ctx.beginPath();ctx.moveTo(pl,y);ctx.lineTo(w-pr,y);ctx.stroke();ctx.setLineDash([]);ctx.fillStyle=P.muted;ctx.fillText(fmt.mbps(v)+' Mbps',pl+2,y-3);}
    ctx.strokeStyle=P.line;ctx.beginPath();ctx.moveTo(pl,h-pb+.5);ctx.lineTo(w-pr,h-pb+.5);ctx.stroke();ctx.fillStyle=P.muted;ctx.textBaseline='top';ctx.textAlign='right';ctx.fillText(KT.now,w-pr,h-pb+4);ctx.textAlign='left';ctx.fillText(Math.round(this.o.span/60*10)/10+KT.min_ago,pl,h-pb+4);ctx.textAlign='center';ctx.fillText(Math.round(this.o.span/120*10)/10+KT.min_ago,pl+(w-pl-pr)/2,h-pb+4);ctx.textAlign='left';}
