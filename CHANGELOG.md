@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **One press upgrades every server** (#458). "Upgrade all servers" in Health & upkeep (and Telegram `/upgrade`, `vps2vpn upgrade --all`, automatic upgrades) upgrades the main server first, then each joined server in turn; each backs itself up first, and the first one that fails stops the run so a bad release reaches no other server. Progress shows per server in the panel, and Telegram gets one message with the result.
+  **一键升级全部服务器**（#458）。「体检与维护」里的「一键升级全部服务器」（还有 Telegram `/upgrade`、`vps2vpn upgrade --all`、自动升级）先升主服务器，再一台一台升子服务器；每台先自己备份，哪台没成功就停下，不会把有问题的版本带到其他服务器。面板里看得到每台的进度，结束后 Telegram 发一条结果。
+- Telegram pairing in one tap: after pasting the bot token, "Open in Telegram and pair" opens the bot with the pairing code; pressing Start there connects the panel by itself (the `/bind` command still works).
+  Telegram 一键配对：贴好机器人 token 后点「在 Telegram 中打开并配对」，在 Telegram 里点「开始」，面板自己连上（手动发 `/bind` 仍然可以）。
+- **Upgrades check the proxies afterwards and roll back by themselves.** Each proxy that ran before an upgrade from the panel must run again within 2 minutes; if one does not, the snapshot taken before the upgrade (code and data) is put back and the upgrade counts as failed.
+  **升级后检查代理，不正常自动回退。** 面板发起的升级装好后，升级前在跑的代理 2 分钟内都要重新跑起来；有一个没起来，就自动放回升级前的快照（程序和数据），这次升级算失败。
 - Overview: the live traffic chart shows the last minutes right away when the page opens, from the server's history, instead of starting empty. / 总览：打开页面时「实时流量」图马上画出最近几分钟（取自服务器的记录），不再从空白开始。
 
 ## 0.2.58

@@ -34,7 +34,8 @@ import urllib.error
 import urllib.parse
 
 from . import (VERSION, abuse, aicheck, certs, clock, cluster, cores, db, devices, doctor, feedback, jobs, members,
-               monitor, nodestatus, notify, paths, qr, rules, secure, shaper, subscription, system, upgrade)
+               monitor, nodestatus, notify, paths, qr, rules, secure, shaper, subscription, system, upgrade,
+               upgradeall)
 
 SETUP_TOKEN_FILE = paths.ETC + '/setup-token'
 _fails = {}                    # rate-limit bucket -> [monotonic timestamps] of failed attempts
@@ -311,6 +312,14 @@ def setup_token():
             return f.read().strip()
     except OSError:
         return ''
+
+
+def upgrade_view(s):
+    """This server's version and upgrades, plus the "upgrade every server" run and how many joined servers are
+    behind (upgradeall.py)."""
+    out = upgrade.status(s)
+    out['all'] = upgradeall.status(s)
+    return out
 
 
 def ai_view(res):
@@ -1712,7 +1721,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'server_month': {k: v for k, v in (s['server_month'] or {}).items() if not k.startswith('last_')},
             'renew_days': jobs.renew_days_left(s), 'line_trouble': self.trouble_view(s),
             'client': {'found': client_files(), 'dir': paths.CLIENT},
-            'shaper': shaper.status(), 'upgrade': upgrade.status(s),
+            'shaper': shaper.status(), 'upgrade': upgrade_view(s),
         })
 
     def trouble_view(self, s):
@@ -2765,20 +2774,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def api_upgrade(self, method, s):
         """GET: versions and the last upgrade. POST {action: 'check'}: ask GitHub now; {action: 'start'}: upgrade."""
         if method == 'GET':
-            return self.json(upgrade.status(s))
+            return self.json(upgrade_view(s))
         action = self.body_json().get('action')
         if action == 'check':
             try:
                 upgrade.check(jobs.log)
             except (OSError, ValueError) as e:
-                return self.json(dict(upgrade.status(s), error='check_failed', detail=str(e)[:200]), 502)
-            return self.json(upgrade.status(s))
-        if action == 'start':
-            ok, why = upgrade.start(s, jobs.log, why='panel')
+                return self.json(dict(upgrade_view(s), error='check_failed', detail=str(e)[:200]), 502)
+            return self.json(upgrade_view(s))
+        if action in ('start', 'all'):
+            # 'all': this server, then each joined server in turn (upgradeall.py); with none it is 'start'
+            ok, why = (upgradeall.start if action == 'all' else upgrade.start)(s, jobs.log, why='panel')
             if not ok:
-                return self.json(dict(upgrade.status(s), error=why), 409 if why in ('busy', 'up_to_date') else 500)
-            return self.json(dict(upgrade.status(s), ok=True))
-        return self.json({'error': 'action: check or start'}, 400)
+                return self.json(dict(upgrade_view(db.settings()), error=why),
+                                 409 if why in ('busy', 'up_to_date') else 502 if why == 'check_failed' else 500)
+            return self.json(dict(upgrade_view(db.settings()), ok=True))
+        return self.json({'error': 'action: check, start or all'}, 400)
 
     def api_telegram(self, method, s):
         """POST {token?, challenge} -> verify a private chat pairing code before saving."""
@@ -2791,6 +2802,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         token = str(d.get('token') or s['tg_token']).strip()
         if not re.fullmatch(r'\d{5,15}:[A-Za-z0-9_-]{30,64}', token):
             return self.json({'error': 'bad_token'}, 400)
+        if d.get('link'):
+            # the bot's name, for a t.me/<bot>?start=<code> link: one tap in Telegram sends the pairing code
+            try:
+                return self.json({'bot': notify.bot_name(token)})
+            except urllib.error.HTTPError as e:
+                return self.json({'error': 'bad_token' if e.code in (401, 404) else 'telegram %d' % e.code}, 400)
+            except (OSError, ValueError) as e:
+                return self.json({'error': 'cannot reach api.telegram.org: %s' % e}, 502)
         challenge = str(d.get('challenge') or '').strip()
         if not re.fullmatch(r'[0-9a-f]{32}', challenge):
             return self.json({'error': 'pairing_required'}, 400)

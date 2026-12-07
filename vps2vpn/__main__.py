@@ -330,10 +330,26 @@ def _cert_now(s):
 def cmd_upgrade(a):
     """The panel's "Upgrade" from the command line: newest release, verified, in its own systemd unit."""
     from . import upgrade
+    if a.status:
+        from . import upgradeall
+        run = upgradeall.state()
+        print(json.dumps({'upgrade': upgrade.status(db.settings()), 'all': run}, indent=2, ensure_ascii=False))
+        return
     try:
         st = upgrade.check(print)
     except (OSError, ValueError) as e:
         sys.exit('GitHub cannot be reached: %s' % e)
+    if a.all:
+        from . import upgradeall
+        ok, why = upgradeall.start(db.settings(), print, why='command line')
+        if why == 'up_to_date':
+            print('every server runs vps2vpn %s, the newest version' % st['latest'])
+            return
+        if not ok:
+            sys.exit('upgrade did not start: %s' % why)
+        print('the panel carries on with the joined servers one by one and sends the result on Telegram;')
+        print('progress: Health & upkeep in the panel, or  vps2vpn upgrade --status')
+        return
     if not upgrade.newer(st['latest']) and not a.reinstall:
         print('vps2vpn %s is the newest version' % VERSION)
         return
@@ -435,6 +451,8 @@ def main(argv=None):
     x.set_defaults(fn=cmd_fix)
     x = sub.add_parser('upgrade', help='install the newest release (verified), as the panel\'s Upgrade button')
     x.add_argument('--reinstall', action='store_true', help='also when this is the newest version')
+    x.add_argument('--all', action='store_true', help='this server, then each joined server in turn (stops at the first failure)')
+    x.add_argument('--status', action='store_true', help='show the current or last upgrade, as JSON')
     x.set_defaults(fn=cmd_upgrade)
     x = sub.add_parser('bench', help='measure this server\'s own speed to the internet')
     x.add_argument('--quick', action='store_true')

@@ -46,7 +46,10 @@ class TelegramPairing(unittest.TestCase):
             self.assertEqual(notify.find_chat('token', CODE), (None, None))
 
     def test_reject_nonmatching_and_missing_command(self):
-        updates = [message(42, '/start ' + CODE), message(42, '/bind ' + OTHER_CODE)]
+        # a bare /start (the bot opened without the panel's link) or another panel's code never binds; /start CODE
+        # is what Telegram sends for the panel's t.me/<bot>?start=CODE link and counts as /bind CODE
+        updates = [message(42, '/start'), message(42, 'bind ' + CODE), message(42, '/bind ' + OTHER_CODE),
+                   message(42, '/start ' + OTHER_CODE)]
         with patch.object(notify, '_call', return_value={'ok': True, 'result': updates}):
             self.assertEqual(notify.find_chat('token', CODE), (None, None))
 

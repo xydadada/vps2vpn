@@ -13,7 +13,7 @@ import threading
 import time
 import traceback
 
-from . import abuse, aicheck, certs, clientsync, clock, cluster, cores, db, members, monitor, notify, paths, rules, shaper, system, upgrade
+from . import abuse, aicheck, certs, clientsync, clock, cluster, cores, db, members, monitor, notify, paths, rules, shaper, system, upgrade, upgradeall
 
 LOG = []          # recent events shown in the panel
 _log_lock = threading.Lock()
@@ -963,18 +963,28 @@ def tg_command(text):
                 + (('\n⚠️ 没修好：%s（详情见面板）' if zh else '\n⚠️ Not fixed: %s (see the panel)')
                    % ', '.join(failed) if failed else '') + ('\n再发 /doctor 看看结果。' if zh else '\nSend /doctor to see the result.'))
     if cmd == '/upgrade':
+        # every server: this one first, then the joined servers one by one (only this one when it has none)
         st = upgrade.load()
-        if not upgrade.newer(st.get('latest')):
-            return ('✅ 已经是最新版 %s' % upgrade.VERSION) if zh else ('✅ Already the newest version, %s' % upgrade.VERSION)
-        ok, why = upgrade.start(s, log, why='telegram')
+        if not upgrade.newer(st.get('latest')) and not any(upgradeall._can(x) for x in upgradeall.nodes_behind(s, st.get('latest'))):
+            return ('✅ 全部服务器都是最新版 %s' % upgrade.VERSION) if zh else ('✅ Every server runs the newest version, %s' % upgrade.VERSION)
+        ok, why = upgradeall.start(s, log, why='telegram')
+        st = upgrade.load()
         if ok:
-            return ('⏳ 正在升级到 %s，大约 1–2 分钟，完成后会告诉你。' % st['latest']) if zh else \
-                ('⏳ Upgrading to %s, about 1-2 minutes; you will be told when it is done.' % st['latest'])
+            n = sum(1 for x in upgradeall.nodes_behind(s, st.get('latest')) if upgradeall._can(x))
+            me = upgrade.newer(st.get('latest'))
+            zh_how = ('主服务器先升，然后 %d 台子服务器一台一台来' % n if me else '%d 台子服务器一台一台来' % n) if n else '大约 1–2 分钟'
+            en_how = ('this server first, then %d joined one by one' % n if me else '%d joined one by one' % n) if n else 'about 1-2 minutes'
+            return ('⏳ 开始升级到 %s：%s，完成后会告诉你结果。' % (st['latest'], zh_how)) if zh else \
+                ('⏳ Upgrading to %s: %s; you will be told how it went.' % (st['latest'], en_how))
+        if why == 'up_to_date':
+            return ('✅ 全部服务器都是最新版 %s' % upgrade.VERSION) if zh else ('✅ Every server runs the newest version, %s' % upgrade.VERSION)
+        if why == 'busy':
+            return '⏳ 已经在升级了，完成后会告诉你' if zh else '⏳ An upgrade is already running'
         return ('⚠️ 没能开始升级（%s），请在面板「体检与维护」查看' % why) if zh else ('⚠️ Upgrade did not start (%s); see the panel' % why)
     if cmd == '/ai':
         return ai_text(aicheck.run())
-    return ('可用命令：\n/status 服务器状态\n/users 用户用量\n/user 名字 某个人的详情\n/expiring 快到期或快用完的账号\n/doctor 一键体检\n/fix 自动修复体检发现的问题\n/upgrade 升级到最新版\n/ai AI 可用性检测\n/backup 发送备份' if zh else
-            'Commands:\n/status server status\n/users usage per user\n/user NAME one user\n/expiring accounts ending or running out soon\n/doctor health check\n/fix repair what the health check found\n/upgrade install the newest version\n/ai AI availability\n/backup send a backup')
+    return ('可用命令：\n/status 服务器状态\n/users 用户用量\n/user 名字 某个人的详情\n/expiring 快到期或快用完的账号\n/doctor 一键体检\n/fix 自动修复体检发现的问题\n/upgrade 升级全部服务器到最新版\n/ai AI 可用性检测\n/backup 发送备份' if zh else
+            'Commands:\n/status server status\n/users usage per user\n/user NAME one user\n/expiring accounts ending or running out soon\n/doctor health check\n/fix repair what the health check found\n/upgrade upgrade every server to the newest version\n/ai AI availability\n/backup send a backup')
 
 
 def tg_press(data):
@@ -1256,6 +1266,8 @@ class Scheduler:
             self.in_background('ipwatch', self.ipwatch.check, s)
         if paths.LIVE and self.due('upgrade-finish', 10):
             upgrade.finish(log, notify.send)
+            if upgradeall.active():
+                self.in_background('upgrade-all', upgradeall.step, log, notify.send)
         if paths.LIVE and self.due('upgrade-check', upgrade.CHECK_EVERY):
             self.in_background('upgrade-check', self.upgrade_check)
         if paths.LIVE and s.get('auto_upgrade') and self.due('auto-upgrade', 600):
@@ -1322,7 +1334,7 @@ class Scheduler:
         if upgrade.newer(st.get('latest')) and not db.settings().get('auto_upgrade'):
             notify.send(notify.say('vps2vpn %s is available (this server: %s). Panel > Health & upkeep > Upgrade, or send /upgrade.'
                                    % (st['latest'], upgrade.VERSION),
-                                   'vps2vpn 有新版本 %s（这台是 %s）。在面板「体检与维护」点击「一键升级」，或发送 /upgrade。'
+                                   'vps2vpn 有新版本 %s（这台是 %s）。在面板「体检与维护」点「一键升级全部服务器」，或发送 /upgrade。'
                                    % (st['latest'], upgrade.VERSION)),
                         key='upgrade-available-' + st['latest'], every=30 * 86400)
 
@@ -1333,7 +1345,7 @@ class Scheduler:
         quiet = upgrade.quiet_hour(HISTORY.snapshot(), lambda ts: clock.local(ts).tm_hour)
         if not upgrade.auto_due(s, st, clock.local().tm_hour, quiet):
             return
-        ok, why = upgrade.start(s, log, why='automatic')
+        ok, why = upgradeall.start(s, log, why='automatic')     # this one, then its joined servers
         if ok:
             # remembered only once the installer ran: GitHub out of reach at that hour is tried again
             upgrade.save(auto_tried=st['latest'])

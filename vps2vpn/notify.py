@@ -193,6 +193,13 @@ def _answer_button(s, cq, result):
         pass
 
 
+def bot_name(token):
+    """The bot's @username (for the panel's one-tap t.me link), '' when Telegram does not say."""
+    res = _call(token, 'getMe')
+    name = (res.get('result') or {}).get('username') if isinstance(res, dict) else ''
+    return name if isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_]{5,64}', name) else ''
+
+
 def find_chat(token, challenge):
     """Bind only a private chat whose user sent this panel's random pairing challenge.
 
@@ -233,7 +240,9 @@ def find_chat(token, challenge):
     return _bind_seen_take(token, challenge) or (None, None)
 
 
-_BIND_RE = re.compile(r'/bind(?:@[A-Za-z0-9_]{1,64})?\s+([0-9a-f]{32})')
+# '/bind CODE' typed by hand, or '/start CODE': what Telegram sends when the owner opens the panel's
+# t.me/<bot>?start=CODE link and presses Start (one tap instead of copying a command)
+_BIND_RE = re.compile(r'/(?:bind|start)(?:@[A-Za-z0-9_]{1,64})?\s+([0-9a-f]{32})')
 _bind_seen = {}           # (token digest, challenge) -> (chat id, name, monotonic time): /bind the bot loop took
 _bind_lock = threading.Lock()
 BIND_KEEP = 900

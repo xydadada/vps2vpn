@@ -41,6 +41,11 @@ MAX_TARBALL = 32 << 20               # the source tarball is well under 1 MB; an
 MAX_RUN = 30 * 60                    # an installer still running after this long is reported as stuck
 TAG_RE = re.compile(r'v(\d+(?:\.\d+){1,3})')
 EXIT_RE = re.compile(r'^vps2vpn-upgrade-exit=(\d+)$', re.M)
+# install.sh prints where its snapshot (database + previous code) is: "... sudo bash <dir>/restore.sh"
+SNAP_RE = re.compile(r'sudo bash (/\S+/restore\.sh)')
+SNAPS = paths.VAR + '/upgrade-snapshots'
+ROLLBACK_LOG = paths.VAR + '/upgrade-rollback.log'
+VERIFY_WAIT = 120                    # after the installer: how long the proxies get to come back before a rollback
 _lock = threading.Lock()             # one check or start at a time
 _state_lock = threading.Lock()
 
@@ -254,7 +259,8 @@ def start(s, log=print, reinstall=False, why='panel'):
         r = system.run(cmd, timeout=30)
         if r.returncode != 0:
             raise RuntimeError('systemd-run failed: %s' % (r.stderr or r.stdout)[-200:])
-        save(running={'unit': unit, 'from': VERSION, 'to': latest, 'at': int(time.time()), 'why': why})
+        save(running={'unit': unit, 'from': VERSION, 'to': latest, 'at': int(time.time()), 'why': why,
+                      'cores': cores_running(s)})
         log('upgrading vps2vpn %s -> %s (%s); the panel restarts on its own' % (VERSION, latest, why))
         return True, 'started'
     except (OSError, ValueError, RuntimeError) as e:
@@ -286,8 +292,69 @@ def _installer_error(tail):
     return found[:200]
 
 
-def finish(log=print, notify_fn=None, now=None):
-    """Called by the scheduler: once the installer's unit has ended, record how it went. Returns the record."""
+def cores_running(s):
+    """The proxy services (systemd units) enabled in settings `s` that are running now."""
+    from . import cores
+    units = [u for u, on in ((cores.XRAY_UNIT, s.get('reality_enabled')), (cores.HY2_UNIT, s.get('hy2_enabled')),
+                             (cores.TUIC_UNIT, s.get('tuic_enabled'))) if on]
+    try:
+        act = system.units_active(units, max_age=0)
+    except Exception:                    # never a reason not to upgrade: the check afterwards is skipped
+        return []
+    return [u for u in units if act.get(u)]
+
+
+def _ended_at(default):
+    try:
+        return os.path.getmtime(LOG)
+    except OSError:
+        return default
+
+
+def snapshot_of(tail):
+    """The restore.sh of install.sh's snapshot for this upgrade, if the log names one under SNAPS."""
+    found = ''
+    for m in SNAP_RE.finditer(ANSI_RE.sub('', tail)):
+        found = m.group(1)
+    if not found:
+        return ''
+    real = os.path.realpath(found)
+    return real if real.startswith(os.path.realpath(SNAPS) + os.sep) and os.path.isfile(real) else ''
+
+
+def rollback(script, log=print):
+    """Put the snapshot back (database and code: install.sh's restore.sh) in a unit of its own: it stops and
+    starts this panel. Returns True once it is started."""
+    if not shutil.which('systemd-run'):
+        return False
+    unit = 'vps2vpn-rollback-%d' % int(time.time())
+    r = system.run(['systemd-run', '--unit=' + unit, '--collect', '--quiet', '--description=vps2vpn rollback',
+                    '/bin/bash', '-c', 'sleep 5; bash "$0" </dev/null >"$1" 2>&1', script, ROLLBACK_LOG], timeout=30)
+    if r.returncode != 0:
+        log('rollback could not start: %s' % (r.stderr or r.stdout)[-200:])
+        return False
+    return True
+
+
+def _verify(run, s, now):
+    """After an upgrade that installed: the proxies that ran before it must run again. Returns None to wait,
+    or [units still down] (empty: all good)."""
+    before = run.get('cores')
+    if not isinstance(before, list) or not before or run.get('from') == VERSION:
+        return []                        # nothing to compare with (started by an older panel), or a reinstall
+    act = system.units_active(before, max_age=0)
+    down = [u for u in before if not act.get(u)]
+    if down and now - _ended_at(now) < VERIFY_WAIT:
+        return None
+    return down
+
+
+def finish(log=print, notify_fn=None, now=None, s=None):
+    """Called by the scheduler: once the installer's unit has ended, record how it went. Returns the record.
+
+    An upgrade whose installer succeeded is checked once more: each proxy that ran before it must run again
+    within VERIFY_WAIT. If one does not, the snapshot install.sh took (database and previous code) is put back
+    by itself and the upgrade counts as failed, so a release that breaks a proxy never stays on a server."""
     run = running()
     if not run:
         return None
@@ -304,23 +371,44 @@ def finish(log=print, notify_fn=None, now=None):
     why = _installer_error(tail) if not ok and not active else ''
     if why:
         err += ': ' + why                # install.sh's own reason, e.g. "the new version failed to start, ..."
+    script = ''
+    if ok:
+        if s is None:
+            from . import db
+            s = db.settings()
+        down = _verify(run, s, now)
+        if down is None:
+            return None                  # the proxies are still coming up
+        if down:
+            ok = False
+            script = snapshot_of(tail)
+            err = '%s did not start after the upgrade; %s' % (
+                ', '.join(down), 'the previous version and its data are put back' if script else
+                'no snapshot to put back, still on %s' % VERSION)
     rec = {'from': run.get('from', ''), 'to': run.get('to', ''), 'ok': ok, 'at': int(now), 'error': err,
-           'log': '' if ok else tail[-4000:], 'why': run.get('why', '')}
+           'log': '' if ok else tail[-4000:], 'why': run.get('why', ''), 'rolled_back': bool(script)}
     save(running=None, last=rec)
     shutil.rmtree(WORK, ignore_errors=True)
     if ok:
         log('upgrade finished: vps2vpn %s -> %s' % (rec['from'], VERSION))
     else:
         log('upgrade to %s failed (%s); vps2vpn %s is running' % (rec['to'], err, VERSION))
-    if notify_fn:
+    if notify_fn and not str(rec['why']).startswith('all'):   # an "upgrade every server" run sends one summary
         from .notify import say
         if ok:
             notify_fn(say('vps2vpn upgraded %s -> %s' % (rec['from'], VERSION), '已升级到 %s（原来是 %s）' % (VERSION, rec['from'])),
                       key='upgrade-done-' + VERSION, every=86400)
-        else:
+        elif script:
+            notify_fn(say('vps2vpn %s: %s; putting %s back by itself' % (rec['to'], err.split(';')[0], rec['from']),
+                          '升级到 %s 后 %s 没能启动，正在自动退回 %s（数据一起退回到升级前）' % (rec['to'], err.split(' did not')[0], rec['from'])),
+                      key='upgrade-failed-' + str(rec['to']), every=86400)
+        elif not ok:
             notify_fn(say('vps2vpn upgrade to %s failed; still on %s (see Health & upkeep in the panel)' % (rec['to'], VERSION),
                           '升级到 %s 失败，仍在运行 %s，详情见面板「体检与维护」' % (rec['to'], VERSION)),
                       key='upgrade-failed-' + str(rec['to']), every=86400)
+    if script and not rollback(script, log):  # last: it stops this panel a few seconds later
+        rec = dict(rec, rolled_back=False, error=err.split(';')[0] + '; the rollback did not start, still on ' + VERSION)
+        save(last=rec)
     return rec
 
 
@@ -342,9 +430,13 @@ def quiet_hour(points, hour_of, default=4):
 
 
 def auto_due(s, st, hour_now, quiet):
-    """Automatic upgrades (setting auto_upgrade): a newer release, in the quietest hour, tried once per version."""
+    """Automatic upgrades (setting auto_upgrade): a newer release for this server or one of its joined servers,
+    in the quietest hour, tried once per version."""
     latest = st.get('latest') or ''
-    if not s.get('auto_upgrade') or not newer(latest) or running(st):
+    behind = newer(latest) or any(newer(latest, x.get('version') or '0') for x in s.get('servers') or ()
+                                  if x.get('enabled', True) and (x.get('upgrade') or {}).get('can'))
+    run_all = st.get('all') if isinstance(st.get('all'), dict) else {}
+    if not s.get('auto_upgrade') or not behind or running(st) or (run_all and not run_all.get('ended')):
         return False
     if st.get('auto_tried') == latest:
         return False
