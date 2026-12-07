@@ -333,6 +333,36 @@ def main():
         f.write(subscription.clash_yaml(hop, u, base))
     r = subprocess.run([MIHOMO, '-t', '-d', cdir, '-f', os.path.join(cdir, 'hop.yaml')], capture_output=True, text=True, timeout=120)
     check('mihomo -t accepts port hopping + obfs-free config', r.returncode == 0, (r.stdout + r.stderr).strip().splitlines()[-1][:200])
+    # --- long own lists (an old panel's ~8000 rules, #426 item 6): as rule files (what the panel sends) the
+    # nameserver-policy refers to them as "rule-set:<name>"; written inline they were thousands of rules. Both
+    # must load; the timings go to the log for comparison.
+    big = ['site%d.example' % i for i in range(7800)]
+    nets = ['10.%d.%d.0/24' % (i // 250, i % 250) for i in range(300)]
+    long_s = dict(s, custom_direct=big[:4000] + nets, custom_proxy=big[4000:])
+    long_conf = subscription.clash(long_s, u, base)
+    inline_conf = json.loads(json.dumps(long_conf))
+    inline_conf['rule-providers'] = {k: v for k, v in inline_conf['rule-providers'].items() if not k.startswith('custom-')}
+    own = (['DOMAIN-SUFFIX,%s,DIRECT' % d for d in big[:4000]] + ['IP-CIDR,%s,DIRECT,no-resolve' % n for n in nets]
+           + ['DOMAIN-SUFFIX,%s,%s' % (d, subscription.names(s)['proxy']) for d in big[4000:]])
+    inline_conf['rules'] = own + [r for r in inline_conf['rules'] if ',custom-' not in r]
+    policy = {k: v for k, v in inline_conf['dns']['nameserver-policy'].items() if not k.startswith('rule-set:custom-')}
+    policy.update(('+.' + d, long_conf['dns']['direct-nameserver']) for d in big[:4000])
+    inline_conf['dns']['nameserver-policy'] = policy
+    timing = {}
+    for label, conf in (('rule files', long_conf), ('inline', inline_conf)):
+        f_ = os.path.join(cdir, 'long-%s.yaml' % label.replace(' ', '-'))
+        with open(f_, 'w', encoding='utf-8') as f:
+            json.dump(conf, f, ensure_ascii=False)
+        t0 = time.monotonic()
+        r = subprocess.run([MIHOMO, '-t', '-d', cdir, '-f', f_], capture_output=True, text=True, timeout=180)
+        timing[label] = (r.returncode, round((time.monotonic() - t0) * 1000), os.path.getsize(f_) // 1024)
+        check('mihomo -t accepts long own lists (%s)' % label, r.returncode == 0,
+              (r.stdout + r.stderr).strip().splitlines()[-1][:200] if r.returncode else
+              '%d ms, %d KB' % timing[label][1:])
+    check('long own lists go out as rule files with rule-set: DNS policy',
+          {'custom-direct', 'custom-direct-ip', 'custom-proxy'} <= set(long_conf['rule-providers'])
+          and 'rule-set:custom-direct' in long_conf['dns']['nameserver-policy'] and len(long_conf['rules']) < 200,
+          json.dumps(timing))
     sbf = os.path.join(ROOT, 'singbox-full.json')
     with open(sbf, 'w', encoding='utf-8') as f:
         json.dump(sb, f, ensure_ascii=False)
