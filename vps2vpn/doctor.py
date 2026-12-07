@@ -4,6 +4,7 @@ Every check returns {id, ok, detail, fix, key, args}. ok is True, False, or None
 `detail` and `fix` are English (the command line and logs); `key` and `args` let localized() say the same in
 the panel's language, keeping the English as the original.
 """
+import concurrent.futures
 import json
 import os
 import shutil
@@ -20,15 +21,16 @@ def _check(cid, ok, detail='', fix='', key='', **args):
 
 
 def services(s):
-    out = []
-    for name, unit, on in (('panel', 'vps2vpn', True), ('xray', cores.XRAY_UNIT, s['reality_enabled']),
-                           ('hysteria', cores.HY2_UNIT, s['hy2_enabled']), ('tuic', cores.TUIC_UNIT, s['tuic_enabled'])):
-        if not on:
-            continue
-        a = system.unit_active(unit)
-        out.append(_check('service_' + name, a, unit, 'journalctl -u %s -n 50   then: vps2vpn apply --force' % unit,
-                          'unit', unit=unit))
-    return out
+    wanted = [(name, unit) for name, unit, on in (
+        ('panel', 'vps2vpn', True), ('xray', cores.XRAY_UNIT, s['reality_enabled']),
+        ('hysteria', cores.HY2_UNIT, s['hy2_enabled']), ('tuic', cores.TUIC_UNIT, s['tuic_enabled']),
+    ) if on]
+    active_map = system.units_active([unit for _, unit in wanted], max_age=0)
+    return [
+        _check('service_' + name, active_map.get(unit), unit,
+               'journalctl -u %s -n 50   then: vps2vpn apply --force' % unit, 'unit', unit=unit)
+        for name, unit in wanted
+    ]
 
 
 def reality_handshake(s):
@@ -148,10 +150,33 @@ def kernel(s):
     out = [_check('bbr', on, 'tcp_congestion_control', 'vps2vpn apply   (kernel may be too old for BBR)',
                   'bbr_on' if on else 'bbr_off' if on is False else '')]
     try:
+        with open('/proc/sys/net/core/default_qdisc') as f:
+            qdisc = f.read().strip()
+        if qdisc:
+            fq_ok = qdisc == 'fq'
+            out.append(_check('fq', fq_ok, 'default_qdisc = %s' % qdisc,
+                              'turn on "Automatic network tuning" in Settings',
+                              'fq_on' if fq_ok else 'fq_off', qdisc=qdisc))
+    except OSError:
+        pass
+    try:
         with open('/proc/sys/net/core/rmem_max') as f:
-            v = int(f.read())
-        out.append(_check('udp_buffers', v >= 7 << 20, 'rmem_max = %d' % v,
-                          'turn on "Automatic network tuning" in Settings', 'rmem', mb=round(v / (1 << 20), 1)))
+            rmem = int(f.read())
+        wmem = None
+        try:
+            with open('/proc/sys/net/core/wmem_max') as f:
+                wmem = int(f.read())
+        except (OSError, ValueError):
+            pass
+        ok = rmem >= 7 << 20 and (wmem is None or wmem >= 7 << 20)
+        if wmem is not None and wmem < 7 << 20 <= rmem:
+            out.append(_check('udp_buffers', False, 'rmem_max = %d, wmem_max = %d' % (rmem, wmem),
+                              'turn on "Automatic network tuning" in Settings', 'rmem_wmem',
+                              rmb=round(rmem / (1 << 20), 1), wmb=round(wmem / (1 << 20), 1)))
+        else:
+            out.append(_check('udp_buffers', ok, 'rmem_max = %d' % rmem,
+                              'turn on "Automatic network tuning" in Settings', 'rmem',
+                              mb=round(rmem / (1 << 20), 1)))
     except OSError:
         pass
     return out
@@ -357,7 +382,7 @@ REPAIRS = {
     ('speed_limits', 'limits_partial'): 'restart', ('speed_limits', 'limits_err'): 'restart',
     'reality_camouflage': 'camouflage',
     ('certificate', 'le'): 'cert', ('certificate', 'le_failing'): 'cert', ('certificate', 'self_failed'): 'cert', ('certificate', 'self_pending'): 'cert',
-    'bbr': 'tune', 'udp_buffers': 'tune',
+    'bbr': 'tune', 'fq': 'tune', 'udp_buffers': 'tune',
     'clock': 'clock',
     'rules': 'rules',
     'xray_version': 'reinstall', ('speed_limits', 'limits_nomark'): 'reinstall',
@@ -477,22 +502,38 @@ def legacy_compat():
 
 def run_all():
     s = db.settings()
-    out = []
-    for fn in (services, reality_handshake, hysteria_api, udp_listening, port_hopping, egress_filter, certificate, kernel,
-               core_processes):
+    tasks = (
+        ('services', services, (s,)),
+        ('reality_handshake', reality_handshake, (s,)),
+        ('hysteria_api', hysteria_api, (s,)),
+        ('udp_listening', udp_listening, (s,)),
+        ('port_hopping', port_hopping, (s,)),
+        ('egress_filter', egress_filter, (s,)),
+        ('certificate', certificate, (s,)),
+        ('kernel', kernel, (s,)),
+        ('core_processes', core_processes, (s,)),
+        ('clock', clock, ()),
+        ('outbound', outbound, ()),
+        ('resources', resources, ()),
+        ('versions', versions, ()),
+        ('rule_mirror', rule_mirror, ()),
+        ('speed_limits', speed_limits, ()),
+        ('forwards', forwards, ()),
+        ('legacy_compat', legacy_compat, ()),
+        ('address', public_address, (s,)),
+    )
+
+    def _run(item):
+        cid, fn, args = item
         try:
-            out += fn(s)
+            return fn(*args)
         except Exception as e:      # a broken check must not hide the others
-            out.append(_check(fn.__name__, None, 'check failed: %s' % e, key='check_failed'))
-    for fn in (clock, outbound, resources, versions, rule_mirror, speed_limits, forwards, legacy_compat):
-        try:
-            out += fn()
-        except Exception as e:
-            out.append(_check(fn.__name__, None, 'check failed: %s' % e, key='check_failed'))
-    try:
-        out += public_address(s)
-    except Exception as e:
-        out.append(_check('address', None, 'check failed: %s' % e, key='check_failed'))
+            return [_check(cid, None, 'check failed: %s' % e, key='check_failed')]
+
+    out = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        for batch in pool.map(_run, tasks):
+            out += batch
     for r in out:
         r['repair'] = repair_for(r)
     return out
@@ -513,6 +554,7 @@ ZH_NAMES = {
     'egress_filter': ('内网访问保护', '点击「自动修复」重新写入规则；没有 nftables 时请先在服务器上安装 nftables'),
     'certificate': ('证书', '在云服务商防火墙中放行 TCP 80，再点击「自动修复」重新申请。在此之前订阅链接使用 HTTP，链接和其中的账号信息可能在传输途中被读取或篡改'),
     'bbr': ('BBR 加速', '点击「自动修复」打开自动网络调优；仍然不行，说明内核太旧，需要升级系统'),
+    'fq': ('fq 控速队列', '点击「自动修复」打开自动网络调优；BBR 需要 fq 队列配合才能发挥最佳带宽与低延迟'),
     'udp_buffers': ('UDP 缓冲区', '点击「自动修复」打开自动网络调优'),
     'clock': ('系统时间', '时间不准会导致连不上、两步验证码不对；点击「自动修复」校准时间'),
     'internet': ('服务器访问外网', '服务器自己无法访问外网，请检查云服务商的网络和 DNS 设置'),
@@ -561,7 +603,10 @@ ZH_DETAIL = {
     'self_failed': '自签名证书：订阅链接使用 HTTP，不加密；申请 Let\'s Encrypt 证书失败',
     'bbr_on': '已开启 BBR',
     'bbr_off': '没有使用 BBR',
+    'fq_on': '已开启 fq（配合 BBR 控速）',
+    'fq_off': '当前为 {qdisc}（BBR 需要 fq 队列）',
     'rmem': '接收缓冲区上限 {mb} MB',
+    'rmem_wmem': '接收缓冲区 {rmb} MB，发送缓冲区仅 {wmb} MB',
     'ntp_yes': '已与时间服务器同步',
     'ntp_no': '没有与时间服务器同步',
     'clock_ok': '与标准时间相差 {sec} 秒',
