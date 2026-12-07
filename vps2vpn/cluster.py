@@ -1138,10 +1138,26 @@ def parse_via(text):
     return str(ip), port
 
 
+def via_of(server):
+    """The loopback forward a server is reached through ('' when none): its own `via`, else the older form, a
+    `tunnels` entry {"<its address>:<port>": <local port>} in legacycompat's file (from a panel moved over)."""
+    if server.get('via'):
+        return server['via']
+    from . import legacycompat
+    url = urllib.parse.urlsplit(server.get('url') or '')
+    try:
+        local = legacycompat.tunnel(url.hostname or '', url.port or 443)
+    except ValueError:
+        return ''
+    return '127.0.0.1:%d' % local if local else ''
+
+
 def _via_target(server):
     """[(ip, port)] of the server's loopback forward, or None when it is reached at its own address."""
-    if not server.get('via'):
+    via = via_of(server)
+    if not via:
         return None
+    server = dict(server, via=via)
     try:
         return [parse_via(server['via'])]
     except ValueError as e:
@@ -1309,6 +1325,13 @@ def update_server(sid, **kv):
             if x['id'] == sid:
                 if 'name' in kv:
                     x['name'] = unique_name(str(kv['name']), db.settings(), sid) if str(kv['name']).strip() else x['name']
+                if 'via' in kv:
+                    if kv['via']:
+                        ip, port = parse_via(kv['via'])
+                        x['via'] = ('[%s]:%d' if ':' in ip else '%s:%d') % (ip, port)
+                    else:
+                        x.pop('via', None)
+                    wake = True
                 if 'enabled' in kv:
                     wake = x.get('enabled', True) != bool(kv['enabled'])
                     x['enabled'] = bool(kv['enabled'])
@@ -1336,7 +1359,7 @@ def view(s):
         out.append({'id': x['id'], 'name': x['name'], 'host': info.get('public_host') or urllib.parse.urlsplit(x['url']).hostname,
                     'enabled': x.get('enabled', True), 'last_ok': x.get('last_ok', 0), 'error': x.get('error', ''),
                     'version': x.get('version', ''), 'health': x.get('health') or {},
-                    'upgrade': x.get('upgrade') or {}, 'upgrade_to': x.get('upgrade_to', '') if _upgrade_ask(x) else '',
+                    'upgrade': x.get('upgrade') or {}, 'via': via_of(x), 'upgrade_to': x.get('upgrade_to', '') if _upgrade_ask(x) else '',
                     'rate': float(x['rate_next']) if db.valid_rate(x.get('rate_next')) else server_rate(x),
                     'protocols': [p for p, k in (('reality', 'reality_enabled'), ('hy2', 'hy2_enabled'), ('tuic', 'tuic_enabled'))
                                   if info.get(k)], 'users': len(x.get('idmap') or {})})

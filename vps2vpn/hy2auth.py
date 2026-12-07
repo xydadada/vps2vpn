@@ -15,7 +15,7 @@ import json
 import os
 import threading
 
-from . import cores, paths
+from . import cores, legacycompat, paths
 
 MAX_BODY = 4096
 _cache = {'key': None, 'accounts': {}}
@@ -48,7 +48,10 @@ def check(auth):
     """The stats id the auth string belongs to, or None."""
     if not isinstance(auth, str) or not auth:
         return None
-    return accounts().get(auth)
+    uid = accounts().get(auth)
+    if uid is not None and ':' not in auth:     # vps2vpn's own logins are "name:password"; this is an old app's
+        legacycompat.note_old_login('hy2')
+    return uid
 
 
 class Handler(http.server.BaseHTTPRequestHandler):

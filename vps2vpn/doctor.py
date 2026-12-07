@@ -115,9 +115,22 @@ def egress_filter(s):
 def certificate(s):
     host = s['domain'] or s['public_host']
     if certs.trusted(host):
-        return [_check('certificate', certs.acme_valid(24), "Let's Encrypt for %s" % host,
-                       'expires within a day and renewal is failing: open TCP 80, then run  vps2vpn cert',
-                       'le', host=host)]
+        # Renewal starts when 3 days (an IP certificate) or 30 days (a domain) are left. A failed renewal in that
+        # window is a problem now, not only on the last day: the hourly retries may keep failing until it lapses.
+        due = not certs.acme_valid(72 if certs.is_ip(host) else 30 * 24)
+        failing = due and (s.get('cert_status') or '').startswith('failed')
+        if failing or not certs.acme_valid(24):
+            try:
+                until = certs.not_after(paths.ACME_CRT)
+            except Exception:
+                until = '?'
+            why = (s.get('cert_status') or 'not renewed yet')[:160]
+            return [_check('certificate', False, "Let's Encrypt for %s runs out %s; renewal: %s" % (host, until, why),
+                           'the server must reach acme-v02.api.letsencrypt.org and be reachable on TCP 80 '
+                           '(provider firewall), then run  vps2vpn cert. If only the way out is blocked, a local '
+                           'proxy works:  vps2vpn cert --proxy http://127.0.0.1:PORT --save  (Cloudflare WARP in '
+                           'proxy mode, port 40000, is found by itself)', 'le_failing', host=host, until=until, why=why)]
+        return [_check('certificate', True, "Let's Encrypt for %s" % host, '', 'le', host=host)]
     # Apps other than the vps2vpn client cannot pin a self-signed certificate, so subscription links fall back
     # to plain HTTP and the account credentials in them cross the network readable. Say so.
     if s['cert_mode'] == 'self':
@@ -325,7 +338,7 @@ REPAIRS = {
     ('hysteria_port', 'udp_nobody'): 'restart', ('tuic_port', 'udp_nobody'): 'restart', ('egress_filter', 'egress'): 'restart',
     ('speed_limits', 'limits_partial'): 'restart', ('speed_limits', 'limits_err'): 'restart',
     'reality_camouflage': 'camouflage',
-    ('certificate', 'le'): 'cert', ('certificate', 'self_failed'): 'cert', ('certificate', 'self_pending'): 'cert',
+    ('certificate', 'le'): 'cert', ('certificate', 'le_failing'): 'cert', ('certificate', 'self_failed'): 'cert', ('certificate', 'self_pending'): 'cert',
     'bbr': 'tune', 'udp_buffers': 'tune',
     'clock': 'clock',
     'rules': 'rules',
@@ -401,6 +414,49 @@ def carry_out(acts, s, log, apply, start_cert=None):
     return done, failed
 
 
+def forwards():
+    """Joined servers reached through an SSH forward on this machine (add-server --via / server-via): is each
+    forward's local port open? A closed one means the main server cannot change accounts there."""
+    from . import cluster
+    via = [(x['name'], cluster.via_of(x)) for x in db.settings().get('servers') or []
+           if x.get('enabled', True) and cluster.via_of(x)]
+    if not via:
+        return []
+    down = []
+    for name, v in via:
+        try:
+            ip, port = cluster.parse_via(v)
+            socket.create_connection((ip, port), timeout=2).close()
+        except (OSError, ValueError):
+            down.append('%s (%s)' % (name, v))
+    detail = ('%d forwards open' % len(via)) if not down else 'not open: %s' % ', '.join(down)
+    return [_check('forwards', not down, detail,
+                   'start the SSH forward again (its systemd unit) and check the joined server\'s sshd allows it',
+                   'forwards_ok' if not down else 'forwards_down', n=len(via), down='、'.join(down))]
+
+
+def legacy_compat():
+    """Shown only while tools/legend_import.py's compatibility file is there (apps of a panel moved over still log
+    in the old way). Not a problem by itself; red only when the old certificate those apps pinned runs out soon."""
+    from . import legacycompat
+    sm = legacycompat.summary()
+    if sm is None:
+        return []
+    soon = None
+    if sm['cert_until']:
+        soon = sm['cert_until'] <= time.strftime('%Y-%m-%d', time.gmtime(time.time() + 30 * 86400))
+    last = (time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(sm['last_hy2'])) if sm['last_hy2']
+            else 'none since the panel started')
+    detail = ('%s: bare HY2 password %s, %d old TUIC logins, old certificate %s; last old-style HY2 login: %s'
+              % (sm['file'], 'accepted' if sm['hy2_bare'] else 'off', sm['tuic'],
+                 'until %s' % sm['cert_until'] if sm['cert_until'] else 'not used', last))
+    return [_check('legacy_compat', not soon, detail,
+                   'the old certificate runs out soon: have every app refresh its subscription, then delete /etc/vps2vpn/%s'
+                   % sm['file'], 'legacy', file=sm['file'], tuic=sm['tuic'], until=sm['cert_until'] or '-',
+                   bare='接受' if sm['hy2_bare'] else '不接受',
+                   last=time.strftime('%m-%d %H:%M', time.gmtime(sm['last_hy2'])) if sm['last_hy2'] else '面板启动以来没有')]
+
+
 def run_all():
     s = db.settings()
     out = []
@@ -410,7 +466,7 @@ def run_all():
             out += fn(s)
         except Exception as e:      # a broken check must not hide the others
             out.append(_check(fn.__name__, None, 'check failed: %s' % e, key='check_failed'))
-    for fn in (clock, outbound, resources, versions, rule_mirror, speed_limits):
+    for fn in (clock, outbound, resources, versions, rule_mirror, speed_limits, forwards, legacy_compat):
         try:
             out += fn()
         except Exception as e:
@@ -456,6 +512,8 @@ ZH_NAMES = {
     'core_hysteria': ('Hysteria 2 资源占用', '打开的连接接近上限：点击「自动修复」重启它'),
     'core_tuic': ('TUIC 资源占用', '打开的连接接近上限：点击「自动修复」重启它'),
     'core_processes': ('内核资源占用', ''),
+    'forwards': ('到子服务器的 SSH 转发', '重新启动那条 SSH 转发（它的 systemd 服务），并确认子服务器的 sshd 允许这个转发'),
+    'legacy_compat': ('旧软件过渡兼容', '旧证书快到期了：让大家的软件都更新一次订阅，然后删掉服务器上的这个兼容文件'),
 }
 
 
@@ -478,6 +536,7 @@ ZH_DETAIL = {
     'egress': '代理内核不能连接内网地址',
     'egress_nonft': '没有安装 nft：代理内核可能被诱导连接内网地址',
     'le': '{host} 使用 Let\'s Encrypt 证书',
+    'le_failing': '{host} 的 Let\'s Encrypt 证书 {until} 到期，续期失败：{why}',
     'self_chosen': '自签名证书（在设置中选择）：订阅链接使用 HTTP，不加密',
     'self_pending': '自签名证书：订阅链接使用 HTTP，不加密；还没有申请 Let\'s Encrypt 证书',
     'self_failed': '自签名证书：订阅链接使用 HTTP，不加密；申请 Let\'s Encrypt 证书失败',
@@ -511,6 +570,9 @@ ZH_DETAIL = {
     'limits_unsupported': '{n} 个账号设置了限速，但内核不支持 tc/ifb（可能是容器 VPS），这些账号按全速使用',
     'limits_nomark': '内核服务可能还不能标记限速账号的流量',
     'check_failed': '这一项检查本身出错了',
+    'forwards_ok': '{n} 条转发都通',
+    'forwards_down': '不通：{down}',
+    'legacy': '从旧面板迁过来的软件还能按旧方式登录（{file}）：HY2 只发密码：{bare}，{tuic} 个旧 TUIC 账号，旧证书到 {until}；最近一次旧方式登录：{last}',
 }
 ZH_PLAIN = {True: '正常', False: '有问题', None: '无法判断'}
 # Intentional or expected-unavailable ok=None states that should stay neutral rather than "unknown".

@@ -35,6 +35,7 @@ class Flags(_SubBase):
 
     def test_flagged_keeps_the_owners_choice(self):
         s = {'sub_flags': True}
+        self.assertEqual(subscription.flagged({}, '新加坡', 'SG'), SG + ' 新加坡')    # on by default
         self.assertEqual(subscription.flagged(s, '新加坡', 'SG'), SG + ' 新加坡')
         self.assertEqual(subscription.flagged(s, US + ' 美国', 'SG'), US + ' 美国')      # already has one
         self.assertEqual(subscription.flagged(s, '新加坡', ''), '新加坡')
@@ -66,6 +67,39 @@ class Flags(_SubBase):
             info.pop('country')
         self.assertNotIn('country', info)
         self.assertEqual(subscription.flagged({}, 'X', 'Singapore'), 'X')
+
+
+class OldServersKeepTheirNames(tu.Base):
+    def test_older_than(self):
+        self.assertTrue(cli.older_than('0.2.56', (0, 2, 57)))
+        self.assertTrue(cli.older_than('v0.2.9', (0, 2, 57)))
+        for v in ('0.2.57', '0.2.58', '1.0.0', '', 'unknown', None):
+            self.assertFalse(cli.older_than(v, (0, 2, 57)), v)
+
+    def test_upgrade_from_before_flags_keeps_names(self):
+        db.set_settings(setup_done=True)
+        cli.keep_node_names(db.settings(), '')              # a reinstall of an unknown version: unchanged
+        cli.keep_node_names(db.settings(), '0.2.57')        # already had flags: unchanged
+        self.assertFalse(db.stored('sub_flags'))
+        self.assertTrue(db.settings()['sub_flags'])
+        cli.keep_node_names(db.settings(), '0.2.55')
+        self.assertFalse(db.settings()['sub_flags'])
+        db.set_settings(sub_flags=True)                     # the owner turned them on: a later upgrade keeps that
+        cli.keep_node_names(db.settings(), '0.2.55')
+        self.assertTrue(db.settings()['sub_flags'])
+
+    def test_new_install_gets_flags(self):
+        cli.keep_node_names(db.settings(), '0.2.55')        # setup not done yet: a fresh install
+        self.assertTrue(db.settings()['sub_flags'])
+
+    def test_old_backup_keeps_names(self):
+        data = db.export_all()
+        data['settings'].pop('sub_flags')
+        db.import_all(data)
+        self.assertFalse(db.settings()['sub_flags'])
+        data['settings']['sub_flags'] = True
+        db.import_all(data)
+        self.assertTrue(db.settings()['sub_flags'])
 
 
 class ServerList(_SubBase):
@@ -186,6 +220,129 @@ class OwnListsAsFiles(_SubBase):
         self.assertIsNone(rules.custom_file(s, 'cn', m.group(2), 'txt'))
         db.set_settings(custom_proxy=big[:3])
         self.assertIsNone(rules.custom_file(db.settings(), 'custom-proxy', rules.custom_digest(big[:3]), 'txt'))
+
+
+class KeywordsAndAddressBlocks(_SubBase):
+    """Own lists also take "keyword:<word>" and address blocks (an older panel's DOMAIN-KEYWORD / IP-CIDR rules)."""
+
+    def test_panel_accepts_them(self):
+        from vps2vpn import web
+        out = web.validate_settings({'custom_direct': 'Keyword:Steam 203.0.113.7/24 2001:DB8::/32 example.cn'},
+                                    db.settings())
+        self.assertEqual(out['custom_direct'], ['keyword:steam', '203.0.113.0/24', '2001:db8::/32', 'example.cn'])
+        for bad in ('keyword:a', 'keyword:two!words', 'keyword:', '203.0.113.0/33', '999.1.1.0/24'):
+            self.assertIsInstance(web.validate_settings({'custom_block': bad}, db.settings()), str, bad)
+        out = web.validate_settings({'custom_proxy': '198.51.100.9 2001:db8::1 cafe.example'}, db.settings())
+        self.assertEqual(out['custom_proxy'], ['198.51.100.9/32', '2001:db8::1/128', 'cafe.example'])
+        self.assertIsInstance(web.validate_settings({'custom_proxy': '1.2.3'}, db.settings()), str)
+
+    def test_every_format(self):
+        db.set_settings(custom_block=['keyword:tracker'], custom_direct=['203.0.113.0/24', '2001:db8::/32'],
+                        hy2_enabled=True, reality_enabled=True)
+        s, u = db.settings(), _mk('ann', 10)
+        plan = rules.route_plan(s)
+        self.assertEqual(plan[2:5], [('keyword', 'tracker', 'reject'), ('cidr', '203.0.113.0/24', 'direct'),
+                                     ('cidr', '2001:db8::/32', 'direct')])
+        self.assertFalse([d for d, _ in rules.dns_plan(s) if 'tracker' in d or '/' in d])
+        clash = subscription.clash(s, u, BASE)['rules']
+        for line in ('DOMAIN-KEYWORD,tracker,REJECT', 'IP-CIDR,203.0.113.0/24,DIRECT,no-resolve',
+                     'IP-CIDR6,2001:db8::/32,DIRECT,no-resolve'):
+            self.assertIn(line, clash)
+        sb = subscription.singbox(s, u, BASE)['route']['rules']
+        self.assertTrue(any(r.get('domain_keyword') == ['tracker'] for r in sb))
+        self.assertIn({'ip_cidr': ['203.0.113.0/24', '2001:db8::/32'], 'outbound': 'direct'}, sb)   # one rule
+        sr = subscription.shadowrocket(s, u, BASE)
+        self.assertIn('\nDOMAIN-KEYWORD,tracker,REJECT\n', sr)
+        self.assertIn('\nIP-CIDR6,2001:db8::/32,DIRECT,no-resolve\n', sr)
+
+    def test_long_block_list_is_a_rule_file(self):
+        nets = ['10.%d.%d.0/24' % (i // 200, i % 200) for i in range(rules.CUSTOM_INLINE_MAX + 1)]
+        db.set_settings(custom_proxy=nets + ['only.example'], hy2_enabled=True, reality_enabled=True)
+        s, u = db.settings(), _mk('ann', 10)
+        plan = rules.route_plan(s)
+        self.assertIn(('custom-ip', 'custom_proxy', 'proxy'), plan)
+        self.assertIn(('suffix', 'only.example', 'proxy'), plan)           # the names stay inline
+        self.assertEqual(rules.dns_files(s), [])
+        clash = subscription.clash(s, u, BASE)
+        prov = clash['rule-providers']['custom-proxy-ip']
+        self.assertEqual((prov['behavior'], prov['format']), ('ipcidr', 'text'))
+        self.assertIn('RULE-SET,custom-proxy-ip,节点选择,no-resolve', clash['rules'])
+        sb = subscription.singbox(s, u, BASE)
+        self.assertTrue(any(r['tag'] == 'custom-proxy-ip' for r in sb['route']['rule_set']))
+        sr = subscription.shadowrocket(s, u, BASE)
+        self.assertRegex(sr, r'\nRULE-SET,%s/rules/custom-proxy-ip-[0-9a-f]{16}\.list,\S+,no-resolve\n'
+                         % re.escape(BASE))
+        m = re.fullmatch(r'/rules/(custom-proxy-ip)-([0-9a-f]{16})\.txt', rules.custom_path(s, 'custom_proxy', 'clash', ip=True))
+        self.assertTrue(m)
+        _, body = rules.custom_file(s, m.group(1), m.group(2), 'txt')
+        self.assertEqual(body.decode().splitlines()[0], '10.0.0.0/24')
+        _, body = rules.custom_file(s, m.group(1), m.group(2), 'json')
+        self.assertEqual(json.loads(body)['rules'][0]['ip_cidr'][:1], ['10.0.0.0/24'])
+        _, body = rules.custom_file(s, m.group(1), m.group(2), 'list')
+        self.assertTrue(body.startswith(b'IP-CIDR,10.0.0.0/24\n'))
+        self.assertIsNone(rules.custom_file(s, 'custom-proxy', m.group(2), 'txt'))   # the names' file is another
+
+
+class RoutingComparison1206(_SubBase):
+    """What comparing the old panel's routing with vps2vpn's showed (12-06)."""
+
+    def first(self, plan, name):
+        for kind, value, to in plan:
+            if kind == 'suffix' and (name == value or name.endswith('.' + value)):
+                return to
+        return None
+
+    def test_banks_go_direct_with_their_real_address(self):
+        db.set_settings(hy2_enabled=True, reality_enabled=True)
+        s, u = db.settings(), _mk('ann', 10)
+        plan = rules.route_plan(s)
+        for name in ('mybank.icbc.com', 'www.pinganbank.com', 'mclient.alipay.com', 'cashier.95516.com'):
+            self.assertEqual(self.first(plan, name), 'direct', name)
+        bank = plan.index(('suffix', 'icbc.com', 'direct'))
+        self.assertLess(bank, plan.index(('set', 'ads', 'reject')))
+        self.assertLess(bank, plan.index(('set', 'proxy', 'proxy')))
+        self.assertIn(('icbc.com', 'local'), rules.dns_plan(s))
+        clash = subscription.clash(s, u, BASE)
+        self.assertIn('+.icbc.com', clash['dns']['fake-ip-filter'])
+        self.assertIn('DOMAIN-SUFFIX,icbc.com,DIRECT', clash['rules'])
+        sb = subscription.singbox(s, u, BASE)['dns']['rules']
+        local = next(r for r in sb if 'icbc.com' in r.get('domain_suffix', ()))
+        self.assertEqual(local['server'], 'local')                  # not the fake addresses
+        db.set_settings(custom_proxy=['icbc.com'])                     # the owner still decides
+        self.assertEqual(self.first(rules.route_plan(db.settings()), 'icbc.com'), 'proxy')
+
+    def test_what_ai_sites_load_follows_the_ai_group(self):
+        s = db.settings()
+        plan = rules.route_plan(s)
+        for name in ('api.statsig.com', 'js.stripe.com', 'o1.ingest.sentry.io', 'newassets.hcaptcha.com',
+                     'auth0.com', 'challenges.cloudflare.com', 'gemini.google'):
+            self.assertEqual(self.first(plan, name), 'ai', name)
+        self.assertIn(('cidr', '160.79.104.0/23', 'ai'), plan)
+        self.assertLess(plan.index(('suffix', 'sentry.io', 'ai')), plan.index(('set', 'ads', 'reject')))
+        db.set_settings(ai_group=False)
+        plan = rules.route_plan(db.settings())
+        self.assertIsNone(self.first(plan, 'js.stripe.com'))
+        self.assertNotIn(('cidr', '160.79.104.0/23', 'ai'), plan)
+
+    def test_windows_and_office_downloads_go_direct(self):
+        plan = rules.route_plan(db.settings())
+        for name in ('download.windowsupdate.com', 'ctldl.windowsupdate.com', 'fe3.delivery.mp.microsoft.com',
+                     'officecdn.microsoft.com', 'fe2.update.microsoft.com'):
+            self.assertEqual(self.first(plan, name), 'cn', name)
+
+    def test_sing_box_joins_a_run_of_names_into_one_rule(self):
+        db.set_settings(custom_block=['a.example', 'b.example'], custom_direct=['c.example'],
+                        custom_proxy=['d.example', 'e.example'], hy2_enabled=True, reality_enabled=True)
+        rr = subscription.singbox(db.settings(), _mk('ann', 10), BASE)['route']['rules']
+        own = [r for r in rr if set(r.get('domain_suffix', ())) & {'a.example', 'c.example', 'd.example'}]
+        self.assertEqual(own[0], {'domain_suffix': ['a.example', 'b.example'], 'action': 'reject'})
+        self.assertEqual(own[1], {'domain_suffix': ['c.example'], 'outbound': 'direct'})
+        self.assertEqual(own[2]['domain_suffix'][:2], ['d.example', 'e.example'])
+        # the same order of first matches as one rule per name
+        flat = [(d, r.get('outbound') or r.get('action')) for r in rr for d in r.get('domain_suffix', ())]
+        plan = [(v, to) for k, v, to in rules.route_plan(db.settings()) if k == 'suffix']
+        self.assertEqual([d for d, _ in flat], [d for d, _ in plan])
+        self.assertLess(len(rr), 40)
 
 
 class RuleFileHttp(tu.Web):

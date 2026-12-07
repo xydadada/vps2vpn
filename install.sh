@@ -32,7 +32,7 @@ XRAY_SHA256_arm64="4d30283ae614e3057f730f67cd088a42be6fdf91f8639d82cb69e48cde804
 HYSTERIA_SHA256_amd64="fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2"
 HYSTERIA_SHA256_arm64="e7c52241299fe85aba11e9d36e85d8d88ddbb5799ac0e33d272219d20e313bab"
 REPO="${V2V_REPO:-xydadada/vps2vpn}"          # where the panel code is downloaded from when not run from a checkout
-PINNED_TAG="v0.2.56"   # release used when GitHub's API cannot be reached; bump it with every release
+PINNED_TAG="v0.2.57"   # release used when GitHub's API cannot be reached; bump it with every release
 REF="${V2V_REF:-${V2V_BRANCH:-}}"   # development only: install this branch/tag/commit instead, UNVERIFIED
 LIB=/usr/local/lib/vps2vpn
 ETC=/etc/vps2vpn
@@ -948,7 +948,7 @@ do_install() {
   local json setup_done
   local auto=""; [ "${V2V_AUTO:-}" = 1 ] && auto="--auto"
   local inputs_before; inputs_before=$(core_inputs) || inputs_before=""
-  if ! json=$(PYTHONPATH="$LIB/app" "$PY" -m vps2vpn init --acme $auto $port | tail -1) || [ -z "$json" ]; then
+  if ! json=$(PYTHONPATH="$LIB/app" "$PY" -m vps2vpn init --acme $auto $port --from "$PREV_VERSION" | tail -1) || [ -z "$json" ]; then
     if [ -d "$LIB/app/vps2vpn.old" ]; then          # an upgrade failed during init: put the previous version back
       if restore_previous_app; then
         die "the new version failed to initialize, so the previous version was restored${SNAPSHOT:+ (the database was not changed back; to roll it back as well: sudo bash $SNAPSHOT/restore.sh)}"

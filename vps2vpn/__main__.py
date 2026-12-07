@@ -25,6 +25,19 @@ def free_port():
              'set one with V2V_PANEL_PORT')
 
 
+def older_than(version, than):
+    """'0.2.56' < (0, 2, 57); False for '' or anything that is not a version (a fresh install, a dev build)."""
+    m = re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)\S*', (version or '').strip())
+    return bool(m) and tuple(int(x) for x in m.groups()) < than
+
+
+def keep_node_names(s, from_version):
+    """Flags in server names came with 0.2.57. A server set up before keeps its node names: Clash apps remember the
+    picked node by name and would fall back to the default one. The owner can turn flags on in the panel."""
+    if s['setup_done'] and older_than(from_version, (0, 2, 57)) and not db.stored('sub_flags'):
+        db.set_settings(sub_flags=False)
+
+
 def panel_url(s, setup=False):
     host = s['domain'] or s['public_host'] or '<server-ip>'
     h = '[%s]' % host if ':' in host else host
@@ -55,6 +68,7 @@ def cmd_init(a):
         if ip and not db.settings()['public_host']:
             db.set_settings(public_host=ip)
         s = certs.ensure_self_signed_saved()
+    keep_node_names(s, getattr(a, 'from_version', ''))
     if not s['setup_done'] and not web.setup_token():
         paths.write_atomic(web.SETUP_TOKEN_FILE, secure.token(16), 0o600)
     warnings = []
@@ -73,7 +87,7 @@ def cmd_init(a):
     cert_host = s_cur['domain'] or s_cur['public_host']
     if a.acme and s_cur['cert_mode'] == 'auto' and cert_host and not certs.trusted(cert_host):
         try:
-            certs.issue(cert_host, s_cur['acme_email'])
+            certs.issue(cert_host, s_cur['acme_email'], proxy=s_cur.get('acme_proxy') or 'auto')
             db.set_settings(cert_status='ok')
         except Exception as e:      # never fail the install over a certificate
             db.set_settings(cert_status='failed: %s' % str(e)[:200])
@@ -249,7 +263,15 @@ def cmd_cert(a):
     if not host:
         sys.exit('no server address or domain configured')
     try:
-        certs.issue(host, s['acme_email'], staging=a.staging)
+        if a.proxy:
+            err = certs.proxy_setting_error(a.proxy)
+            if err:
+                sys.exit(err)
+        proxy = a.proxy or s.get('acme_proxy') or 'auto'
+        before = certs.current(host)
+        certs.issue(host, s['acme_email'], staging=a.staging, proxy=proxy)
+    except SystemExit:
+        raise
     except Exception as e:
         if not a.staging:
             db.set_settings(cert_status='failed: %s' % str(e)[:200])
@@ -258,8 +280,16 @@ def cmd_cert(a):
         # a staging certificate is untrusted and stored aside: do not mark the real one ok or hand it to the cores
         print('staging certificate obtained (test only; nothing was changed)')
         return
+    if a.proxy and a.save:
+        db.set_settings(acme_proxy=a.proxy.strip())
+        print('certificate proxy saved: renewals use %s from now on' % a.proxy.strip())
     db.set_settings(cert_status='ok')
-    print('changed:', cores.apply(force=True) or 'nothing')     # force: same config text, new certificate files
+    if certs.current(host) != before:
+        print('changed:', cores.apply() or 'nothing')       # other certificate files: the configs change
+    else:
+        # same files, new certificate: Hysteria and sing-box reload it on their next handshakes (see
+        # jobs.Scheduler's renewal), so no restart that would drop every connection
+        print('certificate renewed; Hysteria and TUIC load it on their next handshakes')
 
 
 def cmd_doctor(a):
@@ -289,7 +319,7 @@ def cmd_fix(a):
 
 def _cert_now(s):
     try:
-        certs.issue(s['domain'] or s['public_host'], s['acme_email'])
+        certs.issue(s['domain'] or s['public_host'], s['acme_email'], proxy=s.get('acme_proxy') or 'auto')
         db.set_settings(cert_status='ok')
     except Exception as e:
         db.set_settings(cert_status='failed: %s' % str(e)[:200])
@@ -319,6 +349,26 @@ def cmd_bench(a):
     r = bench.run(None, a.quick)
     print(bench.table([('this server -> internet', r)]))
     print('\nThis is the most the server itself can do; speeds through the VPN cannot be higher.')
+
+
+def cmd_server_via(a):
+    """Show or set the SSH forward a joined server's panel is reached through (as add-server --via)."""
+    from . import cluster
+    servers = db.settings()['servers']
+    hit = [x for x in servers if a.server in (str(x['id']), x['name'])]
+    if len(hit) != 1:
+        sys.exit('no single joined server is called %r; joined: %s / 找不到这台服务器'
+                 % (a.server, ', '.join('%s (%s)' % (x['name'], x['id']) for x in servers) or 'none'))
+    x = hit[0]
+    if a.via is None:
+        print(cluster.via_of(x) or 'reached at its own address / 直接连它自己的地址')
+        return
+    try:
+        cluster.update_server(x['id'], via='' if a.via in ('', 'off', 'none') else a.via)
+    except ValueError as e:
+        sys.exit(str(e))
+    now = [y for y in db.settings()['servers'] if y['id'] == x['id']][0]
+    print('%s: %s' % (now['name'], cluster.via_of(now) or 'its own address / 直接连它自己的地址'))
 
 
 def cmd_add_server(a):
@@ -354,6 +404,7 @@ def main(argv=None):
     x.add_argument('--port', type=int, default=0)
     x.add_argument('--acme', action='store_true', help='try a Let\'s Encrypt certificate right away')
     x.add_argument('--auto', action='store_true', help='finish setup without the web wizard and print the login')
+    x.add_argument('--from', dest='from_version', default='', help='the version this upgrade replaces (install.sh)')
     x.set_defaults(fn=cmd_init)
     x = sub.add_parser('serve', help='run the panel')
     x.add_argument('--port', type=int, default=0)
@@ -372,6 +423,9 @@ def main(argv=None):
     sub.add_parser('rules', help='refresh the routing rule mirror').set_defaults(fn=cmd_rules)
     x = sub.add_parser('cert', help='get a Let\'s Encrypt certificate now')
     x.add_argument('--staging', action='store_true')
+    x.add_argument('--proxy', default='', help='auto (default: direct, else a local WARP proxy), direct, '
+                   'or http://host:port to reach Let\'s Encrypt through')
+    x.add_argument('--save', action='store_true', help='keep --proxy for automatic renewals once it worked')
     x.set_defaults(fn=cmd_cert)
     x = sub.add_parser('doctor', help='check everything and say how to fix problems')
     x.add_argument('--json', action='store_true')
@@ -393,6 +447,10 @@ def main(argv=None):
                                  '(ssh -N -L 127.0.0.1:42001:127.0.0.1:<its panel port> <it>): its panel port '
                                  'then needs no opening in a cloud firewall')
     x.set_defaults(fn=cmd_add_server)
+    x = sub.add_parser('server-via', help='show or set the SSH forward a joined server\'s panel is reached through')
+    x.add_argument('server', help='the joined server\'s name or id (as on the Servers page)')
+    x.add_argument('via', nargs='?', help='127.0.0.1:PORT of an ssh -L forward to its panel; "off" to dial it directly')
+    x.set_defaults(fn=cmd_server_via)
     sub.add_parser('backup', help='write a backup to /var/lib/vps2vpn/backups now').set_defaults(fn=cmd_backup)
     sub.add_parser('sysctl', help='print the kernel tuning this machine would get').set_defaults(fn=cmd_sysctl)
     a = p.parse_args(argv)

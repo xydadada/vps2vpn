@@ -245,7 +245,8 @@ class AIRouting(tu.Base):
         self.assertIn('DOMAIN-SUFFIX,claude.ai,AI服务', c['rules'])
         self.assertIn('DOMAIN-SUFFIX,anthropic.com,AI服务', c['rules'])
         sb = subscription.singbox(s, u, 'https://e.org')
-        self.assertIn({'domain_suffix': ['claude.ai'], 'outbound': 'AI服务'}, sb['route']['rules'])
+        self.assertTrue(any('claude.ai' in r.get('domain_suffix', ()) and r.get('outbound') == 'AI服务'
+                            for r in sb['route']['rules']))
         sr = subscription.shadowrocket(s, u, 'https://e.org')
         self.assertIn('DOMAIN-SUFFIX,claude.ai,AI服务', sr)
         # turned off: no AI group, no AI lines
@@ -417,7 +418,7 @@ class Installer(unittest.TestCase):
             self.assertIn('V2V_PANEL_PORT', out)
             self.assertNotIn('fine', out)
         with open(INSTALL_SH, encoding='utf-8') as f:
-            self.assertIn('-m vps2vpn init --acme $auto $port |', f.read())
+            self.assertIn('-m vps2vpn init --acme $auto $port --from "$PREV_VERSION" |', f.read())
 
     def test_latest_release_is_verified(self):
         self.api('v9.9.9')
@@ -765,7 +766,9 @@ class ReleaseWorkflow(unittest.TestCase):
         self.assertIn("tags: ['v*']", wf)
         self.assertRegex(wf, r'(?m)^permissions:\n  contents: read$')            # nothing more by default
         self.assertEqual(wf.count('contents: write'), 1)
-        self.assertEqual(set(re.findall(r'uses: (\S+)', wf)), {'actions/checkout@v4', './.github/workflows/test.yml'})
+        # only checkout and the test workflow; dependabot moves checkout's major version
+        self.assertEqual({re.sub(r'@v\d+$', '@v', u) for u in re.findall(r'uses: (\S+)', wf)},
+                         {'actions/checkout@v', './.github/workflows/test.yml'})
         # nothing is published before the full test workflow passed on the tagged commit
         self.assertRegex(wf, r'(?m)^  source:\n    needs: tests$')
         with open(os.path.join(ROOT_DIR, '.github', 'workflows', 'test.yml'), encoding='utf-8') as f:

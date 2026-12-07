@@ -2,13 +2,15 @@
 (sing-box apps, Hiddify, Karing...), a native Shadowrocket config (nodes + routing + DNS in one file)
 and plain share links (v2rayN, NekoBox...). Entries of joined servers (see cluster.py) are included."""
 import base64
+import collections
 import hashlib
 import json
 import re
+import threading
 import time
 import urllib.parse
 
-from . import certs, clock, db, rules, system
+from . import certs, clock, db, legacycompat, rules, system
 
 GROUP_NAMES = {
     'zh': {'proxy': '节点选择', 'auto': '自动选择', 'ai': 'AI服务', 'cn': '国内服务', 'final': '漏网之鱼'},
@@ -22,6 +24,13 @@ def names(s):
 
 def tls_info(s):
     """What clients need to trust Hysteria's certificate."""
+    old = legacycompat.cert()
+    if old:                 # the old panel's certificate, pinned as the old panel's subscriptions did
+        try:
+            with open(old['crt'], encoding='utf-8') as f:
+                return {'sni': old['sni'], 'pin': certs.fingerprint(old['crt']), 'pem': f.read()}
+        except (OSError, ValueError):
+            pass
     host = s.get('domain') or s['public_host']
     if certs.trusted(host):
         return {'sni': host, 'pin': '', 'pem': ''}
@@ -49,7 +58,7 @@ def flagged(s, name, country):
     """A server's name with its country's flag in front, as most subscriptions show it, so that several servers
     with similar names ("新加坡", "新加坡2") are told apart at a glance in any app. The country is where the server
     itself measured its address to be (aicheck). A name that already holds a flag keeps it (the owner's own
-    choice wins), and the setting "sub_flags" turns flags off."""
+    choice wins). Setting "sub_flags": on, except on servers set up before 0.2.57 (their node names stay)."""
     if not s.get('sub_flags', True) or _FLAG_RE.search(name):
         return name
     f = flag(country)
@@ -97,7 +106,7 @@ def server_nodes(s, tls, label, local_id, u):
     return out
 
 
-def nodes(s, u):
+def nodes(s, u, _tls=None):
     """Protocol-neutral description of this user's proxies: this server first, then joined servers."""
     from . import aicheck, cluster, cores, shaper
     # a slowed-down account gets only the servers that hold it to its speed: elsewhere it is switched off
@@ -106,8 +115,9 @@ def nodes(s, u):
     main_label = rate_label(flagged(s, s['node_name'] or 'vps2vpn', own_country()), main_rate)
     out = []
     if db.allowed_on(u, db.MAIN_SERVER) and not (slowed and not cores.can_slow_here(s)):
+        tls = _tls if _tls is not None else tls_info(s)
         out = _ordered(s, server_nodes(dict(s, hy2_hop=system.hopping_listed(s), shaping=shaper.active()),
-                                       tls_info(s), main_label, u['id'], u))
+                                       tls, main_label, u['id'], u))
     # a server the owner marked "maintenance" (and announces: client_node_status) is left out of "Auto"
     from . import nodestatus
     marked = nodestatus.on(s)
@@ -145,6 +155,7 @@ def nodes(s, u):
             n['server_id'] = x['id']
             n['maintenance'] = down
         out += _ordered(s, more)
+    out = legacycompat.old_nodes(out, s, db.MAIN_SERVER)     # a panel moved over: its names and groups
     if s.get('ipv4_only'):            # the old panel's ".ipv4.yaml" link
         out = [n for n in out if ':' not in n['server']]
     return _free_groups(s, out)
@@ -453,10 +464,11 @@ HY2_CLIENT_WINDOWS = {
 }
 
 
-def clash(s, u, base_url):
+def clash(s, u, base_url, _tls=None):
     g = names(s)
     proxies = []
-    ns = nodes(s, u)
+    tls = _tls if _tls is not None else tls_info(s)
+    ns = nodes(s, u, _tls=tls)
     for n in ns:
         if n['type'] == 'hy2':
             p = {'name': n['name'], 'type': 'hysteria2', 'server': n['server'], 'port': n['port'],
@@ -512,6 +524,17 @@ def clash(s, u, base_url):
             groups.append({'name': g['ai'], 'type': 'select', 'proxies': [g['proxy']] + pn})
     groups += [{'name': g['cn'], 'type': 'select', 'proxies': ['DIRECT', g['proxy']]},
                {'name': g['final'], 'type': 'select', 'proxies': [g['proxy'], 'DIRECT']}]
+    if pn and legacycompat.layout():
+        # a panel moved over: its short list - Proxy holds servers only; each server is a hidden group of its lines
+        labels = [x[0] for x in per]
+        groups = [{'name': g['proxy'], 'type': 'select', 'proxies': labels}]
+        if s.get('ai_group', True):
+            groups.append({'name': g['ai'], 'type': 'select', 'proxies': [g['proxy']] + labels})
+        groups += [{'name': g['cn'], 'type': 'select', 'proxies': ['DIRECT', g['proxy']]},
+                   {'name': g['final'], 'type': 'select', 'proxies': [g['proxy'], 'DIRECT']},
+                   {'name': 'GLOBAL', 'type': 'select', 'proxies': [g['proxy']] + labels}]
+        groups += [dict({'name': label, 'type': 'fallback', 'proxies': members}, **legacycompat.GROUP_TEST)
+                   for label, members in per]
     target = {'proxy': g['proxy'], 'direct': 'DIRECT', 'reject': 'REJECT', 'ai': g['ai'], 'cn': g['cn'],
               'final': g['final']}
     providers, rule_lines = {}, []
@@ -537,6 +560,16 @@ def clash(s, u, base_url):
                                'url': base_url + rules.custom_path(s, value, 'clash'),
                                'path': './vps2vpn/%s.txt' % name, 'interval': 86400, 'proxy': 'DIRECT'}
             rule_lines.append('RULE-SET,%s,%s' % (name, t))
+        elif kind == 'custom-ip':        # the same for its address blocks
+            name = rules.custom_name(value, ip=True)
+            providers[name] = {'type': 'http', 'behavior': 'ipcidr', 'format': 'text',
+                               'url': base_url + rules.custom_path(s, value, 'clash', ip=True),
+                               'path': './vps2vpn/%s.txt' % name, 'interval': 86400, 'proxy': 'DIRECT'}
+            rule_lines.append('RULE-SET,%s,%s,no-resolve' % (name, t))
+        elif kind == 'keyword':
+            rule_lines.append('DOMAIN-KEYWORD,%s,%s' % (value, t))
+        elif kind == 'cidr':             # only connections made to an address: no lookup for every name here
+            rule_lines.append('%s,%s,%s,no-resolve' % (rules.cidr_rule(value), value, t))
         else:
             rule_lines.append('MATCH,%s' % t)
     if not pn:
@@ -552,7 +585,7 @@ def clash(s, u, base_url):
         return dict({'mixed-port': 7890, 'allow-lan': False, 'mode': 'rule',
                      'log-level': 'warning', 'dns': {'enable': False},
                      'proxies': dead, 'proxy-groups': groups, 'rule-providers': {},
-                     'rules': ['MATCH,REJECT']}, **_panel_pin(s))
+                     'rules': ['MATCH,REJECT']}, **_panel_pin(s, _tls=tls))
     cn_dns = ['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']
     remote_dns = ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query']
     # in route_plan's order (first match wins): the named domains, then the Chinese lists
@@ -563,13 +596,19 @@ def clash(s, u, base_url):
         'mixed-port': 7890, 'allow-lan': False, 'mode': 'rule', 'log-level': 'warning', 'ipv6': True,
         'unified-delay': True, 'tcp-concurrent': True, 'find-process-mode': 'strict',
         'profile': {'store-selected': True, 'store-fake-ip': True},
-        'sniffer': {'enable': True, 'sniff': {'HTTP': {'ports': [80, '8080-8880'], 'override-destination': True},
-                                              'TLS': {'ports': [443, 8443]}, 'QUIC': {'ports': [443, 8443]}},
+        # parse-pure-ip: an app that dialled an address it resolved itself still gets its name from the
+        # TLS / HTTP header, so the name rules apply (as the old panel's files did).
+        'sniffer': {'enable': True, 'force-dns-mapping': True, 'parse-pure-ip': True,
+                    'sniff': {'HTTP': {'ports': [80, '8080-8880'], 'override-destination': True},
+                              'TLS': {'ports': [443, 8443]}, 'QUIC': {'ports': [443, 8443]}},
                     'skip-domain': ['Mijia Cloud', '+.push.apple.com']},
         'dns': {
-            'enable': True, 'ipv6': True, 'enhanced-mode': 'fake-ip', 'fake-ip-range': '198.18.0.1/16',
+            # No AAAA answers: on a home line with poor IPv6, Chinese sites reached directly waited a second
+            # or two for IPv6 first. Lines to the servers are written as addresses, so IPv6 lines still work.
+            'enable': True, 'ipv6': False, 'enhanced-mode': 'fake-ip', 'fake-ip-range': '198.18.0.1/16',
             'fake-ip-filter': ['*.lan', '*.local', 'localhost.ptlogin2.qq.com', '+.msftconnecttest.com',
-                               '+.msftncsi.com', 'time.*.com', 'ntp.*.com', '+.stun.*.*', '+.stun.*.*.*'],
+                               '+.msftncsi.com', 'time.*.com', 'ntp.*.com', '+.stun.*.*', '+.stun.*.*.*']
+            + ['+.' + d for d in rules.BANK_DIRECT],          # banks get their real address
             'respect-rules': True,
             'default-nameserver': ['223.5.5.5', '119.29.29.29'],
             'proxy-server-nameserver': cn_dns,
@@ -583,14 +622,14 @@ def clash(s, u, base_url):
         'proxy-groups': groups,
         'rule-providers': providers,
         'rules': rule_lines,
-        **_panel_pin(s),
+        **_panel_pin(s, _tls=tls),
     }
 
 
-def _panel_pin(s):
+def _panel_pin(s, _tls=None):
     """With a self-signed certificate the vps2vpn app trusts the panel by this pin (mihomo ignores the key). The
     Hysteria 2 / TUIC entries carry it too, but a REALITY-only or a disabled account's subscription has none."""
-    pin = tls_info(s)['pin']
+    pin = (_tls if _tls is not None else tls_info(s))['pin']
     return {'x-vps2vpn-pin': pin} if pin else {}
 
 
@@ -602,14 +641,88 @@ def for_account(s, u):
     return dict(s, reality_enabled=False, hy2_enabled=False, tuic_enabled=False, servers=[])
 
 
+_CFG_VER_MAX = 256
+_cfg_ver_lock = threading.Lock()
+_cfg_ver_cache = collections.OrderedDict()
+# Columns that move with traffic or with each fetch: they never reach the Clash form, so a change misses nothing.
+_VOLATILE_USER = frozenset(('used_up', 'used_down', 'last_seen', 'sub_fetched_at'))
+
+
+def _freeze(v):
+    """A hashable copy that compares equal only when the value is the same (True is not 1, 1 is not 1.0)."""
+    if isinstance(v, str):
+        return v
+    if isinstance(v, dict):
+        return (dict, tuple((k, _freeze(val)) for k, val in sorted(v.items(), key=lambda kv: str(kv[0]))))
+    if isinstance(v, (list, tuple)):
+        if all(type(x) is str for x in v):       # the owner's lists: thousands of names, kept as they are
+            return (list, tuple(v))
+        return (list, tuple(_freeze(x) for x in v))
+    return (type(v).__name__, v)
+
+
+_last_settings = [None]
+
+
+def _shared_settings(sa):
+    """The settings part of a cache key, one object per version of the settings: every account's key holds the
+    same one instead of its own copy of the owner's (possibly long) lists."""
+    frozen = _freeze({k: v for k, v in sa.items() if k != 'line_reports'})
+    with _cfg_ver_lock:
+        if frozen == _last_settings[0]:
+            return _last_settings[0]
+        _last_settings[0] = frozen
+    return frozen
+
+
+def _cfg_version_key(sa, u, base_url, tls):
+    """Everything clash() reads, so a cached version is only reused when the form would come out the same. The
+    settings and the account go in whole (but for counters): a setting or column added later is covered without
+    touching this. The rest is what clash() reads from outside them, the node states as they are right now."""
+    from . import aicheck, cores, nodestatus, shaper
+    ns_on = nodestatus.on(sa)
+    return (
+        base_url,
+        _shared_settings(sa),
+        _freeze({k: u[k] for k in (u.keys() if hasattr(u, 'keys') else ()) if k not in _VOLATILE_USER}),
+        (tls['sni'], tls['pin']),
+        own_country(), aicheck.score(aicheck.latest()),
+        _freeze(legacycompat.layout()),
+        bool(system.hopping_listed(sa)), bool(shaper.active()), bool(cores.can_slow_here(sa)),
+        _freeze([nodestatus.of(sa, db.MAIN_SERVER)['state']] +
+                [nodestatus.current(x.get('status'))['state'] for x in sa.get('servers') or []]) if ns_on else None,
+    )
+
+
 def config_version(s, u, base_url):
     """A short value that changes whenever this account's subscription would: a server, port, key or name, the
     routing rules, the account being paused. api/me sends it, so our app (which reads api/me far more often than
     it refreshes the subscription) updates at once after a change instead of at the next refresh. Built from
     the Clash form, which holds everything the other formats do. The AI group's order follows the daily AI
     check, so it can also change once a day with nothing else changed."""
-    body = json.dumps(clash(for_account(s, u), u, base_url), sort_keys=True, ensure_ascii=False, separators=(',', ':'))
-    return hashlib.sha256(body.encode()).hexdigest()[:16]
+    sa = for_account(s, u)
+    tls = tls_info(sa)
+    key = _cfg_version_key(sa, u, base_url, tls)
+    try:
+        with _cfg_ver_lock:
+            cached = _cfg_ver_cache.get(key)
+            if cached is not None:
+                _cfg_ver_cache.move_to_end(key)
+                return cached
+    except TypeError:
+        key = None
+    body = json.dumps(clash(sa, u, base_url, _tls=tls), sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+    ver = hashlib.sha256(body.encode()).hexdigest()[:16]
+    if key is not None:
+        with _cfg_ver_lock:
+            try:
+                _cfg_ver_cache[key] = ver
+                _cfg_ver_cache.move_to_end(key)
+                if len(_cfg_ver_cache) > _CFG_VER_MAX:
+                    _cfg_ver_cache.popitem(last=False)
+            except TypeError:
+                pass
+    return ver
 
 
 def clash_yaml(s, u, base_url):
@@ -711,12 +824,28 @@ def singbox(s, u, base_url):
                               'url': base_url + rules.custom_path(s, value, 'singbox'), 'download_detour': 'direct',
                               'update_interval': '1d'})
             rule = {'rule_set': rules.custom_name(value)}
+        elif kind == 'custom-ip':
+            rule_sets.append({'type': 'remote', 'tag': rules.custom_name(value, ip=True), 'format': 'source',
+                              'url': base_url + rules.custom_path(s, value, 'singbox', ip=True),
+                              'download_detour': 'direct', 'update_interval': '1d'})
+            rule = {'rule_set': rules.custom_name(value, ip=True)}
+        elif kind == 'keyword':
+            rule = {'domain_keyword': [value]}
+        elif kind == 'cidr':
+            rule = {'ip_cidr': [value]}
         else:
             rule = {'rule_set': value} if kind == 'set' else {'domain_suffix': [value]}
         if to == 'reject':
             rule['action'] = 'reject'
         else:
             rule['outbound'] = target[to]
+        last = route_rules[-1]
+        if (kind in ('suffix', 'cidr') and set(rule) == set(last) and len(rule) == 2
+                and all(last[k] == rule[k] for k in ('action', 'outbound') if k in rule)):
+            # a run of names (or address blocks) going to the same place is one rule: same first match, fewer rules
+            field = 'domain_suffix' if kind == 'suffix' else 'ip_cidr'
+            last[field] = last[field] + rule[field]
+            continue
         route_rules.append(rule)
         if kind == 'set':
             rule_sets.append({'type': 'remote', 'tag': value, 'format': 'binary',
@@ -846,6 +975,9 @@ def _sr_line_group(s, label, members, test):
 def shadowrocket(s, u, base_url, sub_url=''):
     g = names(s)
     ns = nodes(s, u)
+    old = bool(legacycompat.layout())
+    if old:     # a panel moved over: like its Shadowrocket file, Reality over IPv4 only
+        ns = [n for n in ns if n['type'] == 'reality' and ':' not in n['server']]
     lines, ok = [], []
     for n in ns:
         line = shadowrocket_proxy(n)
@@ -879,6 +1011,13 @@ def shadowrocket(s, u, base_url, sub_url=''):
         else:
             groups.append('%s = select, %s' % (g['ai'], ', '.join([g['proxy']] + pn)))
     groups += ['%s = select, DIRECT, %s' % (g['cn'], g['proxy']), '%s = select, %s, DIRECT' % (g['final'], g['proxy'])]
+    if old and pn:
+        labels = [p[0] for p in per]
+        groups = ['%s = select, %s' % (g['proxy'], ', '.join(labels))]
+        if s.get('ai_group', True):
+            groups.append('%s = select, %s' % (g['ai'], ', '.join([g['proxy']] + labels)))
+        groups += ['%s = select, DIRECT, %s' % (g['cn'], g['proxy']), '%s = select, %s, DIRECT' % (g['final'], g['proxy'])]
+        groups += ['%s = fallback, %s, %s' % (label, ', '.join(m), test) for label, m in per if m]
     target = {'proxy': g['proxy'], 'direct': 'DIRECT', 'reject': 'REJECT', 'ai': g['ai'], 'cn': g['cn'],
               'final': g['final']}
     rule_lines = []
@@ -893,6 +1032,12 @@ def shadowrocket(s, u, base_url, sub_url=''):
             rule_lines.append('DOMAIN-SUFFIX,%s,%s' % (value, t))
         elif kind == 'custom':
             rule_lines.append('RULE-SET,%s%s,%s' % (base_url, rules.custom_path(s, value, 'shadowrocket'), t))
+        elif kind == 'custom-ip':
+            rule_lines.append('RULE-SET,%s%s,%s,no-resolve' % (base_url, rules.custom_path(s, value, 'shadowrocket', ip=True), t))
+        elif kind == 'keyword':
+            rule_lines.append('DOMAIN-KEYWORD,%s,%s' % (value, t))
+        elif kind == 'cidr':
+            rule_lines.append('%s,%s,%s,no-resolve' % (rules.cidr_rule(value), value, t))
         else:
             rule_lines.append('FINAL,%s,dns-failed' % t)
     if not pn:
@@ -916,6 +1061,8 @@ def shadowrocket(s, u, base_url, sub_url=''):
         'always-reject-url-rewrite = false',
         'private-ip-answer = true',
         'dns-direct-fallback-proxy = true',
+        # banks and payment: their apps get the real address, not a fake one (as Clash's fake-ip-filter)
+        'always-real-ip = ' + ', '.join(x for d in rules.BANK_DIRECT for x in (d, '*.' + d)),
         'udp-policy-not-supported-behaviour = REJECT',
     ]
     if sub_url:

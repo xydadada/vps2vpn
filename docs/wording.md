@@ -46,6 +46,7 @@
 | 账号的持有人 | 账号所有者 | account owner | 主人 |
 | 会员自己看的网页 | 会员中心 | member center | 会员页 |
 | 账号 | 账号 | account | 账户 |
+| 管理面板里列出的账号 | 用户 | user | 使用者 |
 | 从列表拿掉一台设备或一个网站 | 移除 | Remove | 踢下线、删除 |
 | 换链接，让其他设备断开 | 让其他设备下线 | Sign out other devices | 踢掉 |
 | 永久删除本机的订阅 | 删除 | Delete | |

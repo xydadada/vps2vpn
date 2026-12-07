@@ -11,6 +11,7 @@ URL map (paths are secret random prefixes chosen at install time):
   /<member_path>/            member centre: sign in with name + password, or register with an invite code
   /<panel_path>/             admin panel (and /api/node/sync for a main server, authorised by the node key)
 """
+import gzip
 import hashlib
 import hmac
 import html
@@ -359,29 +360,50 @@ def _client_asset(name):
     return None
 
 
+_client_files_lock = threading.Lock()
+_client_files_cache = {}
+
+
+def _copy_client_files(v):
+    if v is None:
+        return None
+    return {'version': v['version'], 'files': dict(v['files']),
+            'versions': dict(v['versions']), 'unsigned': list(v['unsigned'])}
+
+
 def client_files():
     """Newest available installer per OS, including platforms absent from a newer release."""
     try:
-        names = os.listdir(paths.CLIENT)
+        with os.scandir(paths.CLIENT) as it:
+            regular = frozenset(e.name for e in it if e.is_file())
     except OSError:
         return None
+    stamp = (paths.CLIENT, regular)
+    with _client_files_lock:
+        cached = _client_files_cache.get('entry')
+        if cached is not None and cached[0] == stamp:
+            return _copy_client_files(cached[1])
     best = {}
-    for name in names:
+    for name in regular:
         asset = _client_asset(name)
-        if not asset or not os.path.isfile(os.path.join(paths.CLIENT, name)):
+        if not asset:
             continue
         version, platform, preference = asset
         current = best.get(platform)
         if current is None or (_ver(version), preference) > (_ver(current[0]), current[1]):
             best[platform] = (version, preference, name)
     if not best:
-        return None
-    versions = {platform: entry[0] for platform, entry in best.items()}
-    v = max(versions.values(), key=_ver)
-    files = {platform: entry[2] for platform, entry in best.items()}
-    # The app refuses an installer without its signature (<installer>.sig from the same GitHub release).
-    unsigned = sorted(n for n in files.values() if not os.path.isfile(os.path.join(paths.CLIENT, n + '.sig')))
-    return {'version': v, 'files': files, 'versions': versions, 'unsigned': unsigned}
+        out = None
+    else:
+        versions = {platform: entry[0] for platform, entry in best.items()}
+        v = max(versions.values(), key=_ver)
+        files = {platform: entry[2] for platform, entry in best.items()}
+        # The app refuses an installer without its signature (<installer>.sig from the same GitHub release).
+        unsigned = sorted(n for n in files.values() if (n + '.sig') not in regular)
+        out = {'version': v, 'files': files, 'versions': versions, 'unsigned': unsigned}
+    with _client_files_lock:
+        _client_files_cache['entry'] = (stamp, out)
+    return _copy_client_files(out)
 
 
 def client_info(s, link):
@@ -606,6 +628,30 @@ def fmt_bytes(n):
         n /= 1024
 
 
+_COMPRESSIBLE_TYPES = frozenset((
+    'text/plain', 'text/html', 'text/css', 'text/javascript',
+    'application/json', 'application/javascript', 'application/yaml', 'image/svg+xml',
+))
+
+
+def _accepts_gzip(header_val):
+    if not header_val:
+        return False
+    for part in header_val.split(','):
+        items = [p.strip().lower() for p in part.split(';')]
+        if items[0] != 'gzip':
+            continue
+        for param in items[1:]:
+            m = re.fullmatch(r'q\s*=\s*(.*)', param)
+            if m:
+                try:
+                    return float(m.group(1)) > 0
+                except ValueError:
+                    return False
+        return True
+    return False
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = 'nginx'
     sys_version = ''
@@ -661,16 +707,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.close_connection = True
             elif te_vals or cl_vals:
                 self.close_connection = True
+        base_ctype = ctype.split(';', 1)[0].strip().lower()
+        out_headers = dict(headers or {})
+        has_ce = any(k.lower() == 'content-encoding' for k in out_headers)
+        compressible = (len(body) >= 1024 and not has_ce and
+                        (base_ctype.startswith('text/') or base_ctype in _COMPRESSIBLE_TYPES))
+        if compressible:
+            existing_vary = next((v for k, v in out_headers.items() if k.lower() == 'vary'), '')
+            tokens = [t.strip() for t in existing_vary.split(',') if t.strip()]
+            if not any(t.lower() == 'accept-encoding' for t in tokens):
+                tokens.append('Accept-Encoding')
+            for k in list(out_headers):
+                if k.lower() == 'vary':
+                    del out_headers[k]
+            out_headers['Vary'] = ', '.join(tokens)
+            hdrs = getattr(self, 'headers', None)
+            req_ae = ', '.join(hdrs.get_all('Accept-Encoding') or ()) if hdrs else ''
+            if _accepts_gzip(req_ae):
+                gz = gzip.compress(body, compresslevel=5)
+                if len(gz) < len(body):
+                    body = gz
+                    out_headers['Content-Encoding'] = 'gzip'
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
-        if self.close_connection and not any(k.lower() == 'connection' for k in (headers or {})):
+        if self.close_connection and not any(k.lower() == 'connection' for k in out_headers):
             self.send_header('Connection', 'close')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'no-referrer')
         # No Strict-Transport-Security: if the certificate ever lapses (a failed renewal, a removed domain) the
         # panel falls back to a self-signed one, and HSTS would leave the admin no way to click through.
-        for k, v in (headers or {}).items():
+        for k, v in out_headers.items():
             self.send_header(k, v)
         self.end_headers()
         if self.command != 'HEAD':
@@ -876,7 +943,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not u or not s['setup_done'] or not self.secure_ok():
                     return self.not_found()
                 return self.member_area(method, m.group(2), s, u, '/s/%s/' % m.group(1))
-            m = re.fullmatch(r'/rules/(custom-(?:block|direct|proxy))-([0-9a-f]{16})\.(txt|json|list)', path)
+            m = re.fullmatch(r'/rules/(custom-(?:block|direct|proxy)(?:-ip)?)-([0-9a-f]{16})\.(txt|json|list)', path)
             if m and method == 'GET':
                 found = rules.custom_file(s, m.group(1), m.group(2), m.group(3))
                 if not found:
@@ -2472,7 +2539,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         sub_url = '%s/s/%s' % (base, u['sub_token'])
         # Installer downloads are only served over TLS (route() requires secure_ok), so never emit http:// here.
         dl_url = 'https://' + sub_url[7:] if sub_url.startswith('http://') else sub_url
-        names = db.user_names()
+        invs = db.invites(u['id'])[:20] if s['member_invites'] else []
+        need_ids = [u['invited_by']]
+        for inv in invs:
+            need_ids.append(inv.get('inviter'))
+            need_ids += (inv.get('used_by') or '').split(',')      # "3,5": every account that used the code
+        names = db.user_names_for(need_ids)
         invitees = members.invitee_index(db.invite_tree(u['id']))    # this account's invite chain only
         nxt = clock.next_reset(u['reset_day'])
         reg = '%s/%s/' % (base, s['member_path'])
@@ -2499,7 +2571,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'history': db.user_traffic(u['id'], 30),
             'today': db.local_day(),
             'requests': db.requests(u['id'])[:10] if s['member_requests'] else [],
-            'invites': [members.invite_view(i, names, reg) for i in db.invites(u['id'])][:20] if s['member_invites'] else [],
+            'invites': [members.invite_view(i, names, reg) for i in invs],
             'invitees': [{'name': x['name'], 'quota_gb': x['invite_deduct'], 'active': members.deducting(x)}
                          for x in invitees.get(u['id'], ())],
             'online': online,
@@ -2609,7 +2681,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         def go():
             try:
-                certs.issue(host, s['acme_email'], log=jobs.log)
+                certs.issue(host, s['acme_email'], log=jobs.log, proxy=s.get('acme_proxy') or 'auto')
                 db.set_settings(cert_status='ok')
                 apply_async(force=True)
             except Exception as e:
@@ -2840,6 +2912,17 @@ def number(v, whole=False, empty=0):
     return int(v) if whole else float(v)
 
 
+def _own_list_network(item):
+    """'203.0.113.7/24' -> '203.0.113.0/24', '198.51.100.9' -> '198.51.100.9/32' (an address or address block in an
+    own routing list), else ''."""
+    if not re.fullmatch(r'[0-9a-f:.]+(/\d{1,3})?', item) or ('/' not in item and not re.fullmatch(r'[\d.]+|.*:.*', item)):
+        return ''
+    try:
+        return str(ipaddress.ip_network(item, strict=False))
+    except ValueError:
+        return ''
+
+
 def validate_settings(d, s):
     """Check and normalise settings from the panel. Returns a dict of changes or an error string."""
     out = {}
@@ -2860,10 +2943,19 @@ def validate_settings(d, s):
             items = re.split(r'[\s,;]+', v) if isinstance(v, str) else [str(i) for i in (v or [])]
             clean = []
             for item in items:
-                item = re.sub(r'^(https?://)?(\+\.|\*\.|\.)?', '', item.strip().lower()).split('/')[0]
+                item = item.strip().lower()
+                net = _own_list_network(item)
+                if net:
+                    item = net                      # an address block: 203.0.113.0/24, 2001:db8::/32
+                elif item.startswith(rules.KEYWORD):
+                    if not re.fullmatch(r'[a-z0-9._-]{2,63}', item[len(rules.KEYWORD):]):
+                        return 'not a keyword: %s' % item[:60]
+                else:
+                    item = re.sub(r'^(https?://)?(\+\.|\*\.|\.)?', '', item).split('/')[0]
                 if not item:
                     continue
-                if not (HOST_RE.match(item) or re.fullmatch(r'[a-z0-9-]{1,63}', item)):
+                if not (net or item.startswith(rules.KEYWORD) or HOST_RE.match(item)
+                        or re.fullmatch(r'[a-z0-9-]{1,63}', item)):
                     return 'not a domain: %s' % item[:60]
                 if item not in clean:
                     clean.append(item)
@@ -2913,6 +3005,12 @@ def validate_settings(d, s):
         out['acme_email'] = e
     if 'cert_mode' in d:
         out['cert_mode'] = 'self' if d['cert_mode'] == 'self' else 'auto'
+    if 'acme_proxy' in d:
+        v = str(d['acme_proxy'] or '').strip() or 'auto'
+        err = certs.proxy_setting_error(v)
+        if err:
+            return err
+        out['acme_proxy'] = v
     if 'reality_target' in d:
         t = str(d['reality_target']).strip().lower()
         if not HOST_RE.match(t):

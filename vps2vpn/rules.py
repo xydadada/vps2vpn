@@ -4,6 +4,7 @@ Rule data comes from MetaCubeX/meta-rules-dat (built from v2fly domain-list-comm
 GeoIP data): `.mrs` files for Clash/mihomo, `.srs` files for sing-box, and `.list` text files that are
 rewritten into Shadowrocket's rule-set syntax (DOMAIN-SUFFIX / DOMAIN / IP-CIDR lines).
 """
+import functools
 import hashlib
 import http.client
 import ipaddress
@@ -39,11 +40,15 @@ SETS = {
 
 # Small, high-value lists kept inline (no download needed).
 AD_EXCEPTIONS_PROXY = ['googletagmanager.com', 'google-analytics.com', 'app-measurement.com', 'clarity.ms']
+# Chinese push and device-check SDKs the ad list blocks: bank apps' sign-in and face checks and app notifications
+# need them (the old panel let them through; the owner chose the same on 12-07). Direct, before the ad list.
+AD_EXCEPTIONS_DIRECT = ['getui.com', 'igexin.com', 'umeng.com', 'umengcloud.com']
 # Google's .cn names (Play Store downloads use services.googleapis.cn) resolve to Google servers that are blocked
 # in China; the cn list's catch-all "DOMAIN-SUFFIX,cn" would send them direct and Google Play stalls.
 FOREIGN_CN_PROXY = ['googleapis.cn', 'google.cn', 'g.cn']
-CN_DIRECT_SUFFIX = ['steamcontent.com', 'steamserver.net', 'dl.steam.clngaa.com', 'download.windowsupdate.com',
-                    'dl.delivery.mp.microsoft.com', 'officecdn.microsoft.com.edgesuite.net', 'mzstatic.com',
+CN_DIRECT_SUFFIX = ['steamcontent.com', 'steamserver.net', 'dl.steam.clngaa.com', 'windowsupdate.com',
+                    'update.microsoft.com', 'delivery.mp.microsoft.com', 'officecdn.microsoft.com',
+                    'officecdn.microsoft.com.edgesuite.net', 'mzstatic.com',
                     'cdn-apple.com', 'epicgames-download1-1251447533.file.myqcloud.com']
 # Microsoft 365 (Office, Outlook, Teams, work OneDrive on SharePoint) and iCloud are reachable from China and have
 # edges there, but the geolocation-!cn list would send them through the proxy: mail, meetings and sync then cross
@@ -56,13 +61,40 @@ OFFICE_CLOUD_DIRECT = ['office.com', 'office.net', 'office365.com', 'microsoft36
                        'sharepoint.com', 'onenote.com', 'lync.com', 'teams.microsoft.com', 'teams.live.com',
                        'icloud.com', 'icloud-content.com', 'apple-cloudkit.com', 'me.com']
 
+# Chinese banks, payment and their risk checks: always direct (not the "国内服务" choice), looked up by the
+# Chinese resolver and given their real address, never a fake one. A bank app that sees a foreign exit or a
+# 198.18.x.x address may refuse to log in or flag the account; several of these names are .com names that the cn
+# list does not have, so they would otherwise go through the proxy.
+BANK_DIRECT = ['icbc.com.cn', 'icbc.com', 'ccb.com', 'abchina.com', 'abchina.com.cn', 'boc.cn',
+               'bankofchina.com', 'bankcomm.com', 'cmbchina.com', 'cmbimg.com', 'cmbc.com.cn', 'spdb.com.cn',
+               'cib.com.cn', 'citicbank.com', 'cebbank.com', 'hxb.com.cn', 'pingan.com', 'pingan.com.cn',
+               'pinganbank.com', 'psbc.com', 'cgbchina.com.cn', 'bankofbeijing.com.cn', 'bosc.cn', 'czbank.com',
+               'webank.com', 'mybank.cn', 'unionpay.com', 'unionpaysecure.com', '95516.com', 'chinaums.com',
+               'alipay.com', 'alipay.cn', 'alipayobjects.com', 'tenpay.com',
+               'jdpay.com', 'bestpay.com.cn', 'cmpay.com', 'yeepay.com', 'lakala.com', 'chinapay.com',
+               '95599.cn', 'cfca.com.cn', 'chinabond.com.cn', 'chinaclear.cn']
+
 # AI services, kept inline so they are routed right even before the rule files are downloaded. They all go to
 # the "AI" group, which stays on one server until that server is down (see subscription.ai_failover).
 AI_SUFFIX = ['anthropic.com', 'claude.ai', 'claude.com', 'claudeusercontent.com', 'clau.de', 'openai.com',
              'chatgpt.com', 'oaistatic.com', 'oaiusercontent.com', 'sora.com', 'gemini.google.com',
              'aistudio.google.com', 'generativelanguage.googleapis.com', 'notebooklm.google.com',
              'alkalimakersuite-pa.clients6.google.com', 'proactivebackend-pa.googleapis.com',
-             'ai.google.dev', 'deepmind.google', 'x.ai', 'grok.com', 'perplexity.ai']
+             'ai.google.dev', 'deepmind.google', 'x.ai', 'grok.com', 'perplexity.ai', 'chatgptusercontent.com',
+             'character.ai', 'replicate.com', 'suno.com', 'runwayml.com']
+# What the AI sites load from other companies while you use them: sign-in, captchas, payments, feature flags, usage
+# and error reports (the old panel's AI group had them too; several are in the ad list, which comes later). Through the normal proxy they would leave from another server than the AI site itself, and two
+# exits in one session is what their risk checks flag. They follow the AI group too (only while it is on).
+AI_HELPER_SUFFIX = ['auth0.com', 'hcaptcha.com', 'arkoselabs.com', 'challenges.cloudflare.com',
+                    'stripe.com', 'stripe.network', 'stripecdn.com', 'statsig.com', 'statsigapi.net',
+                    'featuregates.org', 'statsigcdn.com', 'featureassets.org', 'prodregistryv2.org',
+                    'funcaptcha.com', 'workos.com', 'workoscdn.com', 'growthbook.io', 'usefathom.com',
+                    'livekit.cloud', 'segment.io', 'segment.com', 'datadoghq.com', 'browser-intake-datadoghq.com',
+                    'anthropic.com.cdn.cloudflare.net',
+                    'sentry.io', 'intercom.io', 'intercom.com', 'intercomcdn.com',
+                    'gemini.google', 'bard.google.com', 'makersuite.google.com', 'aisandbox-pa.googleapis.com']
+# Anthropic's published address ranges (for apps that connect by address)
+AI_CIDR = ['160.79.104.0/23', '2607:6bc0::/48']
 
 
 # The owner's own lists (custom_block / custom_direct / custom_proxy). Up to this many domains in a list are written
@@ -73,51 +105,94 @@ CUSTOM_INLINE_MAX = 100
 CUSTOM_TARGET = (('custom_block', 'reject'), ('custom_direct', 'direct'), ('custom_proxy', 'proxy'))
 
 
-def custom_lists(s):
-    """{setting key: [domains]} in rule order, each domain only in the first list that names it."""
-    seen, out = set(), {}
-    for key, _ in CUSTOM_TARGET:
-        out[key] = []
-        for d in s.get(key) or []:
+KEYWORD = 'keyword:'      # an own-list entry "keyword:google": every name that contains the word (DOMAIN-KEYWORD)
+
+
+def entry_kind(entry):
+    """'keyword', 'ip' (an address block such as 203.0.113.0/24 or 2001:db8::/32) or 'domain'."""
+    if entry.startswith(KEYWORD):
+        return 'keyword'
+    return 'ip' if '/' in entry else 'domain'
+
+
+@functools.lru_cache(maxsize=8)
+def _split_custom(lists):
+    """The owner's three lists (block, direct, proxy, as tuples) split by kind, each entry only in the first list
+    that names it: {kind: {setting key: (entries...)}}. Cached on the lists themselves, so a change misses."""
+    seen, out = set(), {'domain': {}, 'keyword': {}, 'ip': {}}
+    for (key, _), entries in zip(CUSTOM_TARGET, lists):
+        split = {'domain': [], 'keyword': [], 'ip': []}
+        for d in entries:
             if isinstance(d, str) and d not in seen:
                 seen.add(d)
-                out[key].append(d)
+                kind = entry_kind(d)
+                split[kind].append(d[len(KEYWORD):] if kind == 'keyword' else d)
+        for kind, got in split.items():
+            out[kind][key] = tuple(got)
     return out
 
 
-def custom_name(key):
-    """'custom_direct' -> 'custom-direct': the rule file's name in subscriptions."""
-    return key.replace('_', '-')
+def _custom_split(s):
+    lists = tuple(tuple(s.get(key) or ()) for key, _ in CUSTOM_TARGET)
+    try:
+        return _split_custom(lists)
+    except TypeError:                     # a hand-edited backup with a non-text entry: it is skipped anyway
+        return _split_custom(tuple(tuple(d for d in x if isinstance(d, str)) for x in lists))
+
+
+def custom_lists(s, kind='domain'):
+    """{setting key: [entries of this kind]} in rule order, each entry only in the first list that names it.
+    (Split once per version of the lists: an owner's imported list can hold thousands of entries.)"""
+    return {key: list(v) for key, v in _custom_split(s)[kind].items()}
+
+
+def custom_name(key, ip=False):
+    """'custom_direct' -> 'custom-direct' (its domains) or 'custom-direct-ip' (its address blocks): the rule file's
+    name in subscriptions."""
+    return key.replace('_', '-') + ('-ip' if ip else '')
 
 
 def custom_digest(domains):
     """Part of the rule file's address: it changes with the list (apps then fetch the new one), and nobody can
     ask for the owner's list without the address a subscription carries."""
+    return _digest(tuple(domains))
+
+
+@functools.lru_cache(maxsize=16)
+def _digest(domains):
     return hashlib.sha256('\n'.join(domains).encode()).hexdigest()[:16]
 
 
-def custom_path(s, key, fmt):
-    """'/rules/custom-direct-<digest>.<ext>' for one of the owner's lists, served by the panel."""
+def custom_path(s, key, fmt, ip=False):
+    """'/rules/custom-direct[-ip]-<digest>.<ext>' for one of the owner's lists, served by the panel."""
     ext = {'clash': 'txt', 'singbox': 'json', 'shadowrocket': 'list'}[fmt]
-    return '/rules/%s-%s.%s' % (custom_name(key), custom_digest(custom_lists(s)[key]), ext)
+    entries = custom_lists(s, 'ip' if ip else 'domain')[key]
+    return '/rules/%s-%s.%s' % (custom_name(key, ip), custom_digest(entries), ext)
 
 
 def custom_file(s, name, digest, ext):
     """(content type, body) of one of the owner's lists as a rule file, or None when there is no such file now."""
-    key = {custom_name(k): k for k, _ in CUSTOM_TARGET}.get(name)
-    if key is None:
+    found = {custom_name(k, ip): (k, ip) for k, _ in CUSTOM_TARGET for ip in (False, True)}.get(name)
+    if found is None:
         return None
-    domains = custom_lists(s)[key]
-    if len(domains) <= CUSTOM_INLINE_MAX or digest != custom_digest(domains):
+    key, ip = found
+    entries = custom_lists(s, 'ip' if ip else 'domain')[key]
+    if len(entries) <= CUSTOM_INLINE_MAX or digest != custom_digest(entries):
         return None
-    if ext == 'txt':          # mihomo rule provider, behavior domain, format text: "+." = the name and below
-        return 'text/plain; charset=utf-8', ''.join('+.%s\n' % d for d in domains).encode()
+    if ext == 'txt':          # mihomo rule provider, format text: "+." = the name and below; ipcidr: one block a line
+        return 'text/plain; charset=utf-8', ''.join(('%s\n' if ip else '+.%s\n') % d for d in entries).encode()
     if ext == 'json':         # sing-box source rule set
-        return 'application/json', json.dumps({'version': 1, 'rules': [{'domain_suffix': domains}]},
-                                              separators=(',', ':')).encode()
+        rule = {'ip_cidr': entries} if ip else {'domain_suffix': entries}
+        return 'application/json', json.dumps({'version': 1, 'rules': [rule]}, separators=(',', ':')).encode()
     if ext == 'list':         # Shadowrocket RULE-SET
-        return 'text/plain; charset=utf-8', ''.join('DOMAIN-SUFFIX,%s\n' % d for d in domains).encode()
+        return 'text/plain; charset=utf-8', ''.join(
+            ('%s,%s\n' % (cidr_rule(d), d)) if ip else 'DOMAIN-SUFFIX,%s\n' % d for d in entries).encode()
     return None
+
+
+def cidr_rule(net):
+    """'IP-CIDR' or 'IP-CIDR6': the rule type Clash and Shadowrocket use for this address block."""
+    return 'IP-CIDR6' if ':' in net else 'IP-CIDR'
 
 
 def dns_plan(s):
@@ -135,22 +210,72 @@ def dns_files(s):
             if kind == 'custom' and to in ('direct', 'proxy')]
 
 
+def safety_exceptions(s):
+    """[(domain, target)] of the built-in names that must keep their route even under a broad entry of the
+    owner's: Google's .cn names, the ad-list exceptions, banks and the AI services."""
+    out = [(d, 'proxy') for d in FOREIGN_CN_PROXY] + [(d, 'direct') for d in BANK_DIRECT]
+    if s.get('block_ads', True):
+        out += [(d, 'proxy') for d in AD_EXCEPTIONS_PROXY] + [(d, 'cn') for d in AD_EXCEPTIONS_DIRECT]
+    if s.get('ai_group', True):
+        out += [(d, 'ai') for d in AI_SUFFIX + AI_HELPER_SUFFIX]
+    return out
+
+
+@functools.lru_cache(maxsize=8)
+def _coverage(domains):
+    """(every domain entry, every name some entry lies under) for the owner's domain lists: built once per version
+    of the lists, so checking the built-in exceptions against thousands of entries is a set lookup each."""
+    entries = frozenset(e for key_entries in domains for e in key_entries)
+    parents = set()
+    for e in entries:
+        parts = e.split('.')
+        parents.update('.'.join(parts[i:]) for i in range(1, len(parts)))
+    return entries, frozenset(parents)
+
+
+def broadly_covered(d, own, words, coverage=None):
+    """True when an owner's entry covers d only as part of something larger (a parent domain or a keyword)
+    and no entry names d or a name under it."""
+    entries, parents = coverage or _coverage(tuple(tuple(own[key]) for key, _ in CUSTOM_TARGET))
+    if d in entries or d in parents:
+        return False
+    parts = d.split('.')
+    return (any('.'.join(parts[i:]) in entries for i in range(1, len(parts)))
+            or any(w in d for key, _ in CUSTOM_TARGET for w in words[key]))
+
+
 def route_plan(s):
     """Ordered (match, target) pairs shared by every client format.
 
-    match: ('set', name) | ('suffix', domain) | ('custom', setting key: a long list as a rule file) | ('final', None)
+    match: ('set', name) | ('suffix', domain) | ('keyword', word) | ('cidr', address block) |
+           ('custom', setting key: its domains as a rule file) | ('custom-ip', setting key: its address blocks as a
+           rule file) | ('final', None). Address blocks only match connections made to an address (no lookup).
     target: 'proxy' | 'direct' | 'reject' | 'ai' | 'cn' | 'final'
     """
     plan = [('set', 'private', 'direct'), ('set', 'private-ip', 'direct')]
-    # The owner's own lists come first: block, then direct, then proxy (a domain in two lists: first wins).
     seen = set()
-    own = custom_lists(s)
+    own, words, nets = custom_lists(s), custom_lists(s, 'keyword'), custom_lists(s, 'ip')
+    # A broad entry of the owner's (a whole top-level domain like "cn", a parent domain, a keyword) does not
+    # swallow the built-in exceptions under it: services.googleapis.cn still goes through the proxy when the
+    # direct list says "cn" (#426). An entry that names the exception itself, or a name under it, still wins.
+    split = _custom_split(s)['domain']
+    coverage = _coverage(tuple(split[key] for key, _ in CUSTOM_TARGET))
+    for d, to in safety_exceptions(s):
+        if broadly_covered(d, own, words, coverage):
+            seen.add(d)
+            plan.append(('suffix', d, to))
+    # The owner's own lists come first: block, then direct, then proxy (a domain in two lists: first wins).
     for key, to in CUSTOM_TARGET:
         seen.update(own[key])
         if len(own[key]) > CUSTOM_INLINE_MAX:
             plan.append(('custom', key, to))
         else:
             plan += [('suffix', d, to) for d in own[key]]
+        plan += [('keyword', w, to) for w in words[key]]
+        if len(nets[key]) > CUSTOM_INLINE_MAX:
+            plan.append(('custom-ip', key, to))
+        else:
+            plan += [('cidr', n, to) for n in nets[key]]
     if s.get('block_ads', True):          # exceptions only matter when the ad list is in use
         for d in AD_EXCEPTIONS_PROXY:
             if d not in seen:
@@ -160,11 +285,21 @@ def route_plan(s):
         if d not in seen:
             seen.add(d)
             plan.append(('suffix', d, 'proxy'))
+    for d in BANK_DIRECT:                 # banks: before the ad, AI and proxy lists
+        if d not in seen:
+            seen.add(d)
+            plan.append(('suffix', d, 'direct'))
+    if s.get('block_ads', True):          # next to the banks: both are looked up by the Chinese resolver
+        for d in AD_EXCEPTIONS_DIRECT:
+            if d not in seen:
+                seen.add(d)
+                plan.append(('suffix', d, 'cn'))
     if s.get('ai_group', True):
-        for d in AI_SUFFIX:
+        for d in AI_SUFFIX + AI_HELPER_SUFFIX:
             if d not in seen:
                 seen.add(d)
                 plan.append(('suffix', d, 'ai'))
+        plan += [('cidr', n, 'ai') for n in AI_CIDR]
     if s.get('block_ads', True):
         plan.append(('set', 'ads', 'reject'))
     if s.get('ai_group', True):

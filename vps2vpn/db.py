@@ -1,5 +1,6 @@
 """SQLite storage: settings, users, sessions, daily traffic, invite codes, quota requests and events."""
 import contextlib
+import copy
 import hashlib
 import json
 import math
@@ -14,6 +15,9 @@ from . import paths, secure
 _lock = threading.RLock()
 _conn = None
 _tx_depth = 0
+_settings_epoch = 0
+_settings_cache = None
+_STR_LIST_KEYS = frozenset(('custom_direct', 'custom_proxy', 'custom_block'))
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -217,6 +221,7 @@ DEFAULTS = {
     'cert_mode': 'auto',
     'domain': '',
     'acme_email': '',
+    'acme_proxy': 'auto',       # how to reach Let's Encrypt: auto (direct, else a local WARP proxy), direct, http://h:p
     'cert_status': '',
     # Routing in client subscriptions
     'block_ads': True,
@@ -229,7 +234,8 @@ DEFAULTS = {
     'tune_network': True,
     'ipv6_nodes': False,        # also list IPv6 entries (when the server has public IPv6)
     'tcp_first': False,         # line order in subscriptions: Reality (TCP) before Hysteria 2 / TUIC (UDP)
-    'sub_flags': True,          # a country flag in front of each server's name in subscriptions
+    'sub_flags': True,          # a country flag in front of each server's name (off for servers set up before 0.2.57:
+                                # cmd_init --from, import_all; Clash apps remember the picked node by its name)
     'sub_compact': False,       # several servers: "Proxy" lists the servers only, not every line of each as well
     'auto_all_rates': False,    # "Auto" may also fail over to servers costing more (after the cheaper ones)
     'time_zone': '',            # monthly resets follow this ("UTC+8", "Asia/Shanghai"); '' = the server's clock
@@ -322,6 +328,23 @@ def connect():
         return _conn
 
 
+def _invalidate_settings():
+    global _settings_epoch, _settings_cache
+    with _lock:
+        _settings_epoch += 1
+        _settings_cache = None
+
+
+def _clone_settings(src):
+    out = dict(src)
+    for k, v in out.items():
+        if isinstance(v, list):
+            out[k] = list(v) if k in _STR_LIST_KEYS else copy.deepcopy(v)
+        elif isinstance(v, dict):
+            out[k] = copy.deepcopy(v)
+    return out
+
+
 def close():
     global _conn, _tx_depth
     with _lock:
@@ -334,6 +357,7 @@ def close():
             _conn.close()
             _conn = None
             _tx_depth = 0
+        _invalidate_settings()
     from . import clock              # another database may hold another time zone
     clock.forget()
 
@@ -367,9 +391,15 @@ def transaction():
                     pass
             elif c.in_transaction:
                 c.execute('ROLLBACK')
+            _invalidate_settings()
             raise
         finally:
             _tx_depth -= 1
+
+
+def stored(key):
+    """Whether this setting was ever saved (settings() fills in the default for one that was not)."""
+    return bool(q('SELECT 1 FROM settings WHERE key=?', (key,)))
 
 
 def q(sql, args=()):
@@ -380,6 +410,8 @@ def q(sql, args=()):
 def x(sql, args=()):
     with _lock:
         cur = connect().execute(sql, args)
+        if 'settings' in sql.lower():
+            _invalidate_settings()
         return cur.lastrowid
 
 
@@ -411,10 +443,18 @@ def mark_alert_sent(key, at=None):
 
 # --- settings -----------------------------------------------------------------
 def settings():
-    out = json.loads(_DEFAULT_SNAPSHOT)
-    for row in q('SELECT key, value FROM settings'):
-        out[row['key']] = json.loads(row['value'])
-    return out
+    global _settings_cache
+    with _lock:
+        c = connect()
+        ver = c.execute('PRAGMA data_version').fetchone()[0]
+        key = (id(c), _settings_epoch, ver)
+        if _settings_cache is not None and _settings_cache[0] == key:
+            return _clone_settings(_settings_cache[1])
+        out = json.loads(_DEFAULT_SNAPSHOT)
+        for row in c.execute('SELECT key, value FROM settings'):
+            out[row['key']] = json.loads(row['value'])
+        _settings_cache = (key, _clone_settings(out))
+        return out
 
 
 def set_settings(**kv):
@@ -424,6 +464,7 @@ def set_settings(**kv):
                 raise KeyError(k)
             c.execute('INSERT INTO settings(key, value) VALUES(?, ?) '
                       'ON CONFLICT(key) DO UPDATE SET value=excluded.value', (k, json.dumps(v)))
+        _invalidate_settings()
     if 'time_zone' in kv:
         from . import clock          # the reset calendar re-reads it at most every 30 s otherwise
         clock.forget()
@@ -481,6 +522,28 @@ def user_ids():
 def user_names():
     """{user id: name} for every user."""
     return {r[0]: r[1] for r in q('SELECT id, name FROM users')}
+
+
+def user_names_for(ids):
+    """{user id: name} for only the requested integer user ids."""
+    wanted = set()
+    for x in ids:
+        try:
+            if x:
+                wanted.add(int(x))
+        except (TypeError, ValueError):
+            pass
+    wanted = sorted(wanted)
+    if not wanted:
+        return {}
+    out = {}
+    # Chunk under SQLite's bind parameter limit when an account has a large list.
+    for i in range(0, len(wanted), 500):
+        chunk = wanted[i:i + 500]
+        marks = ','.join('?' * len(chunk))
+        for r in q('SELECT id, name FROM users WHERE id IN (%s)' % marks, chunk):
+            out[r[0]] = r[1]
+    return out
 
 
 def users_invited_by(uid):
@@ -693,6 +756,7 @@ def delete_user(uid):
                 if changed:
                     c.execute("INSERT INTO settings(key, value) VALUES('line_reports', ?) "
                               "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(new_reps),))
+                    _invalidate_settings()
 
 
 MAX_SQLITE_INT = (1 << 63) - 1
@@ -1245,6 +1309,8 @@ def import_all(data):
     if not isinstance(data.get('settings'), dict) or not isinstance(data.get('users'), list):
         raise ValueError('not a vps2vpn backup file')
     keep = {k: v for k, v in data['settings'].items() if k in DEFAULTS}
+    if 'sub_flags' not in data['settings']:
+        keep['sub_flags'] = False       # a backup from before flags existed: its node names stay as they were
     # A node's unconfirmed last counts are kept (#304): the accounts they came from are gone, so nothing else
     # holds them. Each is tagged with the main server it served (only that one is sent it), and a main server
     # remembers the ids it billed for longer than a node keeps them, so one it already billed is not billed again.
@@ -1354,3 +1420,4 @@ def import_all(data):
         for k, v in keep.items():
             c.execute('INSERT INTO settings(key, value) VALUES(?, ?) '
                       'ON CONFLICT(key) DO UPDATE SET value=excluded.value', (k, json.dumps(v)))
+        _invalidate_settings()

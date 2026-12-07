@@ -13,6 +13,10 @@
             direct / proxy / block lists.
 --lines     optional: the old proxy's sing-box config (/etc/legend-tiered/config.json): keep its Reality key,
             short id, handshake site and public ports, so old Reality links keep working without a refresh.
+--rate, --admin-path, --admin-user, --admin-password-file
+            optional: this server's old billing rate, and the old admin address, user name and password (the
+            password is read from the first line of a file, never from the command line), instead of the new
+            panel's own.
 
 Only copies are read, and nothing is sent anywhere. Restore the result on the new panel (Settings -> Restore).
 Each account keeps its subscription token, its Reality UUID and Hysteria 2 password, its quota, this period's
@@ -23,6 +27,7 @@ import argparse
 import base64
 import calendar
 import datetime as dt
+import ipaddress
 import json
 import math
 import os
@@ -54,7 +59,8 @@ AI_SUFFIX = ('anthropic.com', 'claude.ai', 'claude.com', 'claudeusercontent.com'
              'chatgpt.com', 'oaistatic.com', 'oaiusercontent.com', 'sora.com', 'gemini.google.com',
              'aistudio.google.com', 'generativelanguage.googleapis.com', 'notebooklm.google.com',
              'alkalimakersuite-pa.clients6.google.com', 'proactivebackend-pa.googleapis.com',
-             'ai.google.dev', 'deepmind.google', 'x.ai', 'grok.com', 'perplexity.ai')   # = vps2vpn rules.AI_SUFFIX
+             'ai.google.dev', 'deepmind.google', 'x.ai', 'grok.com', 'perplexity.ai', 'chatgptusercontent.com',
+             'character.ai', 'replicate.com', 'suno.com', 'runwayml.com')   # = vps2vpn rules.AI_SUFFIX
 UUID_RE = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 # what Hysteria 2 (user:password), TUIC and the Shadowrocket lines can carry as they are written
 HY2_PASS_RE = re.compile(r'^[A-Za-z0-9._~!@#$%^&*+=:;?/|-]{6,128}$')
@@ -335,7 +341,8 @@ def import_users(base, legend, usage, now):
         if inviter and inviter not in ids:
             report['orphans'].append(u['id'])
         if u.get('nodes'):
-            report['nodes'].append(u['id'])
+            only = u['nodes'] if isinstance(u['nodes'], list) else [u['nodes']]
+            report['nodes'].append('%s（只能用 %s）' % (u['id'], '、'.join(str(n) for n in only[:8])))
         note = ('旧系统 %s' % u['id']) + ((' · ' + str(u['remark'])) if u.get('remark') and u['remark'] != name else '')
         new.append({
             'id': ids[u['id']], 'name': name, 'uuid': u['uuid'], 'hy2_pass': u['hy_password'],
@@ -386,6 +393,18 @@ def _domain(value):
     return d if HOST_RE.match(d) or re.fullmatch(r'[a-z0-9-]{1,63}', d) else ''
 
 
+def _keyword(value):
+    w = value.strip().lower()
+    return 'keyword:' + w if re.fullmatch(r'[a-z0-9._-]{2,63}', w) else ''
+
+
+def _network(value):
+    try:
+        return str(ipaddress.ip_network(value.strip(), strict=False))
+    except ValueError:
+        return ''
+
+
 def _ancestors(d):
     parts = d.split('.')
     return ['.'.join(parts[i:]) for i in range(len(parts))]
@@ -402,17 +421,31 @@ def convert_rules(rules, targets=TARGETS):
     lists = {k: [] for k in ORDER}
     where = {}                                    # domain -> lists it went to
     exact, suffix = set(), set()
-    rep = {'total': len(rules), 'by_type': {}, 'keyword': 0, 'ip': 0, 'other': 0, 'unknown_target': {},
+    rep = {'total': len(rules), 'by_type': {}, 'keyword': 0, 'ip': 0, 'ip_other': 0, 'other': 0, 'unknown_target': {},
            'ai': 0, 'exact': 0, 'dead': 0, 'bad': 0, 'shadowed': []}
     for r in rules:
         parts = [p.strip() for p in str(r).split(',')]
         kind = parts[0].upper() if parts else ''
         rep['by_type'][kind] = rep['by_type'].get(kind, 0) + 1
-        if kind in ('DOMAIN-KEYWORD',):
-            rep['keyword'] += 1
+        if kind in ('DOMAIN-KEYWORD', 'IP-CIDR', 'IP-CIDR6') and len(parts) >= 3:
+            # vps2vpn's own lists take "keyword:<word>" and address blocks too (#407)
+            to = targets.get(parts[2])
+            entry = _keyword(parts[1]) if kind == 'DOMAIN-KEYWORD' else _network(parts[1])
+            if to is None:
+                rep['unknown_target'][parts[2]] = rep['unknown_target'].get(parts[2], 0) + 1
+            elif not entry:
+                rep['bad'] += 1
+            elif to == 'ai':
+                rep['ai'] += 1
+            elif entry not in where:          # first match wins: a later rule for the same entry is dead
+                where[entry] = {to}
+                lists[to].append(entry)
+                rep['keyword' if kind == 'DOMAIN-KEYWORD' else 'ip'] += 1
+            else:
+                rep['dead'] += 1
             continue
-        if kind in ('IP-CIDR', 'IP-CIDR6', 'GEOIP', 'IP-ASN', 'SRC-IP-CIDR'):
-            rep['ip'] += 1
+        if kind in ('GEOIP', 'IP-ASN', 'SRC-IP-CIDR'):
+            rep['ip_other'] += 1
             continue
         if kind not in ('DOMAIN-SUFFIX', 'DOMAIN') or len(parts) < 3:
             rep['other'] += 1
@@ -446,6 +479,79 @@ def convert_rules(rules, targets=TARGETS):
                     rep['shadowed'].append((d, to, a, shadow))
                     break
     return lists, rep
+
+
+def _set_names(path):
+    """(suffixes, exact names and their parents) of a built-in rule list as the panel mirrors it for Shadowrocket (*.list)."""
+    suffix, exact = set(), set()
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            for line in f:
+                kind, _, name = line.strip().partition(',')
+                (suffix if kind == 'DOMAIN-SUFFIX' else exact if kind == 'DOMAIN' else set()).add(name.lower())
+    except OSError:
+        return None
+    return suffix, {a for e in exact for a in _ancestors(e)}      # exact names and every name they sit under
+
+
+def _builtin_target(d, plan, sets):
+    """Where vps2vpn's own rules send the name d without the owner's lists ('reject', 'direct', 'proxy', 'ai',
+    'cn', or None when no rule decides it from the name alone). None too when a list it reaches is not here, or
+    when a list names only some of the names under d (the owner's entry covers them all)."""
+    names = _ancestors(d)
+    for kind, value, to in plan:
+        if kind == 'suffix' and value in names:
+            return to
+        if kind == 'set' and value in SETS_BY_NAME:
+            found = sets.get(value)
+            if found is None:
+                return None                     # can't tell: keep the owner's entry
+            suffix, under = found
+            if any(a in suffix for a in names):
+                return to
+            if d in under:
+                return None                     # only some names under d match here: the entry covers more
+    return None
+
+
+SETS_BY_NAME = ('ads', 'ai', 'cn-download', 'steam-cn', 'apple-cn', 'microsoft-cn', 'telegram', 'proxy', 'cn')
+SAME = {'block': ('reject',), 'direct': ('direct', 'cn'), 'proxy': ('proxy',)}
+
+
+def prune_builtin(lists, rules_dir=None):
+    """Drop the old rules vps2vpn's own rules already handle the same way (an old panel's template repeats the
+    usual public lists: thousands of entries that only hide the few that matter, and, since the owner's lists
+    come first, would override vps2vpn's corrections). Also dropped: a whole top-level domain ("cn": the
+    built-in lists route .cn names, with exceptions) and a built-in exception an old list blocks (Google
+    Analytics, push SDKs, what AI sites load: blocked, they break sites, bank apps and AI sign-in). Keywords and address blocks stay. An entry under or over
+    another entry stays, so nothing else changes its match. Returns (lists, {'builtin': n, 'tld': n, 'exception': n})."""
+    rules = _panel('rules')
+    plan = [p for p in rules.route_plan({'block_ads': True, 'ai_group': True}) if p[0] in ('suffix', 'set')]
+    sets = {}
+    if rules_dir:
+        for name in SETS_BY_NAME:
+            found = _set_names(os.path.join(rules_dir, name + '.list'))
+            if found is not None:
+                sets[name] = found
+    every = {d for entries in lists.values() for d in entries if '/' not in d and ':' not in d}
+    parents = {a for d in every for a in _ancestors(d)[1:]}       # names some other entry sits under
+    exceptions = set(rules.AD_EXCEPTIONS_PROXY + rules.AD_EXCEPTIONS_DIRECT + rules.AI_HELPER_SUFFIX)
+    out, rep = {k: [] for k in lists}, {'builtin': 0, 'tld': 0, 'exception': 0}
+    for to, entries in lists.items():
+        for d in entries:
+            if '/' in d or ':' in d:            # keyword:... or an address block
+                out[to].append(d)
+            elif '.' not in d:
+                rep['tld'] += 1
+            elif to == 'block' and any(a in exceptions for a in _ancestors(d)):
+                rep['exception'] += 1
+            elif (not any(a in every for a in _ancestors(d)[1:])
+                  and d not in parents
+                  and _builtin_target(d, plan, sets) in SAME[to]):
+                rep['builtin'] += 1
+            else:
+                out[to].append(d)
+    return out, rep
 
 
 def merge_rules(backup, lists):
@@ -572,8 +678,8 @@ def describe(report, rules_report, settings):
         lines.append('  · %d 个账号以前上传、下载降速不一样（例如上传 %g / 下载 %g Mbps）：vps2vpn 用一个速度，取下载速度。'
                      % (len(report['updown']), report['updown'][0][1], report['updown'][0][2]))
     if report['nodes']:
-        lines.append('  · %d 个账号以前只能用部分节点（%s）：导入后能用这台服务器，其他服务器请在面板里给他们勾选。'
-                     % (len(report['nodes']), '、'.join(report['nodes'][:5])))
+        lines.append('  · %d 个账号以前只能用部分节点：%s。导入后能用这台服务器；那些节点加入后，'
+                     '在「多服务器」页给这些账号只勾选对应的服务器。' % (len(report['nodes']), '；'.join(report['nodes'][:10])))
     for oid in report['orphans']:
         lines.append('  · %s 的邀请人在旧系统里已经不存在：导入后不再从别人那里扣流量。' % oid)
     for oid in sorted(set(report['chain'])):
@@ -587,8 +693,9 @@ def describe(report, rules_report, settings):
                                                 + ('等' if len(nodes) > 8 else '')))
         for nid, name, m, bad in nodes:
             if m is not None and m != 1:
-                lines.append('    - 节点 %s「%s」以前按 %g 倍计流量：加入后在「多服务器」页点它的「×1」按钮改成 %g。'
-                             '（「自动选择」不会切到倍率大于 1 的服务器，名字后面会带 ×%g。）' % (nid, name, m, m, m))
+                lines.append('    - 节点 %s「%s」以前按 %g 倍计流量：用 vps2vpn add-server <加入码> --rate %g 加入，'
+                             '或加入后在「多服务器」页点它的「×1」按钮改成 %g。（「自动选择」默认不切到倍率大于 1 的服务器，'
+                             '名字后面会带 ×%g。）' % (nid, name, m, m, m, m))
             elif bad is not None:
                 lines.append('    - 节点 %s「%s」的计费倍率 %r 看不懂（vps2vpn 要 0 到 100 的数）：加入后请手动设。' % (nid, name, bad))
     if report.get('relays'):
@@ -620,14 +727,28 @@ def describe(report, rules_report, settings):
                         len(settings.get('custom_block') or []), n))
         if r['ai']:
             lines.append('  · %d 条 AI 网站规则交给 vps2vpn 自带的 “AI” 分组，不写进名单。' % r['ai'])
+        pruned = r.get('pruned') or {}
+        if pruned.get('builtin'):
+            lines.append('  · %d 条和 vps2vpn 内置规则去向一样，没有写进名单（写进去反而会盖住内置规则的修正；'
+                         '要全部保留就加 --keep-all-rules）。' % pruned['builtin'])
+        if pruned.get('tld'):
+            lines.append('  · %d 条管整个顶级域（例如 cn）的规则没有写进名单：内置规则已按国内外分开处理，'
+                         '还会把 google.cn 这类境外服务排除在外。' % pruned['tld'])
+        if pruned.get('exception'):
+            lines.append('  · %d 条拦截的是内置例外（Google Analytics、个推、友盟、AI 网站要用的服务这类，拦了会让网站、'
+                         '银行 App 或 AI 登录出问题），没有写进名单。'
+                         % pruned['exception'])
         if r['dead']:
             lines.append('  · %d 条在旧模板里被更早的规则盖住、从来没生效过，跳过。' % r['dead'])
         if r['exact']:
             lines.append('  · %d 条 DOMAIN（只管一个域名）在 vps2vpn 里会连它的子域名一起管。' % r['exact'])
         if r['keyword']:
-            lines.append('  · %d 条 DOMAIN-KEYWORD 规则 vps2vpn 名单不支持，没有导入。' % r['keyword'])
+            lines.append('  · %d 条 DOMAIN-KEYWORD 规则写成了 keyword:关键词。' % r['keyword'])
         if r['ip']:
-            lines.append('  · %d 条 IP 规则（IP-CIDR 等）vps2vpn 名单不支持，没有导入。' % r['ip'])
+            lines.append('  · %d 条 IP-CIDR 规则写成了 IP 段（只管直接连这个 IP 的连接，不会为每个域名先查 IP）。' % r['ip'])
+        if r['ip_other']:
+            lines.append('  · %d 条 GEOIP / IP-ASN / SRC-IP-CIDR 规则 vps2vpn 名单不支持，没有导入（国内 IP 已由内置规则直连）。'
+                         % r['ip_other'])
         if r['other'] or r['bad']:
             lines.append('  · %d 条其他类型或格式不对的规则没有导入。' % (r['other'] + r['bad']))
         for target, count in sorted(r['unknown_target'].items()):
@@ -646,6 +767,50 @@ def describe(report, rules_report, settings):
 
 
 NAMES = {'block': '拦截', 'direct': '直连', 'proxy': '代理'}
+
+
+def compat_file(legend):
+    """legacy-compat.json for vps2vpn.legacycompat: old apps send the bare Hysteria 2 password and
+    log in to TUIC with the old panel's own TUIC uuid/password; both keep working until they refresh."""
+    tuic = {}
+    for u in legend.get('users') or []:
+        if not isinstance(u, dict) or not isinstance(u.get('uuid'), str):
+            continue
+        tu, tp = u.get('tuic_uuid'), u.get('tuic_password')
+        if isinstance(tu, str) and UUID_RE.fullmatch(tu) and isinstance(tp, str) and re.fullmatch(r'[\x21-\x7e]{6,128}', tp):
+            tuic[u['uuid'].lower()] = {'uuid': tu, 'password': tp}
+        elif tu or tp:
+            raise Problem('旧账号 %s 的 TUIC 账号格式不认' % u.get('id', '?'))
+    return {'hy2_bare': True, 'tuic': tuic}
+
+
+def keep_admin(st, a):
+    """The settings with the old panel's own billing rate, admin path, user name and password (--rate,
+    --admin-path, --admin-user, --admin-password-file), so the owner signs in where and as before (#407)."""
+    if a.rate is not None:
+        if not (0 <= a.rate <= 100) or math.isnan(a.rate):
+            raise Problem('--rate 要是 0 到 100 的数')
+        st['traffic_rate'] = float(a.rate)
+    if a.admin_path:
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', a.admin_path):
+            raise Problem('--admin-path 只能用字母、数字、- 和 _')
+        if a.admin_path == st.get('member_path'):
+            raise Problem('管理后台和会员中心不能用同一个地址 /%s/' % a.admin_path)
+        st['panel_path'] = a.admin_path
+    if a.admin_user is not None:
+        if not 1 <= len(a.admin_user) <= 32 or re.search(r'[\x00-\x1f\x7f]', a.admin_user):
+            raise Problem('--admin-user 要是 1 到 32 个字符')
+        st['admin_user'] = a.admin_user
+    if a.admin_password_file:
+        try:
+            with open(a.admin_password_file, encoding='utf-8') as f:
+                pw = f.readline().rstrip('\r\n')
+        except (OSError, UnicodeDecodeError) as e:
+            raise Problem('读不了 --admin-password-file：%s' % e.__class__.__name__) from None
+        if not 8 <= len(pw) <= 128:
+            raise Problem('管理员密码要 8 到 128 个字符（新面板的要求）')
+        st['admin_hash'] = _panel('secure').hash_password(pw)
+    return st
 
 
 def write_private(path, data):
@@ -695,7 +860,15 @@ def main(argv=None):
     ap.add_argument('--template', help='旧面板 template.json 的副本（导入分流规则时才需要）')
     ap.add_argument('--map', action='append', default=[], metavar='分组=proxy|direct|block',
                     help='旧模板里其他分组名该放进哪个名单')
+    ap.add_argument('--rules-dir', help='vps2vpn 的内置规则文件目录（在服务器上不用写）：用来去掉和内置规则重复的旧规则')
+    ap.add_argument('--keep-all-rules', action='store_true', help='旧模板的规则全部写进名单，不去掉和内置规则重复的')
     ap.add_argument('--lines', help='旧线路设置的副本（/etc/legend-tiered/config.json）：沿用 Reality 私钥和端口，旧链接不断')
+    ap.add_argument('--compat-out', help='写出 legacy-compat.json：旧软件的 HY2 只发密码、旧 TUIC 账号照样能登录')
+    ap.add_argument('--member-path', default='member', help='会员中心沿用的旧地址，默认 member（即 /member/）；空字符串表示不改')
+    ap.add_argument('--rate', type=float, help='这台服务器以前的计费倍率（例如 2 表示用 1 GB 算 2 GB）；不写就沿用新面板的设置')
+    ap.add_argument('--admin-path', help='管理后台沿用的旧地址，例如 admin（即 /admin/）；不写就沿用新面板的随机地址')
+    ap.add_argument('--admin-user', help='管理员沿用的旧用户名')
+    ap.add_argument('--admin-password-file', help='一个文件，第一行是管理员沿用的旧密码（不在命令行里写密码）')
     ap.add_argument('-o', '--output', required=True, help='写出的新备份文件（不能和输入同名）')
     ap.add_argument('--now', type=int, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
@@ -719,16 +892,43 @@ def main(argv=None):
             if not isinstance(template, dict):
                 raise Problem('旧模板 template.json 不是对象')
             lists, rules_report = convert_rules(template.get('rules'), targets)
+            if not a.keep_all_rules:
+                rules_dir = a.rules_dir if a.rules_dir is not None else _panel('paths').RULES
+                lists, rules_report['pruned'] = prune_builtin(lists, rules_dir if os.path.isdir(rules_dir) else None)
             out = merge_rules(out, lists)
         if a.lines:
             report['lines'] = convert_lines(read_json(a.lines, '旧线路设置 config.json'))
             out = merge_lines(out, report['lines'])
+        if a.member_path:
+            if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', a.member_path):
+                raise Problem('--member-path 只能用字母、数字、- 和 _')
+            st = dict(out.get('settings') or {})
+            if st.get('panel_path') == a.member_path:
+                raise Problem('新面板的管理路径已经是 %s，会员中心不能再用它' % a.member_path)
+            st['member_path'] = a.member_path
+            out['settings'] = st
+        out['settings'] = keep_admin(dict(out.get('settings') or {}), a)
+        compat = compat_file(legend) if a.compat_out else None
+        if a.compat_out:
+            _check_output_identity(a.compat_out, inputs + [a.output])
         write_private(a.output, out)
+        if compat is not None:
+            write_private(a.compat_out, compat)
     except Problem as e:
         print('没有写出文件：%s' % e, file=sys.stderr)
         return 2
     print(describe(report, rules_report, out.get('settings') or {}))
     print('已写出 %s。在新面板 设置 → 恢复备份 里选这个文件。' % a.output)
+    if a.member_path:
+        print('会员中心地址沿用 /%s/。' % a.member_path)
+    if a.rate is not None:
+        print('这台服务器按 %g 倍计流量。' % a.rate)
+    if a.admin_path or a.admin_user or a.admin_password_file:
+        print('管理后台沿用旧的%s。' % '、'.join(x for x, on in (('地址 /%s/' % a.admin_path, a.admin_path),
+                                                              ('用户名', a.admin_user), ('密码', a.admin_password_file)) if on))
+    if a.compat_out:
+        print('已写出 %s（%d 个旧 TUIC 账号）：放到服务器的 /etc/vps2vpn/legacy-compat.json（root，0600），'
+              '每台子服务器也放一份，然后重启 vps2vpn。' % (a.compat_out, len(compat['tuic'])))
     return 0
 
 

@@ -1,0 +1,45 @@
+name: release-key
+# Before a tag: check that the repository secret SERVER_RELEASE_SIGNING_KEY is set and is the private half of
+# vps2vpn/upgrade.py PUBLIC_KEY, the same way release.yml signs and verifies. A wrong or missing key otherwise
+# shows up only after the tag is pushed (release.yml then publishes nothing). Signs a throwaway file whose name is
+# no release tarball's, prints nothing secret and publishes nothing.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['vps2vpn/upgrade.py', 'vps2vpn/clientsync.py', '.github/workflows/release.yml',
+            '.github/workflows/release-key.yml']
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The signing secret matches the key built into the panel
+        env:
+          SIGNING_KEY: ${{ secrets.SERVER_RELEASE_SIGNING_KEY }}
+        run: |
+          set -eu
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::repository secret SERVER_RELEASE_SIGNING_KEY is not set (see tools/new_release_key.sh)"
+            exit 1
+          fi
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          (umask 077 && printf '%s\n' "$SIGNING_KEY" > "$d/key.pem")
+          name="vps2vpn-release-key-check.bin"
+          head -c 4096 /dev/urandom > "$d/$name"
+          printf 'vps2vpn-update-v1\n%s\n%s\n%s\n' "$name" "$(sha256sum "$d/$name" | cut -d' ' -f1)" \
+            "$(stat -c %s "$d/$name")" > "$d/statement"
+          openssl pkeyutl -sign -inkey "$d/key.pem" -rawin -in "$d/statement" -out "$d/sig"
+          rm -f "$d/key.pem"
+          base64 -w0 "$d/sig" > "$d/$name.sig"
+          VPS2VPN_ROOT="$d" python3 -I -c 'import os, sys; sys.path.insert(0, ".")
+          from vps2vpn import upgrade
+          d, name = sys.argv[1], sys.argv[2]
+          data = open(os.path.join(d, name), "rb").read()
+          ok = upgrade.signature_ok(name, data, open(os.path.join(d, name + ".sig")).read())
+          ok and print("the secret signs for upgrade.PUBLIC_KEY")
+          sys.exit(0 if ok else "::error::SERVER_RELEASE_SIGNING_KEY does not match upgrade.PUBLIC_KEY: a tag would publish nothing")' "$d" "$name"
