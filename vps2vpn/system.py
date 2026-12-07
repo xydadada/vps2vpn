@@ -470,6 +470,10 @@ def open_firewall(s, startup=False, failed=None):
             done += _nft_open(s, failed=fail)
     except (OSError, ValueError, subprocess.SubprocessError):
         pass                        # best effort: never fail an install or a settings change over this
+    if not startup:
+        # and the cloud provider's own firewall, when the owner gave the panel a key for it (cloudfw.py, #463)
+        from . import cloudfw
+        cloudfw.sync_in_background(s)
     return done
 
 

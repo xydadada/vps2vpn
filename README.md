@@ -64,6 +64,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/xydadada/vps2vpn/main/instal
 | Hysteria 2 | UDP 443 和 UDP 20000-40000（端口跳跃） |
 | TUIC v5 | UDP 8443 |
 
+- 不想每次自己去控制台点？AWS Lightsail 上可以在面板「体检与维护」→「防火墙端口」→「让面板自己放行云防火墙」填一个只能改防火墙的访问密钥（权限只要 `lightsail:GetInstances` 和 `lightsail:OpenInstancePublicPorts`），之后面板需要的端口它自己放行，换端口时也一样（只加规则，不删你的；密钥只存在服务器上，不进备份）。
 - 不确定面板端口？先装，装完屏幕上、`vps2vpn info` 和面板「体检与维护」页都会列出实际要放行的端口。
 - 443 已经被别的程序占了，会自动换到别的空闲端口，以屏幕上显示的为准。
 - 用一键部署（方法 1）的话，它会从你的电脑逐个测试端口，挡住了就告诉你去控制台哪里点。安装脚本也能认出 AWS Lightsail / EC2、甲骨文云、谷歌云、Azure、阿里云、腾讯云，直接告诉你去哪个页面放行。
