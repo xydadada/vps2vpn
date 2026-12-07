@@ -983,6 +983,8 @@ def shadowrocket(s, u, base_url, sub_url=''):
         'always-reject-url-rewrite = false',
         'private-ip-answer = true',
         'dns-direct-fallback-proxy = true',
+        # banks and payment: their apps get the real address, not a fake one (as Clash's fake-ip-filter)
+        'always-real-ip = ' + ', '.join(x for d in rules.BANK_DIRECT for x in (d, '*.' + d)),
         'udp-policy-not-supported-behaviour = REJECT',
     ]
     if sub_url:
