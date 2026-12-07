@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
-- Shadowrocket: banks and payment sites get their real address (`always-real-ip`), as in the Clash file. / 小火箭：银行和支付网站拿真实地址（`always-real-ip`），和 Clash 配置一样。
+## 0.2.58
 
+- **Faster panel and subscriptions.** Subscriptions and the app's account check (`api/me`) are built from caches that are dropped whenever a setting, account or rule file changes; with an old panel's ~8,000 imported rules a request took about 270 ms and now about 2 ms. The admin pages are lighter and the charts draw again (#434, #436).
+  **面板和订阅更快。** 订阅和软件的账号查询（`api/me`）改用缓存，设置、账号或规则文件一变就重建；导入了旧面板约 8000 条规则时，一次请求从约 270 毫秒降到约 2 毫秒。管理页面更轻，图表正常显示（#434、#436）。
+- Shadowrocket: banks and payment sites get their real address (`always-real-ip`), as in the Clash file. / 小火箭：银行和支付网站拿真实地址（`always-real-ip`），和 Clash 配置一样。
 - **A broad entry in the owner's own lists no longer overrides the built-in exceptions under it** (#426): with `cn` in the direct list (an old panel's import had it), Google's `.cn` names (Play Store downloads) still go through the proxy, and the same holds for the ad-list exceptions, banks and the AI services under a parent domain or a keyword. An entry that names the exception itself still wins.
   **自己名单里的大范围条目不再盖住内置例外**（#426）：直连名单里写了 `cn`（旧面板导入时带过来的），Google 的 `.cn` 域名（Play 商店下载）照样走代理；广告例外、银行、AI 服务被上级域名或关键词盖住时也一样。直接写了这个域名本身的条目仍然优先。
 - **Chinese push and device-check SDKs (Getui, Umeng) are no longer blocked by the ad list**: bank apps' sign-in and face checks and app notifications need them. More of what AI sites load (Statsig, FunCaptcha, WorkOS, Segment, Datadog, LiveKit and others) and a few more AI services (Character.AI, Replicate, Suno, Runway) follow the AI group, as in the old panel.
