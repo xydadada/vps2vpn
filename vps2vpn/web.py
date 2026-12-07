@@ -1192,7 +1192,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if method != 'GET':
                 return self.json({'error': 'GET only'}, 405)
             return self.json({'setup_done': s['setup_done'], 'language': s['language'], 'version': VERSION,
-                              'logged_in': db.session_ok(self.cookie('v2v'))})
+                              'logged_in': db.session_ok(self.cookie('v2v')), 'node_name': s['node_name'],
+                              'brand_logo': s['brand_logo']})
         if api == 'setup':
             return self.api_setup(s) if method == 'POST' else self.json({'error': 'POST only'}, 405)
         if api == 'setup-info':
@@ -1686,7 +1687,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             users.append(row)
         public = {k: v for k, v in s.items() if k not in ('admin_hash', 'reality_private_key', 'stats_secret', 'tg_token',
                                                            'node_key', 'servers', 'servers_leaving', 'server_month', 'admin_totp', 'admin_totp_step',
-                                                           'line_reports')}
+                                                           'line_reports', 'brand_logo')}
         public['totp_on'] = bool(s['admin_totp'])
         public['tg_ready'] = bool(s['tg_token'] and s['tg_chat'] and s.get('tg_verified') is True)
         public['tg_repair_needed'] = bool(s['tg_token'] and s['tg_chat'] and s.get('tg_verified') is not True)
@@ -2250,7 +2251,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json({'error': 'missing header'}, 403)
         if api == 'hello':
             return self.json({'mode': 'link' if by_link else 'login', 'logged_in': u is not None,
-                              'language': s['language'], 'node_name': s['node_name'],
+                              'language': s['language'], 'node_name': s['node_name'], 'brand_logo': s['brand_logo'],
                               'invites': s['member_invites'] and s['member_enabled'], 'requests': s['member_requests'],
                               'notice': s['member_notice'] if u is not None else '',
                               'member_url': '%s/%s/' % (self.base_url(s), s['member_path']) if s['member_enabled'] else ''})
@@ -2988,6 +2989,12 @@ def _own_list_network(item):
         return ''
 
 
+# A data URL, never a link: the pages' CSP allows images only from the panel itself and data:, and SVG is left out
+# (an image that can carry script). 64 KB of image is about 87,400 characters of base64.
+BRAND_LOGO_MAX = 87400 + 40
+BRAND_LOGO_RE = re.compile(r'data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}\Z')
+
+
 def validate_settings(d, s):
     """Check and normalise settings from the panel. Returns a dict of changes or an error string."""
     out = {}
@@ -3042,6 +3049,11 @@ def validate_settings(d, s):
         out['member_notice'] = ''.join(c for c in str(d['member_notice']) if c == '\n' or ord(c) >= 32).strip()[:500]
     if 'node_name' in d:
         out['node_name'] = re.sub(r'[\r\n#]', '', str(d['node_name']))[:40] or 'vps2vpn'
+    if 'brand_logo' in d:
+        logo = str(d['brand_logo'] or '').strip()
+        if logo and (len(logo) > BRAND_LOGO_MAX or not BRAND_LOGO_RE.match(logo)):
+            return 'logo must be a PNG, JPEG, WebP or GIF image of at most 64 KB'
+        out['brand_logo'] = logo
     if 'public_host' in d:
         h = str(d['public_host']).strip().strip('[]')
         if not (certs.is_ip(h) or HOST_RE.match(h)):

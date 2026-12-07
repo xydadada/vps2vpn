@@ -345,6 +345,9 @@ details.more>div{margin-top:10px;color:var(--muted);font-size:12.5px;line-height
 
 /* ---- vps2vpn additions on top of the shared kit ---- */
 .seal{font:800 19px/1 var(--mono);transform:rotate(-5deg)}
+.seal.logo{background:transparent;transform:none;overflow:hidden;box-shadow:none}
+.seal.logo img{width:100%;height:100%;object-fit:contain;display:block}
+.logo-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .login-art .points{display:flex;flex-direction:column;gap:10px;margin-top:18px;color:#c8d3df;font-size:13.5px}
 .login-art .points span{display:flex;gap:10px;align-items:center}.login-art .points .i{color:#ff8a5c}
 .steps{display:flex;gap:6px;margin:0 0 18px}.steps i{flex:1;height:4px;border-radius:4px;background:var(--panel-3)}.steps i.on{background:var(--accent)}

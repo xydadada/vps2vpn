@@ -19,7 +19,7 @@ class SettingsTimeZone(tu.Base):
     def submit_form(self, settings):
         script = r'''
 const fs = require('node:fs');
-const S = {view:'settings',data:{settings:JSON.parse(fs.readFileSync(0,'utf8')),cert:{}},viewSeq:1};
+const S = {view:'settings',data:{settings:JSON.parse(fs.readFileSync(0,'utf8')),cert:{}},viewSeq:1,brand:{name:'',logo:''}};
 let L = 'en', submitted;
 const nodes = [];
 function h(tag, attrs, ...children) {
@@ -37,7 +37,7 @@ function h(tag, attrs, ...children) {
 const t = key=>key, icon = name=>h('i',null,name);
 const field = (...args)=>h('label',null,...args);
 const check = field, panel = field, tip = field, chip = field;
-const clientPanel = ()=>h('div'), certStatus = ()=>null;
+const clientPanel = ()=>h('div'), certStatus = ()=>null, seal = ()=>h('span');
 const view={replaceChildren(){}},$=()=>view;
 const numOrNull = v=>v==='' ? null : Number(v);
 const toast = ()=>{}, err = error=>{throw error;};
