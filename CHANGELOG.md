@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **One command adds a new server** (#461). Servers page → "Make the command" (or `vps2vpn invite-server`) gives one line to paste on the new machine: it installs vps2vpn, finishes its own setup and joins this server by itself, over HTTPS pinned to this server's certificate. The invitation is valid for 24 hours, once. When this server cannot reach the new one yet (its cloud firewall), the new one lists the ports to open and keeps trying for 24 hours.
+  **一行命令加新服务器**（#461）。「多服务器」页点「生成命令」（或 `vps2vpn invite-server`），把那一行粘贴到新机器上运行：装好 vps2vpn、自己完成设置并加入这台，走钉住本机证书的 HTTPS。命令 24 小时内有效、只能用一次。暂时连不上新服务器时（云防火墙），新服务器会列出要放行的端口，并在 24 小时内一直重试。
 - **One press upgrades every server** (#458). "Upgrade all servers" in Health & upkeep (and Telegram `/upgrade`, `vps2vpn upgrade --all`, automatic upgrades) upgrades the main server first, then each joined server in turn; each backs itself up first, and the first one that fails stops the run so a bad release reaches no other server. Progress shows per server in the panel, and Telegram gets one message with the result.
   **一键升级全部服务器**（#458）。「体检与维护」里的「一键升级全部服务器」（还有 Telegram `/upgrade`、`vps2vpn upgrade --all`、自动升级）先升主服务器，再一台一台升子服务器；每台先自己备份，哪台没成功就停下，不会把有问题的版本带到其他服务器。面板里看得到每台的进度，结束后 Telegram 发一条结果。
 - Telegram pairing in one tap: after pasting the bot token, "Open in Telegram and pair" opens the bot with the pairing code; pressing Start there connects the panel by itself (the `/bind` command still works).
