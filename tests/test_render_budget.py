@@ -39,10 +39,13 @@ class RenderBudget(_Web):
             st, body, _ = self.req('GET', '/s/%s?format=clash' % self.token)
             self.assertEqual(st, 200)
             self.assertIn(b'proxies', body)
+            # The slot is held until the body is written, so it comes back just after the client has it.
+            self.assertTrue(slots.acquire(timeout=5))                  # given back after each request
+            slots.release()
             st, body, _ = self.req('GET', '/s/%s/api/me' % self.token)
             self.assertEqual(st, 200)
             self.assertIn('config_version', json.loads(body))
-            self.assertTrue(slots.acquire(blocking=False))             # given back after each request
+            self.assertTrue(slots.acquire(timeout=5))
             slots.release()
 
     def test_a_failing_render_gives_its_slot_back(self):
@@ -51,7 +54,7 @@ class RenderBudget(_Web):
                 mock.patch.object(subscription, 'render', side_effect=RuntimeError('boom')):
             st, _, _ = self.req('GET', '/s/%s?format=clash' % self.token)
             self.assertEqual(st, 500)
-        self.assertTrue(slots.acquire(blocking=False))
+        self.assertTrue(slots.acquire(timeout=5))
         slots.release()
 
     def test_the_budget_is_small_and_never_zero(self):
