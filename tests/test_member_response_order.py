@@ -19,7 +19,7 @@ const navigator = {language:'en',userAgent:''}, KT = {net:'network failed',faile
 const frames = [], pending = [];
 const document = {body:{replaceChildren(node) {frames.push(node);}}};
 const h = (tag, attrs, ...children) => ({tag,attrs,children,value:attrs?.value || '',firstChild:children[0],focus() {}});
-const icon = key => key, fmt = {bytes:String,pct:String,time:String};
+const icon = key => key, fmt = {bytes:String,pct:String,time:String}, sealText = c => c || 'V';
 const Theme = {mount() {}}, Ring = class {set() {}}, DayBars = class {set() {}}, dayWindow = () => [];
 const frame = node => document.body.replaceChildren(node);
 const fetch = () => new Promise((resolve,reject) => pending.push({resolve,reject}));

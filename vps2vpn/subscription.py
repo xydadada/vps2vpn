@@ -707,7 +707,7 @@ def _freeze_server_shared(x):
 
 
 _last_settings = [None]
-_SKIP_SETTINGS = frozenset(('line_reports', 'brand_logo'))
+_SKIP_SETTINGS = frozenset(('line_reports', 'brand_logo', 'brand_seal'))
 
 
 def _shared_settings(sa):
