@@ -394,17 +394,7 @@ function loginFrame(card) {
       h('div', {class: 'points'}, h('span', null, icon('shield'), t('art_1')), h('span', null, icon('bolt'), t('art_2')), h('span', null, icon('check'), t('art_3')))), cv);
   document.body.replaceChildren(h('div', {class: 'login'}, art, h('section', {class: 'login-form'}, h('div', {class: 'login-card'}, card))));
   Ticker.add({el: cv, tick(tm) {
-    const {ctx, w, h: hh} = setupCanvas(cv); ctx.clearRect(0, 0, w, hh);
-    [['#ff6b4a', .62], ['#7b93ff', .74], ['#3fe0c5', .86]].forEach(([c, y0], k) => {
-      const pts = []; for (let i = 0; i <= 40; i++) pts.push([i / 40 * w, hh * y0 + Math.sin(i / 6 + k * 2) * hh * .05]);
-      ctx.strokeStyle = alpha(c, .35); ctx.lineWidth = 2; ctx.beginPath(); traceMonotone(ctx, pts, true); ctx.stroke();
-      for (let j = 0; j < 5; j++) {
-        const p = ((tm / 9000 + j / 5 + k * .13) % 1), i = Math.floor(p * 40), f = p * 40 - i, a = pts[i], b = pts[Math.min(40, i + 1)];
-        const x = a[0] + (b[0] - a[0]) * f, y = a[1] + (b[1] - a[1]) * f, g = ctx.createRadialGradient(x, y, 0, x, y, 14);
-        g.addColorStop(0, alpha(c, .9)); g.addColorStop(1, alpha(c, 0)); ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, 14, 0, 7); ctx.fill();
-      }
-    });
-    return !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    return drawAmbientWaves(cv, tm, [['#ff6b4a', .62], ['#7b93ff', .74], ['#3fe0c5', .86]], 5);
   }});
 }
 
@@ -782,56 +772,100 @@ async function loadSys(force) {
 function updateHome() {
   const d = S.data, hl = d.health || {}, s = d.settings, c = S.charts;
   if (!c.live) return;
+  const lang = typeof L === 'string' ? L : '';
+  const setIfChanged = (el, sig, build) => {
+    if (!el) return false;
+    const ds = el.dataset || (el.dataset = {});
+    if (ds.sig === sig && (el.childElementCount == null || el.childElementCount > 0)) return false;
+    ds.sig = sig;
+    el.replaceChildren(...build());
+    return true;
+  };
   const now = hl.time || Clock.now();
   if (hl.tx_rate != null) c.live.push([{t: now, down: hl.tx_rate * 8 / 1e6, up: hl.rx_rate * 8 / 1e6}]);
   c.tw.down.set(hl.tx_rate != null ? hl.tx_rate * 8 / 1e6 : null);
-  $('kDownS').replaceChildren(h('span', null, t('up_') + ' ', h('b', {class: 'num'}, fmt.mbps(hl.rx_rate != null ? hl.rx_rate * 8 / 1e6 : null)), ' Mbps'));
-  const active = d.users.filter(u => u.enabled).length;
+  const upMbps = fmt.mbps(hl.rx_rate != null ? hl.rx_rate * 8 / 1e6 : null);
+  setIfChanged($('kDownS'), lang + '|' + upMbps, () => [h('span', null, t('up_') + ' ', h('b', {class: 'num'}, upMbps), ' Mbps')]);
+  let active = 0, quotaPaused = 0;
+  for (const u of d.users) {
+    if (u.enabled) active++;
+    else if (u.disabled_reason === 'quota') quotaPaused++;
+  }
   c.tw.online.set(d.online);
-  $('kOnlineU').textContent = '/ ' + d.users.length + ' ' + tn('users_n', d.users.length);
-  $('kOnlineS').replaceChildren(h('span', null, t('active_n') + ' ', h('b', null, active)), h('span', null, t('paused_n') + ' ', h('b', null, d.users.length - active)));
+  const onlineUnit = '/ ' + d.users.length + ' ' + tn('users_n', d.users.length);
+  const onlineUEl = $('kOnlineU');
+  if (onlineUEl && onlineUEl.textContent !== onlineUnit) onlineUEl.textContent = onlineUnit;
+  setIfChanged($('kOnlineS'), lang + '|' + active + '|' + d.users.length, () => [
+    h('span', null, t('active_n') + ' ', h('b', null, active)),
+    h('span', null, t('paused_n') + ' ', h('b', null, d.users.length - active))]);
   const rows = S.days.map(x => ({day: x.day, upload: x.up, download: x.down}));
   const days30 = last30(S.daysToday), d30 = new Set(days30), d7 = new Set(days30.slice(-7));
   const total = rows.filter(r => d30.has(r.day)).reduce((a, r) => a + r.upload + r.download, 0);   // the same 30 days as the chart
   const today = days30[days30.length - 1], tr = rows.find(r => r.day === today);
   const last7 = rows.filter(r => d7.has(r.day)).reduce((a, r) => a + r.upload + r.download, 0) / 7;
-  c.tw.month.set(total); $('kMonthU').textContent = 'GB';
-  $('kMonthS').replaceChildren(h('span', null, t('today') + ' ', h('b', null, fmt.bytes(tr ? tr.upload + tr.download : 0))), h('span', null, t('avg7') + ' ', h('b', null, fmt.bytes(last7))));
+  c.tw.month.set(total);
+  const monthUEl = $('kMonthU');
+  if (monthUEl && monthUEl.textContent !== 'GB') monthUEl.textContent = 'GB';
+  const todayB = fmt.bytes(tr ? tr.upload + tr.download : 0), avg7B = fmt.bytes(last7);
+  setIfChanged($('kMonthS'), lang + '|' + todayB + '|' + avg7B, () => [
+    h('span', null, t('today') + ' ', h('b', null, todayB)),
+    h('span', null, t('avg7') + ' ', h('b', null, avg7B))]);
   c.tw.mem.set(hl.mem_total ? hl.mem_used * 100 / hl.mem_total : null);
-  $('kMemS').replaceChildren(h('span', null, t('load') + ' ', h('b', null, hl.load == null ? '—' : hl.load.toFixed(2))), h('span', null, (hl.cpus || '—') + ' CPU'), h('span', null, t('uptime') + ' ', h('b', null, dur(hl.uptime))));
+  const loadTxt = hl.load == null ? '—' : hl.load.toFixed(2), upTxt = dur(hl.uptime);
+  setIfChanged($('kMemS'), lang + '|' + loadTxt + '|' + (hl.cpus || '—') + '|' + upTxt, () => [
+    h('span', null, t('load') + ' ', h('b', null, loadTxt)),
+    h('span', null, (hl.cpus || '—') + ' CPU'),
+    h('span', null, t('uptime') + ' ', h('b', null, upTxt))]);
   const daysKey = JSON.stringify([rows, days30]);
   if (daysKey !== c.daysKey) { c.daysKey = daysKey; c.days.set(rows, days30); }
-  // services
-  const svc = (name, on, active, detail) => h('div', {class: 'svc'}, h('b', null, name),
-    !on ? chip('off', t('off')) : active === true ? chip('ok', t('running')) : active === false ? chip('bad', t('stopped')) : chip('off', t('unknown')), h('small', null, detail));
-  $('svcList').replaceChildren(
-    svc('VLESS + REALITY', s.reality_enabled, d.services.xray, 'TCP ' + s.reality_port + ' · ' + s.reality_target),
-    svc('Hysteria 2', s.hy2_enabled, d.services.hysteria, 'UDP ' + s.hy2_port + (s.hy2_hop ? ' + ' + s.hy2_hop_range : '')),
-    svc('TUIC v5', s.tuic_enabled, d.services.tuic, 'UDP ' + s.tuic_port),
-    h('div', {class: 'svc'}, h('b', null, t('bbr')), hl.bbr ? chip('ok', t('yes')) : chip('warn', t('no')), h('small', null, hl.kernel || '')),
-    h('div', {class: 'svc'}, h('b', null, t('cert_mode')), d.cert.trusted ? chip('ok', t('cert_ok')) : chip('warn', t('cert_self_s')), h('small', null, d.cert.names.join(', ') || s.public_host)));
-  // alerts
-  const al = [];
-  for (const [k, on, a] of [['VLESS + REALITY', s.reality_enabled, d.services.xray], ['Hysteria 2', s.hy2_enabled, d.services.hysteria], ['TUIC v5', s.tuic_enabled, d.services.tuic]])
-    if (on && a === false) al.push(h('div', {class: 'alert bad'}, icon('pulse'), k + ' · ' + t('stopped'), h('button', {class: 'btn sm', onclick: () => go('system')}, t('doctor'))));
-  const quota = d.users.filter(u => !u.enabled && u.disabled_reason === 'quota').length;
-  if (quota) al.push(h('div', {class: 'alert'}, icon('gauge'), quota + ' · ' + t('r_quota'), h('button', {class: 'btn sm', onclick: () => go('users')}, t('users'))));
-  if (d.pending_requests) al.push(h('div', {class: 'alert'}, icon('inbox'), d.pending_requests + ' · ' + t('requests'), h('button', {class: 'btn sm', onclick: () => go('members')}, t('nav_members'))));
-  if (d.open_feedback) al.push(h('div', {class: 'alert'}, icon('inbox'), d.open_feedback + ' · ' + t('fb'), h('button', {class: 'btn sm', onclick: () => go('feedback')}, t('nav_feedback'))));
+  // services: rebuild DOM only when service status, ports, BBR, or cert summary actually changed
+  const svcSig = JSON.stringify([lang, s.reality_enabled, d.services.xray, s.reality_port, s.reality_target,
+    s.hy2_enabled, d.services.hysteria, s.hy2_port, s.hy2_hop, s.hy2_hop_range,
+    s.tuic_enabled, d.services.tuic, s.tuic_port, !!hl.bbr, hl.kernel || '',
+    !!d.cert.trusted, d.cert.names, s.public_host]);
+  setIfChanged($('svcList'), svcSig, () => {
+    const svc = (name, on, act, detail) => h('div', {class: 'svc'}, h('b', null, name),
+      !on ? chip('off', t('off')) : act === true ? chip('ok', t('running')) : act === false ? chip('bad', t('stopped')) : chip('off', t('unknown')), h('small', null, detail));
+    return [
+      svc('VLESS + REALITY', s.reality_enabled, d.services.xray, 'TCP ' + s.reality_port + ' · ' + s.reality_target),
+      svc('Hysteria 2', s.hy2_enabled, d.services.hysteria, 'UDP ' + s.hy2_port + (s.hy2_hop ? ' + ' + s.hy2_hop_range : '')),
+      svc('TUIC v5', s.tuic_enabled, d.services.tuic, 'UDP ' + s.tuic_port),
+      h('div', {class: 'svc'}, h('b', null, t('bbr')), hl.bbr ? chip('ok', t('yes')) : chip('warn', t('no')), h('small', null, hl.kernel || '')),
+      h('div', {class: 'svc'}, h('b', null, t('cert_mode')), d.cert.trusted ? chip('ok', t('cert_ok')) : chip('warn', t('cert_self_s')), h('small', null, d.cert.names.join(', ') || s.public_host))];
+  });
+  // alerts: rebuild DOM only when alert inputs change so hover/focus on alert action buttons stays stable
   const sm = d.server_month || {}, cap = d.settings.server_cap_gb * GB, smu = (sm.rx || 0) + (sm.tx || 0);
-  if (cap && smu >= cap * .8) al.push(h('div', {class: 'alert' + (smu >= cap ? ' bad' : '')}, icon('gauge'), t('server_month') + ' ' + fmt.bytes(smu) + ' / ' + fmt.bytes(cap), h('button', {class: 'btn sm', onclick: () => go('servers')}, t('nav_servers'))));
-  for (const r of d.line_trouble || [])
-    al.push(h('div', {class: 'alert bad'}, icon('alert'), t('line_down')(r.users, r.name) + (r.here ? '' : t('line_far')),
-      r.here ? h('button', {class: 'btn sm', onclick: () => changePort(r.line, r.name, () => { if (S.view === 'home') updateHome(); })}, t('change_port')) : null));
-  if (d.renew_days != null && d.renew_days <= 7)
-    al.push(h('div', {class: 'alert' + (d.renew_days <= 1 ? ' bad' : '')}, icon('clock'), t('renew_left')(d.renew_days) + (s.vps_renew_note ? ' · ' + s.vps_renew_note : ''),
-      h('button', {class: 'btn sm', onclick: () => go('servers')}, t('nav_servers'))));
   const up = d.upgrade || {};
-  if (up.newer && !up.running && !s.auto_upgrade)
-    al.push(h('div', {class: 'alert'}, icon('arrowUp'), t('upg_new')(up.latest), h('button', {class: 'btn sm', onclick: () => go('system')}, t('upg_go')(up.latest))));
-  if (up.last && !up.last.ok && !up.running && up.last.at > Date.now() / 1000 - 7 * 86400 && (!up.newer || up.last.to === up.latest))
-    al.push(h('div', {class: 'alert bad'}, icon('alert'), t('upg_failed')(up.last.to), h('button', {class: 'btn sm', onclick: () => go('system')}, t('upg'))));
-  $('alerts').replaceChildren(...al);
+  const upgFailed = !!(up.last && !up.last.ok && !up.running && up.last.at > Date.now() / 1000 - 7 * 86400 && (!up.newer || up.last.to === up.latest));
+  const alertSig = JSON.stringify([lang, s.reality_enabled && d.services.xray === false,
+    s.hy2_enabled && d.services.hysteria === false, s.tuic_enabled && d.services.tuic === false,
+    quotaPaused, d.pending_requests || 0, d.open_feedback || 0,
+    cap && smu >= cap * .8 ? [fmt.bytes(smu), fmt.bytes(cap), smu >= cap] : 0,
+    d.line_trouble || [], d.renew_days != null && d.renew_days <= 7 ? [d.renew_days, s.vps_renew_note || ''] : 0,
+    up.newer && !up.running && !s.auto_upgrade ? up.latest : 0, upgFailed ? up.last.to : 0]);
+  const alertsEl = $('alerts');
+  const alertsDs = alertsEl && (alertsEl.dataset || (alertsEl.dataset = {}));
+  if (alertsEl && alertsDs.sig !== alertSig) {
+    alertsDs.sig = alertSig;
+    const al = [];
+    for (const [k, on, a] of [['VLESS + REALITY', s.reality_enabled, d.services.xray], ['Hysteria 2', s.hy2_enabled, d.services.hysteria], ['TUIC v5', s.tuic_enabled, d.services.tuic]])
+      if (on && a === false) al.push(h('div', {class: 'alert bad'}, icon('pulse'), k + ' · ' + t('stopped'), h('button', {class: 'btn sm', onclick: () => go('system')}, t('doctor'))));
+    if (quotaPaused) al.push(h('div', {class: 'alert'}, icon('gauge'), quotaPaused + ' · ' + t('r_quota'), h('button', {class: 'btn sm', onclick: () => go('users')}, t('users'))));
+    if (d.pending_requests) al.push(h('div', {class: 'alert'}, icon('inbox'), d.pending_requests + ' · ' + t('requests'), h('button', {class: 'btn sm', onclick: () => go('members')}, t('nav_members'))));
+    if (d.open_feedback) al.push(h('div', {class: 'alert'}, icon('inbox'), d.open_feedback + ' · ' + t('fb'), h('button', {class: 'btn sm', onclick: () => go('feedback')}, t('nav_feedback'))));
+    if (cap && smu >= cap * .8) al.push(h('div', {class: 'alert' + (smu >= cap ? ' bad' : '')}, icon('gauge'), t('server_month') + ' ' + fmt.bytes(smu) + ' / ' + fmt.bytes(cap), h('button', {class: 'btn sm', onclick: () => go('servers')}, t('nav_servers'))));
+    for (const r of d.line_trouble || [])
+      al.push(h('div', {class: 'alert bad'}, icon('alert'), t('line_down')(r.users, r.name) + (r.here ? '' : t('line_far')),
+        r.here ? h('button', {class: 'btn sm', onclick: () => changePort(r.line, r.name, () => { if (S.view === 'home') updateHome(); })}, t('change_port')) : null));
+    if (d.renew_days != null && d.renew_days <= 7)
+      al.push(h('div', {class: 'alert' + (d.renew_days <= 1 ? ' bad' : '')}, icon('clock'), t('renew_left')(d.renew_days) + (s.vps_renew_note ? ' · ' + s.vps_renew_note : ''),
+        h('button', {class: 'btn sm', onclick: () => go('servers')}, t('nav_servers'))));
+    if (up.newer && !up.running && !s.auto_upgrade)
+      al.push(h('div', {class: 'alert'}, icon('arrowUp'), t('upg_new')(up.latest), h('button', {class: 'btn sm', onclick: () => go('system')}, t('upg_go')(up.latest))));
+    if (upgFailed)
+      al.push(h('div', {class: 'alert bad'}, icon('alert'), t('upg_failed')(up.last.to), h('button', {class: 'btn sm', onclick: () => go('system')}, t('upg'))));
+    alertsEl.replaceChildren(...al);
+  }
   loadSys(false);
 }
 
@@ -909,11 +943,21 @@ function usageBar(u) {
 function renderUsersList() {
   const body = $('uBody'); if (!body || !S.data) return;
   const us = S.data.users, q = S.q.toLowerCase();
-  for (const id of [...S.sel]) if (!us.some(u => u.id === id)) S.sel.delete(id);
-  const found = us.filter(u => !q || u.name.toLowerCase().includes(q) || (u.note || '').toLowerCase().includes(q));
-  const list = found.filter(FILTERS[S.f] || FILTERS.all).sort(SORTS[S.sort] || SORTS.id);
-  const filterKeys = Object.keys(FILTERS), chipCounts = filterKeys.map(k => found.filter(FILTERS[k]).length);
-  const localCount = S.data.node_master ? us.filter(u => !u.remote_id).length : 0;
+  if (S.sel.size) {
+    const idSet = new Set(us.map(u => u.id));
+    for (const id of [...S.sel]) if (!idSet.has(id)) S.sel.delete(id);
+  }
+  const filterKeys = Object.keys(FILTERS), chipCounts = new Array(filterKeys.length).fill(0);
+  const activeFilter = FILTERS[S.f] || FILTERS.all;
+  const list = [];
+  let localCount = 0;
+  for (const u of us) {
+    if (S.data.node_master && !u.remote_id) localCount++;
+    if (q && !u.name.toLowerCase().includes(q) && !(u.note || '').toLowerCase().includes(q)) continue;
+    for (let i = 0; i < filterKeys.length; i++) if (FILTERS[filterKeys[i]](u)) chipCounts[i]++;
+    if (activeFilter(u)) list.push(u);
+  }
+  list.sort(SORTS[S.sort] || SORTS.id);
   const sig = JSON.stringify([L, S.data.node_master || '', S.q, S.f, S.sort, us.length, localCount,
     Math.floor(Date.now() / 60000), chipCounts, [...S.sel].sort((a, b) => a - b),
     list.map(u => [u.id, u.name, u.note || '', u.enabled ? 1 : 0, u.disabled_reason || '', u.used_up, u.used_down,
@@ -983,10 +1027,16 @@ function drawUsers() {
   if (S.view !== 'users' || !$('view')) return;
   if ($('uBody')) { renderUsersList(); return; }
   const search = h('input', {id: 'uSearch', type: 'search', placeholder: t('search'), value: S.q});
-  let composing = false;
+  let composing = false, searchTimer = 0;
+  const applySearch = () => { clearTimeout(searchTimer); searchTimer = 0; S.q = search.value; renderUsersList(); };
   search.addEventListener('compositionstart', () => { composing = true; });
-  search.addEventListener('compositionend', () => { composing = false; S.q = search.value; renderUsersList(); });
-  search.oninput = e => { if (composing || e.isComposing) return; S.q = search.value; renderUsersList(); };
+  search.addEventListener('compositionend', () => { composing = false; applySearch(); });
+  search.oninput = e => {
+    if (composing || e.isComposing) return;
+    clearTimeout(searchTimer);
+    if (!search.value) { applySearch(); return; }
+    searchTimer = setTimeout(applySearch, 80);
+  };
   const sort = h('select', {'aria-label': 'sort'}, Object.keys(SORTS).map(k => h('option', {value: k}, t('s_' + k)))); sort.value = S.sort;
   sort.onchange = () => { S.sort = sort.value; renderUsersList(); };
   const body = h('div', {id: 'uBody', class: 'stack'});

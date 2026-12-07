@@ -173,6 +173,15 @@ function traceMonotone(ctx,p,move){const n=p.length;if(!n)return;if(move)ctx.mov
 /* Server clock estimate so the live window lines up with sample timestamps. */
 const Clock={offset:null,seen(serverT){const o=serverT-Date.now()/1000;if(this.offset==null||Math.abs(o-this.offset)>5)this.offset=o;else this.offset+=0.25*(o-this.offset);},now(){return Date.now()/1000+(this.offset||0);}};
 const _rmQ=typeof window!=='undefined'&&window.matchMedia?window.matchMedia('(prefers-reduced-motion: reduce)'):null;
+const isReducedMotion=()=>!!(_rmQ&&_rmQ.matches);
+function drawAmbientWaves(cv,tm,lanes,dots){if(!cv._wave){cv._wave={pts:Array.from({length:41},()=>[0,0]),last:-1e9};}const st=cv._wave,rm=isReducedMotion();if(!rm&&tm-st.last<42)return true;st.last=tm;
+ const {ctx,w,h:hh}=setupCanvas(cv);ctx.clearRect(0,0,w,hh);const pts=st.pts;
+ for(let k=0;k<lanes.length;k++){const [c,y0]=lanes[k];for(let i=0;i<=40;i++){pts[i][0]=i/40*w;pts[i][1]=hh*y0+Math.sin(i/6+k*2)*hh*.05;}
+  ctx.strokeStyle=alpha(c,.34);ctx.lineWidth=2;ctx.beginPath();traceMonotone(ctx,pts,true);ctx.stroke();
+  for(let j=0;j<dots;j++){const p=((tm/9000+j/dots+k*(dots>1?.13:.3))%1),i=Math.floor(p*40),f=p*40-i,a=pts[i],b=pts[Math.min(40,i+1)];
+   const x=a[0]+(b[0]-a[0])*f,y=a[1]+(b[1]-a[1])*f,g=ctx.createRadialGradient(x,y,0,x,y,14);
+   g.addColorStop(0,alpha(c,.88));g.addColorStop(1,alpha(c,0));ctx.fillStyle=g;ctx.beginPath();ctx.arc(x,y,14,0,7);ctx.fill();}}
+ return !rm;}
 
 /* Streaming chart: the time axis glides continuously; rendering trails real time by
    ~1.5 sample intervals so the newest segment is always already known (no jumps). */
@@ -182,9 +191,9 @@ class LiveChart{
   if(this.o.tooltip!==false&&this.o.axis){this.tip=h('div',{class:'tip hide'});el.append(this.tip);el.addEventListener('pointermove',e=>{this.hover=e.offsetX;this.dirty=true;Ticker.start();});el.addEventListener('pointerleave',()=>{this.hover=null;this.tip.classList.add('hide');});}
   this.ro=new ResizeObserver(es=>{if(es&&es[0])measureCanvas(this.cv,es[0].contentRect);else this.cv._sz=null;this.dirty=true;Ticker.start();});this.ro.observe(el);Ticker.add(this);}
  destroy(){if(this.ro){this.ro.disconnect();this.ro=null;}Ticker.remove(this);}
- push(points){let changed=false;for(const p of points){const t=+p.t;if(!isFinite(t))continue;const i=this.pts.findIndex(q=>Math.abs(q.t-t)<1);if(i>=0){this.pts[i]=p;}else{this.pts.push(p);changed=true;}}if(changed)this.pts.sort((a,b)=>a.t-b.t);const cut=Clock.now()-this.o.span-this.o.delay-30;while(this.pts.length>2&&this.pts[1].t<cut)this.pts.shift();this.dirty=true;Ticker.start();}
+ push(points){let needSort=false;for(const p of points){const t=+p.t;if(!isFinite(t))continue;const n=this.pts.length,tail=n?this.pts[n-1]:null;if(tail&&t>=tail.t+1){this.pts.push(p);continue;}if(tail&&Math.abs(tail.t-t)<1){this.pts[n-1]=p;continue;}const i=this.pts.findIndex(q=>Math.abs(q.t-t)<1);if(i>=0){this.pts[i]=p;}else{this.pts.push(p);needSort=true;}}if(needSort)this.pts.sort((a,b)=>a.t-b.t);const cut=Clock.now()-this.o.span-this.o.delay-30;while(this.pts.length>2&&this.pts[1].t<cut)this.pts.shift();this.dirty=true;Ticker.start();}
  reset(){this.pts=[];this.ymax=null;this.dirty=true;}
- tick(t){const rm=!!(_rmQ&&_rmQ.matches);const live=!rm&&this.pts.length>1;if(!this.dirty){if(!live)return false;if(this.hover==null&&t-this._lastDraw<48)return true;}this.dirty=false;this._lastDraw=t;this.draw(t);return live;}
+ tick(t){const rm=isReducedMotion();const live=!rm&&this.pts.length>1;if(!this.dirty){if(!live)return false;if(this.hover==null&&t-this._lastDraw<48)return true;}this.dirty=false;this._lastDraw=t;this.draw(t);return live;}
  draw(t){const P=Palette.v,{ctx,w,h}=setupCanvas(this.cv),[pt,pr,pb,pl]=this.o.pad;ctx.clearRect(0,0,w,h);const right=Clock.now()-this.o.delay,left=right-this.o.span;const X=tt=>pl+(w-pl-pr)*(tt-left)/(right-left);
   const vis=this.pts.filter((p,i,a)=>(p.t>=left&&p.t<=right)||(a[i+1]&&a[i+1].t>=left&&p.t<left)||(a[i-1]&&a[i-1].t<=right&&p.t>right));
   let target=this.o.min;for(const p of vis)for(const s of this.o.series)target=Math.max(target,p[s.key]||0);target*=1.18;
@@ -227,11 +236,11 @@ function dayWindow(today,n=30){
 
 /* Day-by-day stacked bars (download + upload), with hover tooltip. */
 class DayBars{
- constructor(el,o){this.el=el;this.o=Object.assign({pad:[12,6,22,6],days:null},o||{});this.cv=h('canvas');this.tip=h('div',{class:'tip hide'});el.append(this.cv,this.tip);this.data=[];this.hover=null;this.grow=0;this.dirty=true;
+ constructor(el,o){this.el=el;this.o=Object.assign({pad:[12,6,22,6],days:null},o||{});this.cv=h('canvas');this.tip=h('div',{class:'tip hide'});el.append(this.cv,this.tip);this.data=[];this.hover=null;this.grow=0;this.dirty=true;this._sig='';
   el.addEventListener('pointermove',e=>{this.hover=e.offsetX;this.dirty=true;Ticker.start();});el.addEventListener('pointerleave',()=>{this.hover=null;this.tip.classList.add('hide');this.dirty=true;Ticker.start();});
   this.ro=new ResizeObserver(es=>{if(es&&es[0])measureCanvas(this.cv,es[0].contentRect);else this.cv._sz=null;this.dirty=true;Ticker.start();});this.ro.observe(el);Ticker.add(this);}
  destroy(){if(this.ro){this.ro.disconnect();this.ro=null;}Ticker.remove(this);}
- set(rows,days){this.data=rows||[];this.days=days||null;this.t0=performance.now();this.dirty=true;Ticker.start();}
+ set(rows,days){const r=rows||[],d=days||null,sig=JSON.stringify([r,d]);if(sig===this._sig)return;this._sig=sig;this.data=r;this.days=d;this.t0=performance.now();this.dirty=true;Ticker.start();}
  tick(t){const k=this.t0?Math.min(1,(t-this.t0)/700):1;if(!this.dirty&&k>=1)return false;this.dirty=false;this.draw(1-Math.pow(1-k,3));return k<1;}
  draw(k){const P=Palette.v,{ctx,w,h}=setupCanvas(this.cv),[pt,pr,pb,pl]=this.o.pad;ctx.clearRect(0,0,w,h);let rows=this.data;if(this.days){const byDay=new Map();for(const r of this.data)byDay.set(r.day,r);rows=this.days.map(d=>byDay.get(d)||{day:d,upload:0,download:0});}
   if(!rows.length){ctx.fillStyle=P.muted;ctx.font='12px sans-serif';ctx.textAlign='center';ctx.fillText(KT.no_usage,w/2,h/2);ctx.textAlign='left';return;}

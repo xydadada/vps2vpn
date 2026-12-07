@@ -32,7 +32,7 @@ XRAY_SHA256_arm64="4d30283ae614e3057f730f67cd088a42be6fdf91f8639d82cb69e48cde804
 HYSTERIA_SHA256_amd64="fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2"
 HYSTERIA_SHA256_arm64="e7c52241299fe85aba11e9d36e85d8d88ddbb5799ac0e33d272219d20e313bab"
 REPO="${V2V_REPO:-xydadada/vps2vpn}"          # where the panel code is downloaded from when not run from a checkout
-PINNED_TAG="v0.2.57"   # release used when GitHub's API cannot be reached; bump it with every release
+PINNED_TAG="v0.2.58"   # release used when GitHub's API cannot be reached; bump it with every release
 REF="${V2V_REF:-${V2V_BRANCH:-}}"   # development only: install this branch/tag/commit instead, UNVERIFIED
 LIB=/usr/local/lib/vps2vpn
 ETC=/etc/vps2vpn
@@ -582,8 +582,65 @@ unsandbox_units() {  # unit files... -> without the lines that need a mount name
   done
 }
 
+mem_total_mb() {  # -> usable RAM in MiB (min of /proc/meminfo and container cgroup limit), safe under set -e
+  local meminfo="${PROC_MEMINFO:-/proc/meminfo}" total="" cg raw limit
+  if [ -r "$meminfo" ]; then
+    total=$(awk '/^MemTotal:/ {printf "%d", int($2 / 1024); exit}' "$meminfo" 2>/dev/null || true)
+  fi
+  case "$total" in
+    ''|*[!0-9]*|0) total=1024 ;;
+  esac
+  for cg in "${CGROUP_MEM_V2:-/sys/fs/cgroup/memory.max}" "${CGROUP_MEM_V1:-/sys/fs/cgroup/memory/memory.limit_in_bytes}"; do
+    [ -r "$cg" ] || continue
+    raw=$(tr -d ' \t\r\n' < "$cg" 2>/dev/null || true)
+    case "$raw" in
+      ''|*[!0-9]*) continue ;;
+    esac
+    # cgroup v1 reports ~2^63 when unlimited; ignore anything >= 1 PiB (2^50 bytes, 16 digits)
+    if [ "${#raw}" -le 16 ]; then
+      limit=$(awk -v b="$raw" 'BEGIN { if (b > 0 && b < 1125899906842624) printf "%d", int(b / 1048576) }' 2>/dev/null || true)
+      case "$limit" in
+        ''|*[!0-9]*|0) ;;
+        *) [ "$limit" -lt "$total" ] && total="$limit" ;;
+      esac
+    fi
+  done
+  [ "$total" -lt 64 ] && total=64
+  printf '%s\n' "$total"
+}
+
+core_mem_limit_mb() {  # core (xray|hysteria|tuic) mem_mb -> Go soft heap limit (GOMEMLIMIT) in MiB
+  local core="$1" mem="${2:-1024}" lim
+  if [ "$mem" -le 600 ]; then
+    case "$core" in tuic) lim=96 ;; *) lim=128 ;; esac
+  elif [ "$mem" -le 1200 ]; then
+    case "$core" in tuic) lim=192 ;; *) lim=256 ;; esac
+  elif [ "$mem" -le 2400 ]; then
+    case "$core" in tuic) lim=384 ;; *) lim=512 ;; esac
+  else
+    case "$core" in
+      tuic) lim=$((mem * 20 / 100)); [ "$lim" -gt 1536 ] && lim=1536 ;;
+      *)    lim=$((mem * 30 / 100)); [ "$lim" -gt 2048 ] && lim=2048 ;;
+    esac
+  fi
+  printf '%s\n' "$lim"
+}
+
+core_oom_adjust() {  # -> OOMScoreAdjust=-200 when this kernel/container lets root lower oom_score_adj, else empty
+  local target="${PROC_OOM_ADJ:-/proc/self/oom_score_adj}"
+  if ( printf '%s\n' -200 > "$target" ) 2>/dev/null; then
+    printf 'OOMScoreAdjust=-200\n'
+  fi
+}
+
 install_units() {
   local NEW_HARDENING; NEW_HARDENING=$(systemd_new_hardening)
+  local MEM_MB XRAY_MEM HY2_MEM TUIC_MEM CORE_OOM
+  MEM_MB=$(mem_total_mb)
+  XRAY_MEM=$(core_mem_limit_mb xray "$MEM_MB")
+  HY2_MEM=$(core_mem_limit_mb hysteria "$MEM_MB")
+  TUIC_MEM=$(core_mem_limit_mb tuic "$MEM_MB")
+  CORE_OOM=$(core_oom_adjust)
   local core old_units; old_units=$(mktemp -d)
   _TMPDIRS+=("$old_units")
   for core in xray hysteria tuic; do         # the unit files as they were, to tell which ones this run changes
@@ -606,6 +663,9 @@ StartLimitIntervalSec=0
 Environment=PYTHONPATH=$LIB/app PYTHONUNBUFFERED=1
 # glibc gives each thread its own heap arena: dozens of request threads would hold many idle MB on a small VPS
 Environment=MALLOC_ARENA_MAX=2
+EnvironmentFile=-$ETC/memlimit.env
+# if the VPS still hits OOM, sacrifice the panel before the VPN cores: systemd restarts it in 3 s without dropping users
+OOMScoreAdjust=200
 ExecStart=$PY -m vps2vpn serve
 Restart=always
 RestartSec=3
@@ -634,6 +694,10 @@ StartLimitIntervalSec=0
 User=vps2vpn
 Group=vps2vpn
 Environment=XRAY_LOCATION_ASSET=$LIB
+Environment=GOMEMLIMIT=${XRAY_MEM}MiB
+EnvironmentFile=-$ETC/memlimit.env
+EnvironmentFile=-$ETC/memlimit-xray.env
+$CORE_OOM
 ExecStart=$LIB/xray run -c $ETC/xray.json
 AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
@@ -674,6 +738,10 @@ StartLimitIntervalSec=0
 User=vps2vpn
 Group=vps2vpn
 Environment=HYSTERIA_DISABLE_UPDATE_CHECK=1
+Environment=GOMEMLIMIT=${HY2_MEM}MiB
+EnvironmentFile=-$ETC/memlimit.env
+EnvironmentFile=-$ETC/memlimit-hysteria.env
+$CORE_OOM
 ExecStart=$LIB/hysteria server -c $ETC/hysteria.json --disable-update-check
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
@@ -712,6 +780,10 @@ StartLimitIntervalSec=0
 [Service]
 User=vps2vpn
 Group=vps2vpn
+Environment=GOMEMLIMIT=${TUIC_MEM}MiB
+EnvironmentFile=-$ETC/memlimit.env
+EnvironmentFile=-$ETC/memlimit-tuic.env
+$CORE_OOM
 ExecStart=$LIB/sing-box run -c $ETC/tuic.json -D /var/lib/vps2vpn-tuic
 StateDirectory=vps2vpn-tuic
 AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN

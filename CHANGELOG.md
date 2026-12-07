@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
-- Shadowrocket: banks and payment sites get their real address (`always-real-ip`), as in the Clash file. / 小火箭：银行和支付网站拿真实地址（`always-real-ip`），和 Clash 配置一样。
+## 0.2.58
 
+- **Faster panel and subscriptions.** Subscriptions and the app's account check (`api/me`) are built from caches that are dropped whenever a setting, account or rule file changes; with an old panel's ~8,000 imported rules a request took about 270 ms and now about 2 ms. The admin pages are lighter and the charts draw again (#434, #436).
+  **面板和订阅更快。** 订阅和软件的账号查询（`api/me`）改用缓存，设置、账号或规则文件一变就重建；导入了旧面板约 8000 条规则时，一次请求从约 270 毫秒降到约 2 毫秒。管理页面更轻，图表正常显示（#434、#436）。
+- Shadowrocket: banks and payment sites get their real address (`always-real-ip`), as in the Clash file. / 小火箭：银行和支付网站拿真实地址（`always-real-ip`），和 Clash 配置一样。
 - **A broad entry in the owner's own lists no longer overrides the built-in exceptions under it** (#426): with `cn` in the direct list (an old panel's import had it), Google's `.cn` names (Play Store downloads) still go through the proxy, and the same holds for the ad-list exceptions, banks and the AI services under a parent domain or a keyword. An entry that names the exception itself still wins.
   **自己名单里的大范围条目不再盖住内置例外**（#426）：直连名单里写了 `cn`（旧面板导入时带过来的），Google 的 `.cn` 域名（Play 商店下载）照样走代理；广告例外、银行、AI 服务被上级域名或关键词盖住时也一样。直接写了这个域名本身的条目仍然优先。
 - **Chinese push and device-check SDKs (Getui, Umeng) are no longer blocked by the ad list**: bank apps' sign-in and face checks and app notifications need them. More of what AI sites load (Statsig, FunCaptcha, WorkOS, Segment, Datadog, LiveKit and others) and a few more AI services (Character.AI, Replicate, Suno, Runway) follow the AI group, as in the old panel.
@@ -45,6 +47,8 @@
 0.2.56 was prepared but never tagged, so this is the first release since 0.2.55 and carries both sections: what is new since 0.2.56 was written up (below) and the 0.2.56 section after it (panel upgrades, Fix buttons, measured clock). A server on 0.2.55 or older upgrades once with the install command; from 0.2.57 on, upgrades can be done from the panel.
 0.2.56 准备好了但没有单独发布，所以这是 0.2.55 之后的第一个正式版，包含下面两部分：0.2.56 写好之后新增的内容，以及后面 0.2.56 一节（面板一键升级、自动修复、时间实测）。0.2.55 及更早的服务器要运行一次安装命令升级，从 0.2.57 起就可以在面板里升级。
 
+- **The subscription link opens the vps2vpn app by itself.** On Windows, opening the subscription link or the member center in a browser hands the subscription to the vps2vpn app without a click: the browser asks "Open vps2vpn?" (tick "Always allow" and later links go straight in), and the app offers to import it. Once per browser and subscription, remembered only when the browser's question or the app took the focus, so a PC without the app tries again next time; the "Open in the vps2vpn app" button and the download link stay. Not in WeChat/QQ's own browser. vps2vpn app 1.0.38 and later no longer import a subscription it already has a second time.
+  **订阅链接自动打开 vps2vpn 客户端。** 在 Windows 上用浏览器打开订阅链接或会员中心，不用点击按钮就会自动把订阅交给 vps2vpn 客户端：浏览器先问「要打开 vps2vpn 吗」（勾选「始终允许」以后就直接跳转），客户端再问要不要导入。同一个浏览器、同一个订阅只自动跳一次；只有浏览器弹了询问或客户端真的打开了才记下来，没装客户端的电脑下次打开还会再试。「在 vps2vpn 客户端中打开」按钮和下载链接都还在。微信 / QQ 内置浏览器不跳。客户端 1.0.38 起，已经有的订阅不会再重复导入一份。
 - **Lessons from moving an older panel's users onto vps2vpn (2026-12-05).**
   - Server names get their country's flag in front (where the server measured its own address to be), so "新加坡" and "新加坡2" are told apart at a glance in any app. A name that already has a flag keeps it; Settings > Routing can turn flags off.
   - New setting: with several servers, "Proxy" can list the servers only instead of every line of every server too (a short list in plain Clash / FlClash, like most subscriptions). Off by default, because the vps2vpn app marks single lines in that list.
