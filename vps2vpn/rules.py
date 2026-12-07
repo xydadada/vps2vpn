@@ -4,6 +4,7 @@ Rule data comes from MetaCubeX/meta-rules-dat (built from v2fly domain-list-comm
 GeoIP data): `.mrs` files for Clash/mihomo, `.srs` files for sing-box, and `.list` text files that are
 rewritten into Shadowrocket's rule-set syntax (DOMAIN-SUFFIX / DOMAIN / IP-CIDR lines).
 """
+import functools
 import hashlib
 import http.client
 import ipaddress
@@ -114,17 +115,35 @@ def entry_kind(entry):
     return 'ip' if '/' in entry else 'domain'
 
 
-def custom_lists(s, kind='domain'):
-    """{setting key: [entries of this kind]} in rule order, each entry only in the first list that names it."""
-    seen, out = set(), {}
-    for key, _ in CUSTOM_TARGET:
-        out[key] = []
-        for d in s.get(key) or []:
+@functools.lru_cache(maxsize=8)
+def _split_custom(lists):
+    """The owner's three lists (block, direct, proxy, as tuples) split by kind, each entry only in the first list
+    that names it: {kind: {setting key: (entries...)}}. Cached on the lists themselves, so a change misses."""
+    seen, out = set(), {'domain': {}, 'keyword': {}, 'ip': {}}
+    for (key, _), entries in zip(CUSTOM_TARGET, lists):
+        split = {'domain': [], 'keyword': [], 'ip': []}
+        for d in entries:
             if isinstance(d, str) and d not in seen:
                 seen.add(d)
-                if entry_kind(d) == kind:
-                    out[key].append(d[len(KEYWORD):] if kind == 'keyword' else d)
+                kind = entry_kind(d)
+                split[kind].append(d[len(KEYWORD):] if kind == 'keyword' else d)
+        for kind, got in split.items():
+            out[kind][key] = tuple(got)
     return out
+
+
+def _custom_split(s):
+    lists = tuple(tuple(s.get(key) or ()) for key, _ in CUSTOM_TARGET)
+    try:
+        return _split_custom(lists)
+    except TypeError:                     # a hand-edited backup with a non-text entry: it is skipped anyway
+        return _split_custom(tuple(tuple(d for d in x if isinstance(d, str)) for x in lists))
+
+
+def custom_lists(s, kind='domain'):
+    """{setting key: [entries of this kind]} in rule order, each entry only in the first list that names it.
+    (Split once per version of the lists: an owner's imported list can hold thousands of entries.)"""
+    return {key: list(v) for key, v in _custom_split(s)[kind].items()}
 
 
 def custom_name(key, ip=False):
@@ -136,6 +155,11 @@ def custom_name(key, ip=False):
 def custom_digest(domains):
     """Part of the rule file's address: it changes with the list (apps then fetch the new one), and nobody can
     ask for the owner's list without the address a subscription carries."""
+    return _digest(tuple(domains))
+
+
+@functools.lru_cache(maxsize=16)
+def _digest(domains):
     return hashlib.sha256('\n'.join(domains).encode()).hexdigest()[:16]
 
 

@@ -83,14 +83,32 @@ def available():
         return ok
 
 
+_unit_mark_cache = {}
+
+
 def _unit_can_mark(name):
     """The core's unit grants CAP_NET_ADMIN (installs before 0.2.17 do not until install.sh runs again):
     without it Xray/sing-box could not set the mark and a limited account's connections would fail."""
+    path = paths._root + '/etc/systemd/system/%s.service' % name
     try:
-        with open(paths._root + '/etc/systemd/system/%s.service' % name, encoding='utf-8') as f:
-            return 'CAP_NET_ADMIN' in f.read()
+        st = os.stat(path)
     except OSError:
         return False
+    stamp = (path, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    with _lock:
+        cached = _unit_mark_cache.get(stamp)
+    if cached is not None:
+        return cached
+    try:
+        with open(path, encoding='utf-8') as f:
+            ok = 'CAP_NET_ADMIN' in f.read()
+    except OSError:
+        return False
+    with _lock:
+        if len(_unit_mark_cache) >= 16:
+            _unit_mark_cache.clear()
+        _unit_mark_cache[stamp] = ok
+    return ok
 
 
 def active():
