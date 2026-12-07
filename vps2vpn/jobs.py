@@ -49,7 +49,7 @@ def over_limit(u, now=None, quota=None):
 _MONTH = re.compile(r'\d{4}-\d{2}')
 
 
-def reset_action(u, now=None):
+def reset_action(u, now=None, _cache=None):
     """('reset' | 'mark' | '', period) for the account's monthly reset (in the owner's time zone; see clock).
 
     `period` is the month in which the current billing period began; `last_reset` holds it after a reset.
@@ -61,16 +61,42 @@ def reset_action(u, now=None):
     now = now or time.time()
     day = u['reset_day']
     if not day:
+        if _cache is not None:
+            month = _cache.get('month')
+            if month is None:
+                month = clock.month(now)
+                _cache['month'] = month
+            return '', month
         return '', clock.month(now)
-    y, m, d = clock.period_start(day, now)
-    period = '%04d-%02d' % (y, m)
+    if _cache is not None and day in _cache:
+        y, m, d, period = _cache[day]
+    else:
+        y, m, d = clock.period_start(day, now)
+        period = '%04d-%02d' % (y, m)
+        if _cache is not None:
+            _cache[day] = (y, m, d, period)
     last = u['last_reset'] or ''
     if _MONTH.fullmatch(last):
         return ('reset' if last < period else ''), period
-    if not last and (u.get('created_at') or 0) >= clock.midnight(y, m, d):
-        return 'mark', period
+    if not last:
+        if _cache is not None:
+            mkey = ('mid', y, m, d)
+            mid = _cache.get(mkey)
+            if mid is None:
+                mid = clock.midnight(y, m, d)
+                _cache[mkey] = mid
+        else:
+            mid = clock.midnight(y, m, d)
+        if (u.get('created_at') or 0) >= mid:
+            return 'mark', period
     # never reset (a reset day set on an older account) or an unreadable value: on the reset day, as before
-    month = clock.month(now)
+    if _cache is not None:
+        month = _cache.get('month')
+        if month is None:
+            month = clock.month(now)
+            _cache['month'] = month
+    else:
+        month = clock.month(now)
     return ('reset' if clock.reached(day, now) and last != month else ''), month
 
 
@@ -131,6 +157,7 @@ def _enforce_current(now, main_slow, defer):
         by_id = {u['id']: u for u in users}
         invitees = members.invitee_index(users)       # once: per-user rebuilding was O(n^2)
         t_now = now or time.time()
+        reset_cache = {}
         # Slowing down only means something where speed limits hold; elsewhere (a container without tc)
         # "slow down instead of stopping" would be "never stop". An account slows down where at least one server
         # it may use holds it to that speed; the others leave it out meanwhile (cores.active_users, push_users,
@@ -138,14 +165,20 @@ def _enforce_current(now, main_slow, defer):
         try:
             st = db.settings()
             main_slow = main_slow and bool(st['reality_enabled'] or st.get('tuic_enabled'))
-            slow_servers = [x['id'] for x in st.get('servers') or []
-                            if x.get('enabled', True) and cluster.server_can_slow(x.get('info'))]
+            slow_servers = frozenset(x['id'] for x in st.get('servers') or []
+                                     if x.get('enabled', True) and cluster.server_can_slow(x.get('info')))
         except Exception:
-            main_slow, slow_servers = False, []
+            main_slow, slow_servers = False, frozenset()
 
         def can_slow(u):
-            return ((main_slow and db.allowed_on(u, db.MAIN_SERVER))
-                    or any(db.allowed_on(u, sid) for sid in slow_servers))
+            if not main_slow and not slow_servers:
+                return False
+            ids = db.server_list(u)
+            if ids is None:
+                return True
+            if main_slow and db.MAIN_SERVER in ids:
+                return True
+            return bool(slow_servers and any(sid in slow_servers for sid in ids))
 
         def switch(u, **kv):
             """Change on/off only if the row is still what `u` says (#172): an admin may have switched the account
@@ -185,7 +218,7 @@ def _enforce_current(now, main_slow, defer):
                             by_id[cid]['expire_after_days'] = 0
                     defer(log, '%s used the account for the first time; expires in %d days' % (u['name'], days))
                 device_due = not u['enabled'] and u['disabled_reason'] == 'devices' and t_now >= u['paused_until']
-                action, month = reset_action(u, now)
+                action, month = reset_action(u, t_now, _cache=reset_cache)
                 if action == 'reset':
                     db.update_user(u['id'], used_up=0, used_down=0, last_reset=month, extra_gb=0)
                     u.update(used_up=0, used_down=0, last_reset=month, extra_gb=0)
@@ -193,8 +226,8 @@ def _enforce_current(now, main_slow, defer):
                 elif action == 'mark':
                     db.update_user(u['id'], last_reset=month)
                     u.update(last_reset=month)
-                quota = members.effective_quota(u, now=now, index=invitees)
-                reason = over_limit(u, now, quota)
+                quota = members.effective_quota(u, now=t_now, index=invitees)
+                reason = over_limit(u, t_now, quota)
                 # Quota used up on an account that slows down instead of stopping: it keeps working, held to
                 # its slow-down speed until the next reset or more quota.
                 # only an account that runs, one stopped for its quota or one whose device pause is over: switched
