@@ -158,8 +158,26 @@ def _normalize_ip(raw):
 
 def ip_info():
     """Country, city, network owner and whether it is a data-centre address."""
+    got = {}
+
+    def fetch(key, url):
+        got[key] = _req(url, timeout=8)
+
+    # ip-api.com's free tier is plain http; it only learns the server's own address.
+    threads = [
+        threading.Thread(target=fetch, args=('ipinfo', 'https://ipinfo.io/json'), daemon=True),
+        threading.Thread(
+            target=fetch,
+            args=('ipapi', 'http://ip-api.com/json/?fields=status,countryCode,isp,hosting,proxy,mobile'),
+            daemon=True,
+        ),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
     info = {}
-    st, _, body, _ = _req('https://ipinfo.io/json', timeout=8)
+    st, _, body, _ = got.get('ipinfo', (0, {}, b'', ''))
     if st == 200:
         try:
             j = json.loads(body)
@@ -168,8 +186,7 @@ def ip_info():
                             region=j.get('region'), org=j.get('org'), timezone=j.get('timezone'))
         except ValueError:
             pass
-    # ip-api.com's free tier is plain http; it only learns the server's own address.
-    st, _, body, _ = _req('http://ip-api.com/json/?fields=status,countryCode,isp,hosting,proxy,mobile', timeout=8)
+    st, _, body, _ = got.get('ipapi', (0, {}, b'', ''))
     if st == 200:
         try:
             j = json.loads(body)
@@ -250,6 +267,22 @@ def _run_once():
     return res
 
 
+def _clone_result(res):
+    if not isinstance(res, dict):
+        return copy.deepcopy(res)
+    out = dict(res)
+    ip = res.get('ip')
+    if isinstance(ip, dict):
+        out['ip'] = dict(ip)
+    sites = res.get('sites')
+    if isinstance(sites, dict):
+        out['sites'] = {k: dict(v) if isinstance(v, dict) else copy.deepcopy(v) for k, v in sites.items()}
+    advice_val = res.get('advice')
+    if isinstance(advice_val, list):
+        out['advice'] = list(advice_val)
+    return out
+
+
 def run():
     """Check everything (about 10 seconds), save and return the result.
     Concurrent callers share the active run instead of running overlapping probes (#226)."""
@@ -266,7 +299,7 @@ def run():
         flight['done'].wait()
         if flight['error'] is not None:
             raise flight['error']
-        return copy.deepcopy(flight['result'])
+        return _clone_result(flight['result'])
     try:
         res = _run_once()
         flight['result'] = res
@@ -295,7 +328,7 @@ def latest():
     stamp = (FILE, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
     with _latest_lock:
         if _latest_cache.get('stamp') == stamp:
-            return copy.deepcopy(_latest_cache['res'])
+            return _clone_result(_latest_cache['res'])
     try:
         with open(FILE, encoding='utf-8') as f:
             res = json.load(f)
@@ -322,7 +355,7 @@ def latest():
             return None
     with _latest_lock:
         _latest_cache.clear()
-        _latest_cache.update(stamp=stamp, res=copy.deepcopy(res))
+        _latest_cache.update(stamp=stamp, res=_clone_result(res))
     return res
 
 

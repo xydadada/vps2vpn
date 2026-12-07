@@ -97,6 +97,25 @@ def _read_probe_headers(tls, first, left=None):
     raise ValueError('too many interim HTTP responses')
 
 
+_DEFAULT_SSL_CTX_FN = ssl.create_default_context
+_ssl_ctx_lock = threading.Lock()
+_ssl_ctx_cached = None
+
+
+def _ssl_context():
+    """Reuse one thread-safe default SSLContext instead of reloading the CA bundle on every probe."""
+    global _ssl_ctx_cached
+    if ssl.create_default_context is not _DEFAULT_SSL_CTX_FN:
+        return ssl.create_default_context()
+    ctx = _ssl_ctx_cached
+    if ctx is None:
+        with _ssl_ctx_lock:
+            ctx = _ssl_ctx_cached
+            if ctx is None:
+                ctx = _ssl_ctx_cached = _DEFAULT_SSL_CTX_FN()
+    return ctx
+
+
 def probe(host, path, family, timeout=8):
     """One HTTPS request with per-step timings. Never raises.
 
@@ -126,7 +145,7 @@ def probe(host, path, family, timeout=8):
         r['connect'] = _ms(t1)
         t2 = time.perf_counter()
         sock.settimeout(left())
-        ctx = ssl.create_default_context()
+        ctx = _ssl_context()
         tls = ctx.wrap_socket(sock, server_hostname=host)
         sock = None
         r['tls'] = _ms(t2)
@@ -174,7 +193,7 @@ def speed(timeout=20):
     try:
         sock = socket.create_connection((host, 443), timeout=left())
         sock.settimeout(left())
-        tls = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+        tls = _ssl_context().wrap_socket(sock, server_hostname=host)
         sock = None
         tls.settimeout(left())
         tls.sendall(('GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: vps2vpn\r\n'

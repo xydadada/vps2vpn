@@ -144,7 +144,12 @@ const panel = (title, sub, right, ...body) => h('div', {class: 'panel'},
   h('div', {class: 'panel-h'}, h('h3', null, title), sub ? h('span', {class: 'sub'}, sub) : null, right ? h('div', {class: 'right'}, right) : null),
   h('div', {class: 'panel-b'}, ...body));
 const chip = (kind, text) => h('span', {class: 'chip ' + kind}, text);
-const brand = () => h('div', {class: 'brand'}, h('span', {class: 'seal'}, 'V'), h('div', null, h('b', null, M.hello ? M.hello.node_name : 'vps2vpn'), h('small', null, L === 'zh' ? '会员中心' : 'MEMBER')));
+const brand = () => {
+  const logo = M.hello && M.hello.brand_logo, name = (M.hello && M.hello.node_name) || 'vps2vpn';
+  document.title = name;
+  return h('div', {class: 'brand'}, logo ? h('span', {class: 'seal logo'}, h('img', {src: logo, alt: ''})) : h('span', {class: 'seal'}, sealText(M.hello && M.hello.brand_seal)),
+    h('div', null, h('b', null, name), h('small', null, L === 'zh' ? '会员中心' : 'MEMBER')));
+};
 // a day as the member reads it: 11月26日 / Nov 26, and 2026年11月26日 / Nov 26, 2026 when it is not this year.
 // Takes the server's own 'YYYY-MM-DD' (expire_day, next_reset_day) or a timestamp.
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

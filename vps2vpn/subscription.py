@@ -5,6 +5,7 @@ import base64
 import collections
 import hashlib
 import json
+import os
 import re
 import threading
 import time
@@ -22,13 +23,35 @@ def names(s):
     return GROUP_NAMES.get(s.get('language'), GROUP_NAMES['zh'])
 
 
+_CERT_INFO_CACHE = {}
+_CERT_INFO_LOCK = threading.Lock()
+_CERT_INFO_MAX = 16
+
+
+def _read_cert_info(cert_path, sni):
+    """Stat-validated cache of a certificate file's PEM text and SHA-256 fingerprint."""
+    st = os.stat(cert_path)
+    key = (cert_path, sni, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    with _CERT_INFO_LOCK:
+        cached = _CERT_INFO_CACHE.get(key)
+    if cached is not None:
+        return dict(cached)
+    with open(cert_path, encoding='utf-8') as f:
+        pem = f.read()
+    info = {'sni': sni, 'pin': certs.fingerprint(cert_path), 'pem': pem}
+    with _CERT_INFO_LOCK:
+        if len(_CERT_INFO_CACHE) >= _CERT_INFO_MAX:
+            _CERT_INFO_CACHE.clear()
+        _CERT_INFO_CACHE[key] = info
+    return dict(info)
+
+
 def tls_info(s):
     """What clients need to trust Hysteria's certificate."""
     old = legacycompat.cert()
     if old:                 # the old panel's certificate, pinned as the old panel's subscriptions did
         try:
-            with open(old['crt'], encoding='utf-8') as f:
-                return {'sni': old['sni'], 'pin': certs.fingerprint(old['crt']), 'pem': f.read()}
+            return _read_cert_info(old['crt'], old['sni'])
         except (OSError, ValueError):
             pass
     host = s.get('domain') or s['public_host']
@@ -36,20 +59,22 @@ def tls_info(s):
         return {'sni': host, 'pin': '', 'pem': ''}
     cert, _ = certs.current(host)
     try:
-        with open(cert, encoding='utf-8') as f:
-            pem = f.read()
-        return {'sni': host, 'pin': certs.fingerprint(cert), 'pem': pem}
+        return _read_cert_info(cert, host)
     except OSError:
         return {'sni': host, 'pin': '', 'pem': ''}
 
 
 _FLAG_RE = re.compile('[\U0001F1E6-\U0001F1FF]{2}')
+_CC_RE = re.compile(r'[A-Z]{2}')
+_UNSAFE_LINE_RE = re.compile(r'[\x00-\x1f\x7f\u0085\u2028\u2029]+')
+_SR_OBFS_RE = re.compile(r'[A-Za-z0-9._~@%+=^-]{1,64}')
+_PIN_HEX_RE = re.compile(r'[0-9a-f]{64}')
 
 
 def flag(country):
     """'SG' -> the Singapore flag emoji; '' for anything that is not a two-letter country code."""
     cc = country.upper() if isinstance(country, str) else ''
-    if not re.fullmatch(r'[A-Z]{2}', cc) or cc in ('XX', 'T1', 'EU', 'AP', 'ZZ'):
+    if not _CC_RE.fullmatch(cc) or cc in ('XX', 'T1', 'EU', 'AP', 'ZZ'):
         return ''
     return ''.join(chr(0x1F1E6 + ord(c) - ord('A')) for c in cc)
 
@@ -121,11 +146,14 @@ def nodes(s, u, _tls=None):
     # a server the owner marked "maintenance" (and announces: client_node_status) is left out of "Auto"
     from . import nodestatus
     marked = nodestatus.on(s)
-    for n in out:
-        n['ai_score'] = aicheck.score(aicheck.latest())
-        n['rate'] = main_rate
-        n['server_id'] = db.MAIN_SERVER
-        n['maintenance'] = marked and nodestatus.of(s, db.MAIN_SERVER)['state'] == 'maintenance'
+    if out:
+        main_ai_score = aicheck.score(aicheck.latest())
+        main_maint = marked and nodestatus.of(s, db.MAIN_SERVER)['state'] == 'maintenance'
+        for n in out:
+            n['ai_score'] = main_ai_score
+            n['rate'] = main_rate
+            n['server_id'] = db.MAIN_SERVER
+            n['maintenance'] = main_maint
     seen_labels = {_sr_label(main_label)}
     for x in s.get('servers') or []:
         info, lid = x.get('info'), (x.get('idmap') or {}).get(str(u['id']))
@@ -163,6 +191,7 @@ def nodes(s, u, _tls=None):
 
 # Names a client already uses: Clash/mihomo's built-in policies and sing-box's direct outbound tag.
 CLIENT_RESERVED = {'DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'PASS-RULE', 'COMPATIBLE', 'GLOBAL', 'direct'}
+_RESERVED_LABELS = None
 
 
 def _free_groups(s, out):
@@ -170,17 +199,23 @@ def _free_groups(s, out):
     client reserves, or an entry name: with two servers one name would then mean two things and mihomo rejects
     the whole profile ("duplicate group name"). Compare Shadowrocket-normalized forms so names that differ only
     by ','/'=' vs ' '/'_'/'-' stay unique after _sr_label(). Only the group changes; entry names stay as they were."""
-    taken = {_sr_label(x) for x in set(CLIENT_RESERVED) |
-             {v for lang in GROUP_NAMES.values() for v in lang.values()} |
-             {n['name'] for n in out}}
+    global _RESERVED_LABELS
+    if _RESERVED_LABELS is None:
+        _RESERVED_LABELS = frozenset(
+            _sr_label(x) for x in CLIENT_RESERVED | {v for lang in GROUP_NAMES.values() for v in lang.values()}
+        )
+    taken = set(_RESERVED_LABELS)
+    taken.update(_sr_label(n['name']) for n in out)
     renamed = {}
     for n in out:
         label = n['group']
         if label not in renamed:
             free = label
-            while _sr_label(free) in taken:
+            norm = _sr_label(free)
+            while norm in taken:
                 free += '_'
-            taken.add(_sr_label(free))
+                norm = _sr_label(free)
+            taken.add(norm)
             renamed[label] = free
         n['group'] = renamed[label]
     return out
@@ -650,24 +685,43 @@ _VOLATILE_USER = frozenset(('used_up', 'used_down', 'last_seen', 'sub_fetched_at
 
 def _freeze(v):
     """A hashable copy that compares equal only when the value is the same (True is not 1, 1 is not 1.0)."""
-    if isinstance(v, str):
+    t = type(v)
+    if t is str:
         return v
+    if t is int or t is bool or v is None or t is float:
+        return (t, v)
     if isinstance(v, dict):
         return (dict, tuple((k, _freeze(val)) for k, val in sorted(v.items(), key=lambda kv: str(kv[0]))))
     if isinstance(v, (list, tuple)):
         if all(type(x) is str for x in v):       # the owner's lists: thousands of names, kept as they are
             return (list, tuple(v))
         return (list, tuple(_freeze(x) for x in v))
-    return (type(v).__name__, v)
+    return (t, v)
+
+
+def _freeze_server_shared(x):
+    """Freeze a joined server entry without its full idmap (other accounts' ids never affect this account)."""
+    if not isinstance(x, dict):
+        return _freeze(x)
+    return (dict, tuple((k, _freeze(val)) for k, val in sorted(x.items(), key=lambda kv: str(kv[0])) if k != 'idmap'))
 
 
 _last_settings = [None]
+_SKIP_SETTINGS = frozenset(('line_reports', 'brand_logo', 'brand_seal'))
 
 
 def _shared_settings(sa):
     """The settings part of a cache key, one object per version of the settings: every account's key holds the
     same one instead of its own copy of the owner's (possibly long) lists."""
-    frozen = _freeze({k: v for k, v in sa.items() if k != 'line_reports'})
+    items = []
+    for k, v in sorted(sa.items(), key=lambda kv: str(kv[0])):
+        if k in _SKIP_SETTINGS:
+            continue
+        if k == 'servers' and isinstance(v, list):
+            items.append((k, (list, tuple(_freeze_server_shared(x) for x in v))))
+        else:
+            items.append((k, _freeze(v)))
+    frozen = (dict, tuple(items))
     with _cfg_ver_lock:
         if frozen == _last_settings[0]:
             return _last_settings[0]
@@ -681,16 +735,26 @@ def _cfg_version_key(sa, u, base_url, tls):
     touching this. The rest is what clash() reads from outside them, the node states as they are right now."""
     from . import aicheck, cores, nodestatus, shaper
     ns_on = nodestatus.on(sa)
+    servers = sa.get('servers') or ()
+    try:
+        uid_key = str(u['id'])
+    except (KeyError, IndexError, TypeError):
+        uid_key = ''
+    user_lids = tuple(
+        _freeze(x['idmap'].get(uid_key)) if isinstance(x, dict) and isinstance(x.get('idmap'), dict) else None
+        for x in servers
+    )
     return (
         base_url,
         _shared_settings(sa),
+        user_lids,
         _freeze({k: u[k] for k in (u.keys() if hasattr(u, 'keys') else ()) if k not in _VOLATILE_USER}),
         (tls['sni'], tls['pin']),
         own_country(), aicheck.score(aicheck.latest()),
         _freeze(legacycompat.layout()),
         bool(system.hopping_listed(sa)), bool(shaper.active()), bool(cores.can_slow_here(sa)),
         _freeze([nodestatus.of(sa, db.MAIN_SERVER)['state']] +
-                [nodestatus.current(x.get('status'))['state'] for x in sa.get('servers') or []]) if ns_on else None,
+                [nodestatus.current(x.get('status'))['state'] for x in servers]) if ns_on else None,
     )
 
 
@@ -728,7 +792,7 @@ def config_version(s, u, base_url):
 def clash_yaml(s, u, base_url):
     """JSON is valid YAML 1.2, and every Clash/mihomo build reads it as a YAML profile."""
     # a comment line: a line break in the name (older panels let a rename through) would end it and add YAML
-    name = re.sub(r'[\x00-\x1f\x7f\u0085  ]+', ' ', str(u['name']))
+    name = _UNSAFE_LINE_RE.sub(' ', str(u['name']))
     return '# vps2vpn %s - %s\n' % (name, time.strftime('%Y-%m-%d %H:%M')) + \
         json.dumps(clash(s, u, base_url), ensure_ascii=False, indent=1)
 
@@ -921,7 +985,7 @@ def _sr_pin(fp):
 def _sr_label(text):
     # Text names can come from a joined node's join code. Unlike JSON/YAML,
     # Shadowrocket's INI-like syntax treats raw newlines as new records.
-    safe = re.sub(r'[\x00-\x1f\x7f\u0085\u2028\u2029]+', ' ', str(text))
+    safe = _UNSAFE_LINE_RE.sub(' ', str(text))
     return safe.replace(',', ' ').replace('=', '-').strip()
 
 
@@ -942,7 +1006,7 @@ def shadowrocket_proxy(n):
         # the node instead left a Hysteria-only server with no node at all; if an app build ignored the field,
         # the node only fails its group's URL test and Reality/TUIC take over (#283). The panel only stores
         # [A-Za-z0-9._~@%+=^-]; anything else (an old backup, a joined server) is not written into the line.
-        if obfs and not re.fullmatch(r'[A-Za-z0-9._~@%+=^-]{1,64}', obfs):
+        if obfs and not _SR_OBFS_RE.fullmatch(obfs):
             return None
         common = [('udp', '1'), ('peer', n['sni']), ('alpn', 'h3')]
         if n.get('pin'):
@@ -958,7 +1022,7 @@ def shadowrocket_proxy(n):
     else:
         return None
     # Credentials bypass _sr_safe for comma escaping; never emit record separators.
-    if any(re.search(r'[\x00-\x1f\x7f\u0085\u2028\u2029]', str(v)) for _, v in params):
+    if any(_UNSAFE_LINE_RE.search(str(v)) for _, v in params):
         return None
     return '%s = %s, %s' % (_sr_name(n), head, ', '.join('%s=%s' % (k, _sr_safe(v) if k not in ('auth', 'password', 'obfsParam')
                                                                        else str(v).replace(',', '%2C'))
@@ -1160,7 +1224,7 @@ def import_links(sub_url, name, pin=''):
     qn = urllib.parse.quote(name, safe='')
     b64 = base64.b64encode(sub_url.encode()).decode()
     own = 'vps2vpn://install-config?url=%s&name=%s' % (urllib.parse.quote(sub_url + '?format=clash', safe=''), qn)
-    if pin and re.fullmatch(r'[0-9a-f]{64}', pin) and sub_url.startswith('http://'):
+    if pin and _PIN_HEX_RE.fullmatch(pin) and sub_url.startswith('http://'):
         own += '&pin=%s&https_url=%s' % (pin, urllib.parse.quote('https://' + sub_url[7:] + '?format=clash', safe=''))
     return {
         # our own client (Windows): opens it and imports in one click

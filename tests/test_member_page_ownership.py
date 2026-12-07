@@ -32,7 +32,7 @@ const h = (tag, attrs, ...children) => {
   node.firstChild=node.children[0]; nodes.push(node); return node;
 };
 const document = {documentElement:{lang:''},body:{replaceChildren(node) {frames.push(node);}}};
-const icon = key => key, fmt = {bytes:String,pct:String,time:String};
+const icon = key => key, fmt = {bytes:String,pct:String,time:String}, sealText = c => c || 'V';
 const Theme = {mount() {},apply() {},get() {return 'auto';}}, Ring = class {set() {}}, DayBars = class {set() {}}, dayWindow = () => [];
 const frame = node => document.body.replaceChildren(node), errText = text => text;
 const toast = (...args) => notices.push(args);

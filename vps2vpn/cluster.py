@@ -136,8 +136,33 @@ def _clean_label(text, limit=24):
     return re.sub(r'[\x00-\x1f\x7f\u0085\u2028\u2029]', '', str(text or '')).strip()[:limit]
 
 
-def _remote_name(uname, master, rid, skip_uid=None):
+_ASCII_LOWER = str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+
+
+def _nocase_key(name):
+    """Match SQLite's built-in COLLATE NOCASE (ASCII-only case folding)."""
+    return name.lower() if name.isascii() else name.translate(_ASCII_LOWER)
+
+
+def _remote_name(uname, master, rid, skip_uid=None, by_name=None):
     base = ('%s@%s' % (uname, master))[:32]
+    if by_name is not None:
+        owner = by_name.get(_nocase_key(base))
+        if owner is None or owner == skip_uid:
+            return base
+        suffix = '#%d' % rid
+        cand = base[:max(1, 32 - len(suffix))] + suffix
+        owner = by_name.get(_nocase_key(cand))
+        if owner is None or owner == skip_uid:
+            return cand
+        i = 2
+        while True:
+            suffix = '#%d-%d' % (rid, i)
+            cand = base[:max(1, 32 - len(suffix))] + suffix
+            owner = by_name.get(_nocase_key(cand))
+            if owner is None or owner == skip_uid:
+                return cand
+            i += 1
     existing = db.user_by_name(base)
     if not existing or existing['id'] == skip_uid:
         return base
@@ -239,23 +264,30 @@ def handle_sync(s, body, base_url=''):
             raise ValueError('remote UUID conflicts with a local account')
         changed = False
         mine = {u['remote_id']: u for u in all_users if u['remote_id']}
+        by_name = {_nocase_key(u['name']): u['id'] for u in all_users}
         for rid, w in wanted.items():
             u = mine.get(rid)
             if u is None:
-                name = _remote_name(w['name'], master, rid)
+                name = _remote_name(w['name'], master, rid, by_name=by_name)
                 uid = db.add_user(name, expire_at=w['expire_at'], note='from main server %s' % master,
                                   remote_id=rid, uuid=w['uuid'], hy2_pass=w['hy2_pass'], enabled=w['enabled'],
                                   disabled_reason=w['reason'], speed_mbps=w['limit'], throttled=w['slowed'])
+                by_name[_nocase_key(name)] = uid
                 mine[rid] = db.user(uid)
                 changed = True
             else:
-                new_name = _remote_name(w['name'], master, rid, skip_uid=u['id'])
+                new_name = _remote_name(w['name'], master, rid, skip_uid=u['id'], by_name=by_name)
                 core_changed = ((u['uuid'], u['hy2_pass'], u['enabled'], float(u['speed_mbps'] or 0), u['throttled'] or 0)
                                 != (w['uuid'], w['hy2_pass'], w['enabled'], w['limit'], w['slowed']))
                 if core_changed or u['name'] != new_name or u['expire_at'] != w['expire_at']:
                     db.update_user(u['id'], name=new_name, uuid=w['uuid'], hy2_pass=w['hy2_pass'], enabled=w['enabled'],
                                    disabled_reason=w['reason'], expire_at=w['expire_at'], speed_mbps=w['limit'],
                                    throttled=w['slowed'])
+                    if u['name'] != new_name:
+                        old_key = _nocase_key(u['name'])
+                        if by_name.get(old_key) == u['id']:
+                            del by_name[old_key]
+                        by_name[_nocase_key(new_name)] = u['id']
                     u.update(name=new_name, uuid=w['uuid'], hy2_pass=w['hy2_pass'], enabled=w['enabled'],
                              expire_at=w['expire_at'], speed_mbps=w['limit'], throttled=w['slowed'])
                     if core_changed:
@@ -581,6 +613,42 @@ class _Deadline:
         self._timer.cancel()
 
 
+_PIN_RE = re.compile(r'[0-9a-f]{64}')
+_SSL_DEFAULT_FACTORY = ssl.create_default_context
+_SSL_LOCK = threading.Lock()
+_SSL_PIN_CTX = None
+_SSL_PUBLIC_CTX = None
+
+
+def _ssl_context(pinned):
+    global _SSL_PIN_CTX, _SSL_PUBLIC_CTX
+    if ssl.create_default_context is not _SSL_DEFAULT_FACTORY:
+        ctx = ssl.create_default_context()
+        if pinned:
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    if pinned:
+        ctx = _SSL_PIN_CTX
+        if ctx is not None:
+            return ctx
+        with _SSL_LOCK:
+            if _SSL_PIN_CTX is None:
+                c = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                c.minimum_version = ssl.TLSVersion.TLSv1_2
+                c.check_hostname = False
+                c.verify_mode = ssl.CERT_NONE
+                _SSL_PIN_CTX = c
+            return _SSL_PIN_CTX
+    ctx = _SSL_PUBLIC_CTX
+    if ctx is not None:
+        return ctx
+    with _SSL_LOCK:
+        if _SSL_PUBLIC_CTX is None:
+            _SSL_PUBLIC_CTX = _SSL_DEFAULT_FACTORY()
+        return _SSL_PUBLIC_CTX
+
+
 def _request(server, body, timeout=15):
     """POST to the node's sync endpoint over HTTPS with the pinned certificate. Returns (answer, pin).
     `timeout` limits the whole request, both certificate attempts included."""
@@ -601,17 +669,12 @@ def _request(server, body, timeout=15):
     pin = (server.get('pin') or '').strip().lower()
     pins = {pin} - {''}
     self_pin = (server.get('info') or {}).get('self_pin')
-    if isinstance(self_pin, str) and re.fullmatch(r'[0-9a-f]{64}', self_pin):
+    if isinstance(self_pin, str) and _PIN_RE.fullmatch(self_pin):
         pins.add(self_pin)           # its own fallback, reported over this pinned channel (see public_info)
     payload = json.dumps(body).encode()
     attempts = ('pin', 'public') if pins else ('public',)
     for attempt in attempts:
-        if attempt == 'pin':
-            ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-        else:
-            ctx = ssl.create_default_context()      # a certificate any browser would trust
+        ctx = _ssl_context(attempt == 'pin')
         left = deadline - time.monotonic()
         if left <= 0:
             raise SyncError(late)

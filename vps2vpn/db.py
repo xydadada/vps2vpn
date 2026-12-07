@@ -200,6 +200,8 @@ DEFAULTS = {
     'public_host': '',          # IP or domain written into subscriptions
     'public_ipv6': '',
     'node_name': 'vps2vpn',
+    'brand_seal': '',           # one character shown on the brand seal when there is no logo; '' = V
+    'brand_logo': '',           # the owner's logo for the panel and member pages: a small PNG/JPEG/WebP/GIF data URL; '' = the V seal
     # VLESS + REALITY (TCP)
     'reality_enabled': True,
     'reality_port': 443,

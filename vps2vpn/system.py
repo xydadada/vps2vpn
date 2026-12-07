@@ -1010,6 +1010,7 @@ def best_target():
 # --- health -----------------------------------------------------------------------
 _last_net = {}
 _net_lock = threading.Lock()
+NET_RATE_WINDOW = 4.0         # seconds; the panel polls every 5 s
 
 
 def health():
@@ -1040,7 +1041,10 @@ def health():
             last = _last_net.get('ifaces')
             if last is not None:
                 dt = now - _last_net['t']
-                if dt >= 0.5:
+                # A rate over a second or two of bursty traffic swings wildly: the panel's poll, the
+                # scheduler and a second open tab each read here, and the live chart drew those swings as
+                # sharp peaks and dips. Until NET_RATE_WINDOW has passed, everyone gets the last rate.
+                if dt >= NET_RATE_WINDOW:
                     # Only interfaces seen both times, and only counters that went up: one going away or a
                     # new one with everything it carried since boot is not traffic of these few seconds.
                     drx = dtx = 0
