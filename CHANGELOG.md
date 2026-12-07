@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A broad entry in the owner's own lists no longer overrides the built-in exceptions under it** (#426): with `cn` in the direct list (an old panel's import had it), Google's `.cn` names (Play Store downloads) still go through the proxy, and the same holds for the ad-list exceptions, banks and the AI services under a parent domain or a keyword. An entry that names the exception itself still wins.
+  **自己名单里的大范围条目不再盖住内置例外**（#426）：直连名单里写了 `cn`（旧面板导入时带过来的），Google 的 `.cn` 域名（Play 商店下载）照样走代理；广告例外、银行、AI 服务被上级域名或关键词盖住时也一样。直接写了这个域名本身的条目仍然优先。
+- **Chinese push and device-check SDKs (Getui, Umeng) are no longer blocked by the ad list**: bank apps' sign-in and face checks and app notifications need them. More of what AI sites load (Statsig, FunCaptcha, WorkOS, Segment, Datadog, LiveKit and others) and a few more AI services (Character.AI, Replicate, Suno, Runway) follow the AI group, as in the old panel.
+  **国内推送和设备校验 SDK（个推、友盟）不再被广告名单拦截**：银行 App 登录、人脸核验和 App 推送要用。AI 网站要用的更多服务（Statsig、FunCaptcha、WorkOS、Segment、Datadog、LiveKit 等）和几个 AI 服务（Character.AI、Replicate、Suno、Runway）跟「AI」分组走，和旧面板一样。
+- Tests: a corpus of common names checks that Clash, sing-box and Shadowrocket subscriptions route each the same way and as expected (#426).
+  测试：一组常见域名在 Clash、sing-box、小火箭三种订阅里的去向必须一致且符合预期（#426）。
 - **Routing fixes from comparing the old panel's rules with vps2vpn's** (12-06):
   - Chinese banks and payment (ICBC, CCB, Ping An, UnionPay, Alipay, Tenpay and others, 44 names) always go direct, are looked up by the Chinese resolver and get their real address, never a fake one; several are .com names that went through the proxy before. The owner's own lists still come first.
   - What AI sites load from other companies (sign-in, captchas, Stripe, Statsig, Sentry, Intercom, more Gemini names) and Anthropic's address ranges follow the AI group, so one session no longer leaves from two servers.

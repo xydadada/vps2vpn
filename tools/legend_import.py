@@ -59,7 +59,8 @@ AI_SUFFIX = ('anthropic.com', 'claude.ai', 'claude.com', 'claudeusercontent.com'
              'chatgpt.com', 'oaistatic.com', 'oaiusercontent.com', 'sora.com', 'gemini.google.com',
              'aistudio.google.com', 'generativelanguage.googleapis.com', 'notebooklm.google.com',
              'alkalimakersuite-pa.clients6.google.com', 'proactivebackend-pa.googleapis.com',
-             'ai.google.dev', 'deepmind.google', 'x.ai', 'grok.com', 'perplexity.ai')   # = vps2vpn rules.AI_SUFFIX
+             'ai.google.dev', 'deepmind.google', 'x.ai', 'grok.com', 'perplexity.ai', 'chatgptusercontent.com',
+             'character.ai', 'replicate.com', 'suno.com', 'runwayml.com')   # = vps2vpn rules.AI_SUFFIX
 UUID_RE = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 # what Hysteria 2 (user:password), TUIC and the Shadowrocket lines can carry as they are written
 HY2_PASS_RE = re.compile(r'^[A-Za-z0-9._~!@#$%^&*+=:;?/|-]{6,128}$')
@@ -522,7 +523,7 @@ def prune_builtin(lists, rules_dir=None):
     usual public lists: thousands of entries that only hide the few that matter, and, since the owner's lists
     come first, would override vps2vpn's corrections). Also dropped: a whole top-level domain ("cn": the
     built-in lists route .cn names, with exceptions) and a built-in exception an old list blocks (Google
-    Analytics and the like break sites when blocked). Keywords and address blocks stay. An entry under or over
+    Analytics, push SDKs, what AI sites load: blocked, they break sites, bank apps and AI sign-in). Keywords and address blocks stay. An entry under or over
     another entry stays, so nothing else changes its match. Returns (lists, {'builtin': n, 'tld': n, 'exception': n})."""
     rules = _panel('rules')
     plan = [p for p in rules.route_plan({'block_ads': True, 'ai_group': True}) if p[0] in ('suffix', 'set')]
@@ -534,7 +535,7 @@ def prune_builtin(lists, rules_dir=None):
                 sets[name] = found
     every = {d for entries in lists.values() for d in entries if '/' not in d and ':' not in d}
     parents = {a for d in every for a in _ancestors(d)[1:]}       # names some other entry sits under
-    exceptions = set(rules.AD_EXCEPTIONS_PROXY)
+    exceptions = set(rules.AD_EXCEPTIONS_PROXY + rules.AD_EXCEPTIONS_DIRECT + rules.AI_HELPER_SUFFIX)
     out, rep = {k: [] for k in lists}, {'builtin': 0, 'tld': 0, 'exception': 0}
     for to, entries in lists.items():
         for d in entries:
@@ -734,7 +735,8 @@ def describe(report, rules_report, settings):
             lines.append('  · %d 条管整个顶级域（例如 cn）的规则没有写进名单：内置规则已按国内外分开处理，'
                          '还会把 google.cn 这类境外服务排除在外。' % pruned['tld'])
         if pruned.get('exception'):
-            lines.append('  · %d 条拦截的是内置例外（Google Analytics 这类，拦了会让网站打不开），没有写进名单。'
+            lines.append('  · %d 条拦截的是内置例外（Google Analytics、个推、友盟、AI 网站要用的服务这类，拦了会让网站、'
+                         '银行 App 或 AI 登录出问题），没有写进名单。'
                          % pruned['exception'])
         if r['dead']:
             lines.append('  · %d 条在旧模板里被更早的规则盖住、从来没生效过，跳过。' % r['dead'])
