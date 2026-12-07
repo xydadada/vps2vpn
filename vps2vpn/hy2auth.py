@@ -105,26 +105,6 @@ class Server(http.server.ThreadingHTTPServer):
     allow_reuse_address = True
     request_queue_size = 128
 
-    def __init__(self, addr, handler):
-        self._sem = threading.BoundedSemaphore(64)
-        super().__init__(addr, handler)
-
-    def process_request(self, request, client_address):
-        if not self._sem.acquire(blocking=False):
-            self.shutdown_request(request)
-            return
-        try:
-            super().process_request(request, client_address)
-        except BaseException:
-            self._sem.release()
-            raise
-
-    def process_request_thread(self, request, client_address):
-        try:
-            super().process_request_thread(request, client_address)
-        finally:
-            self._sem.release()
-
 
 def start(s, log=print):
     """Serve on 127.0.0.1:<hy2_auth_port> in a daemon thread. Returns the server, or None if the port is taken

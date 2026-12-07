@@ -1126,19 +1126,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except Exception as e:          # only for the heads-up text: never fail the subscription over it
             jobs.log('could not work out the effective quota: %r' % e)
             quota_eff = None
-        slots = _render_slots
-        if not slots.acquire(blocking=False):
+        if not _render_slots.acquire(blocking=False):
             return self.send(503, 'busy, try again shortly', headers=_BUSY)
-        try:
+        try:            # held until the body is written: the rendered body is what takes the memory
             ctype, body, headers = subscription.render(fmt, s, u, base, quota_eff)
             if self.command == 'GET':
                 try:
                     db.record_sub_fetch(u, ua)
                 except Exception as e:      # bookkeeping only: never fail the subscription itself over it
                     jobs.log('could not record a subscription fetch: %r' % e)
+            return self.send(200, body, ctype, headers)
         finally:
-            slots.release()
-        return self.send(200, body, ctype, headers)
+            _render_slots.release()
 
     def rule_file(self, name, ext):
         if name not in rules.SETS:
@@ -2314,14 +2313,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json({'ok': True}, headers={'Set-Cookie': self.member_cookie('', 0)})
         if api == 'me':
             # config_version builds the account's whole Clash config to hash it: same budget as a subscription
-            slots = _render_slots
-            if not slots.acquire(blocking=False):
+            if not _render_slots.acquire(blocking=False):
                 return self.json({'error': 'busy, try again shortly'}, 503, headers=_BUSY)
             try:
-                view = self.member_view(s, u, by_link)
+                return self.json(self.member_view(s, u, by_link))
             finally:
-                slots.release()
-            return self.json(view)
+                _render_slots.release()
         if api == 'qr':
             try:          # same as the other two QR codes: a link too long to encode is refused, not a 500
                 image = qr.svg('%s/s/%s' % (self.base_url(s), u['sub_token']), scale=5)
