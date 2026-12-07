@@ -138,41 +138,50 @@ def download(proxy=None, streams=1, seconds=10, size=50 << 20, timeout=15, diagn
         # One refused request (a proxy's momentary 502, a reset while several streams open at once) must not
         # end the stream: it is retried twice. Only a stream that keeps failing reports an error.
         retries = 2
-        while time.perf_counter() < stop:
-            try:
-                with op.open(urllib.request.Request(url % size if '%d' in url else url, headers=UA),
-                             timeout=min(timeout, max(0.001, stop - time.perf_counter()))) as r:
-                    read = getattr(r, 'read1', r.read)       # read1: return whatever arrived, do not wait for 64 KB
-                    while time.perf_counter() < stop:
-                        b = read(65536)
-                        received_at = time.perf_counter()
-                        if not b:
-                            break
-                        with lock:
-                            if frozen[0] or received_at >= stop:
+        local_total = 0
+        local_measured = 0
+        try:
+            while time.perf_counter() < stop:
+                try:
+                    with op.open(urllib.request.Request(url % size if '%d' in url else url, headers=UA),
+                                 timeout=min(timeout, max(0.001, stop - time.perf_counter()))) as r:
+                        read = getattr(r, 'read1', None) or r.read  # read1: return whatever arrived, do not wait for 256 KB
+                        while time.perf_counter() < stop:
+                            b = read(262144)
+                            received_at = time.perf_counter()
+                            if not b:
                                 break
-                            total[0] += len(b)
+                            if received_at >= stop:
+                                break
+                            n = len(b)
+                            local_total += n
                             if received_at >= warm_end:
-                                measured[0] += len(b)
-            except (OSError, http.client.HTTPException) as exc:
-                reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-                # socket.timeout is TimeoutError only from Python 3.10; Ubuntu 20.04 has 3.8
-                if time.perf_counter() >= stop and isinstance(reason, (TimeoutError, socket.timeout)):
-                    return
-                if retries and time.perf_counter() < stop:
-                    retries -= 1
+                                local_measured += n
+                except (OSError, http.client.HTTPException) as exc:
+                    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+                    # socket.timeout is TimeoutError only from Python 3.10; Ubuntu 20.04 has 3.8
+                    if time.perf_counter() >= stop and isinstance(reason, (TimeoutError, socket.timeout)):
+                        return
+                    if retries and time.perf_counter() < stop:
+                        retries -= 1
+                        with lock:
+                            retried[0] += 1
+                        if isinstance(exc, urllib.error.HTTPError):
+                            exc.close()
+                        time.sleep(0.2)
+                        continue
                     with lock:
-                        retried[0] += 1
-                    if isinstance(exc, urllib.error.HTTPError):
-                        exc.close()
-                    time.sleep(0.2)
-                    continue
+                        if not frozen[0]:
+                            _record_error(failures, 'download %dx' % streams, exc)
+                        elif isinstance(exc, urllib.error.HTTPError):
+                            exc.close()
+                    return
+        finally:
+            if local_total or local_measured:
                 with lock:
                     if not frozen[0]:
-                        _record_error(failures, 'download %dx' % streams, exc)
-                    elif isinstance(exc, urllib.error.HTTPError):
-                        exc.close()
-                return
+                        total[0] += local_total
+                        measured[0] += local_measured
 
     ts = [threading.Thread(target=one, daemon=True) for _ in range(streams)]
     for t in ts:
