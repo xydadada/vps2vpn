@@ -97,6 +97,24 @@ class PerfCachingTests(_Web):
         self.assertIn(('suffix', 'ok.example.invalid', 'direct'), rules.route_plan(s_bad))
         self.assertEqual(rules.custom_lists(s_bad, 'domain')['custom_direct'], ['ok.example.invalid'])
 
+    def test_broadly_covered_index_same_as_scanning_every_entry(self):
+        def old_broadly_covered(d, own, words):          # #435's version, which scanned every entry per name
+            entries = {e for key, _ in rules.CUSTOM_TARGET for e in own[key]}
+            if d in entries or any(e.endswith('.' + d) for e in entries):
+                return False
+            parts = d.split('.')
+            return (any('.'.join(parts[i:]) in entries for i in range(1, len(parts)))
+                    or any(w in d for key, _ in rules.CUSTOM_TARGET for w in words[key]))
+
+        s = db.settings()
+        s['custom_direct'] = ['cn', 'googleapis.cn', 'x.y.icbc.com.cn', 'a..b', '.lead.example', 'keyword:stripe']
+        s['custom_proxy'] = ['com', 'google.cn', 'cdn.cloudflare.net']
+        s['custom_block'] = ['getui.com', 'deep.sub.umeng.com', 'b']
+        own, words = rules.custom_lists(s), rules.custom_lists(s, 'keyword')
+        names = [d for d, _ in rules.safety_exceptions(s)] + ['b', 'lead.example', 'y.icbc.com.cn', 'cn', 'com']
+        for d in names:
+            self.assertEqual(rules.broadly_covered(d, own, words), old_broadly_covered(d, own, words), d)
+
     def test_config_version_cache_follows_every_account_column(self):
         u = db.user(db.add_user('carol', 5))
         s = db.settings()

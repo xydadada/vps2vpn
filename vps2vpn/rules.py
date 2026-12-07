@@ -221,11 +221,23 @@ def safety_exceptions(s):
     return out
 
 
-def broadly_covered(d, own, words):
+@functools.lru_cache(maxsize=8)
+def _coverage(domains):
+    """(every domain entry, every name some entry lies under) for the owner's domain lists: built once per version
+    of the lists, so checking the built-in exceptions against thousands of entries is a set lookup each."""
+    entries = frozenset(e for key_entries in domains for e in key_entries)
+    parents = set()
+    for e in entries:
+        parts = e.split('.')
+        parents.update('.'.join(parts[i:]) for i in range(1, len(parts)))
+    return entries, frozenset(parents)
+
+
+def broadly_covered(d, own, words, coverage=None):
     """True when an owner's entry covers d only as part of something larger (a parent domain or a keyword)
     and no entry names d or a name under it."""
-    entries = {e for key, _ in CUSTOM_TARGET for e in own[key]}
-    if d in entries or any(e.endswith('.' + d) for e in entries):
+    entries, parents = coverage or _coverage(tuple(tuple(own[key]) for key, _ in CUSTOM_TARGET))
+    if d in entries or d in parents:
         return False
     parts = d.split('.')
     return (any('.'.join(parts[i:]) in entries for i in range(1, len(parts)))
@@ -246,8 +258,10 @@ def route_plan(s):
     # A broad entry of the owner's (a whole top-level domain like "cn", a parent domain, a keyword) does not
     # swallow the built-in exceptions under it: services.googleapis.cn still goes through the proxy when the
     # direct list says "cn" (#426). An entry that names the exception itself, or a name under it, still wins.
+    split = _custom_split(s)['domain']
+    coverage = _coverage(tuple(split[key] for key, _ in CUSTOM_TARGET))
     for d, to in safety_exceptions(s):
-        if broadly_covered(d, own, words):
+        if broadly_covered(d, own, words, coverage):
             seen.add(d)
             plan.append(('suffix', d, to))
     # The owner's own lists come first: block, then direct, then proxy (a domain in two lists: first wins).
