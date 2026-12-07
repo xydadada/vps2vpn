@@ -35,7 +35,7 @@ import urllib.parse
 
 from . import (VERSION, abuse, aicheck, certs, clock, cluster, cores, db, devices, doctor, feedback, jobs, members,
                monitor, nodestatus, notify, paths, qr, rules, secure, shaper, subscription, system, upgrade,
-               upgradeall, joining)
+               upgradeall, joining, moving)
 
 SETUP_TOKEN_FILE = paths.ETC + '/setup-token'
 _fails = {}                    # rate-limit bucket -> [monotonic timestamps] of failed attempts
@@ -986,6 +986,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.query = dict(urllib.parse.parse_qsl(url.query))
             s = db.settings()
             self._s = s
+            if method == 'GET' and (re.match(r'/(?:s|sub|import)/[A-Za-z0-9_-]{16,64}', path) or (
+                    s['member_path'] and (path == '/' + s['member_path'] or path.startswith('/' + s['member_path'] + '/')))):
+                loc = moving.redirect(s, path, url.query, self.secure_ok())
+                if loc:              # moved to a new main server without a domain: the apps follow this
+                    return self.send(302, '', headers={'Location': loc, 'Cache-Control': 'no-store'})
             m = re.fullmatch(r'/s/([A-Za-z0-9_-]{16,64})(?:/(qr\.svg))?', path)
             if m and method == 'GET':
                 return self.subscription(s, m.group(1), m.group(2))
@@ -1224,6 +1229,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except ValueError as e:      # a damaged account list is refused whole, nothing is changed
                 return self.json({'error': 'sync refused: %s' % str(e)[:200]}, 400)
             return self.json(res, 409 if res.get('conflict') else 200)
+        if api in ('move-export', 'move-done'):
+            # the new main server installed with this one's move ticket (moving.py, #462)
+            if method != 'POST':
+                return self.json({'error': 'POST only'}, 405)
+            if not s['setup_done']:
+                return self.json({'error': 'nothing to move'}, 404)
+            if self.rate_limited('move'):
+                return self.json({'error': 'too many attempts, wait 10 minutes'}, 429)
+            d = self.body_json(1 << 12)
+            try:
+                if api == 'move-done':
+                    to = moving.finish(d.get('t'))
+                    jobs.log('moved to the new main server %s: this one no longer syncs or alerts' % to)
+                    self._release_attempt()
+                    return self.json({'ok': True})
+                data = moving.export(d.get('t'), d.get('host'), self.client_ip())
+            except PermissionError as e:
+                self._record_fail()
+                time.sleep(0.5)
+                return self.json({'error': str(e)}, 403)
+            except ValueError as e:
+                self._release_attempt()
+                return self.json({'error': str(e)[:200]}, 500)
+            self._release_attempt()
+            jobs.log('the backup was handed to the new main server')
+            return self.json(data)
         if api == 'node-join':
             # a new server installed with this server's one-command invitation (joining.py, #461)
             if method != 'POST':
@@ -1327,6 +1358,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'abuse': (('GET', 'POST'), self.api_abuse),
             'servers': (('GET', 'POST'), self.api_servers),
             'server-invite': (('POST',), self.api_server_invite),
+            'move': (('GET', 'POST'), self.api_move),
             'feedback': (('GET',), lambda method, s: self.json({'on': feedback.on(s), 'items': feedback.admin_list()})),
             'node-status': (('GET', 'POST'), self.api_node_status),
             'node-key': (('POST',), self.api_node_key),
@@ -1744,7 +1776,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'server_month': {k: v for k, v in (s['server_month'] or {}).items() if not k.startswith('last_')},
             'renew_days': jobs.renew_days_left(s), 'line_trouble': self.trouble_view(s),
             'client': {'found': client_files(), 'dir': paths.CLIENT},
-            'shaper': shaper.status(), 'upgrade': upgrade_view(s),
+            'shaper': shaper.status(), 'upgrade': upgrade_view(s), 'moved': moving.view()['moved'],
         })
 
     def trouble_view(self, s):
@@ -2178,6 +2210,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
         code, cmd, exp = joining.make_invite(s, self.base_url(s), str(self.body_json().get('name') or ''))
         jobs.log('one-command invitation made for a new server (valid 24 hours, once)')
         return self.json({'ok': True, 'command': cmd, 'expires': exp})
+
+    def api_move(self, method, s):
+        """Moving the main server (moving.py). GET: state; POST {action: 'ticket'} (the admin password again: the
+        ticket hands over every key) or {action: 'undo'}."""
+        if method == 'GET':
+            return self.json(moving.view())
+        d = self.body_json()
+        if d.get('action') == 'undo':
+            moving.undo()
+            jobs.log('the move was undone: this server syncs and alerts again')
+            cluster.sync_soon()
+            return self.json(moving.view())
+        if d.get('action') != 'ticket':
+            return self.json({'error': 'action: ticket or undo'}, 400)
+        if self._password_again(s, str(d.get('password', ''))):
+            return None
+        code, cmd, exp = moving.make_ticket(s, self.base_url(s))
+        jobs.log('move ticket made (valid 2 hours, once)')
+        return self.json(dict(moving.view(), command=cmd, expires=exp))
 
     def api_node_status(self, method, s):
         """Maintenance / congested per server (docs/phase2-api.md section 3). POST {id, state, note, until_local}."""
@@ -2889,25 +2940,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self._password_again(s, urllib.parse.unquote(self.headers.get('X-V2V-Password', ''), errors='replace')):
             return None
         try:
-            body = self.body_json(limit=db.BACKUP_MAX)
-            with cores.replacing_accounts(s), cluster.restoring():
-                db.import_all(body)
+            restore_data(self.body_json(limit=db.BACKUP_MAX), s)
         except (ValueError, KeyError, TypeError, sqlite3.Error) as e:
             return self.json({'error': 'restore failed: %s' % e}, 400)
-        db.end_all_sessions()
-        db.end_all_member_sessions()
-        db.ensure_secrets()    # a backup without some keys (older, or made by hand) gets them now, not at restart
-        certs.ensure_self_signed_saved()    # reads the address under the address lock (#163)
-        # Restoring is how an owner moves to a new server: the backup's line ports (a moved Reality / TUIC port,
-        # the hop range) must be let through this server's firewall too, not only at the next settings save
-        system.open_firewall(db.settings())
-        # the restored "tune network" setting, applied: otherwise the panel shows it on (or off) while the
-        # server's sysctl/BBR stay as they were until it is switched twice
-        tune = system.tune_network(db.settings()['tune_network'])
-        if tune and tune.startswith('partial'):
-            jobs.log('network tuning %s' % tune)
-        apply_async(force=True)
         return self.json({'ok': True}, headers={'Set-Cookie': self.session_cookie(db.new_session())})
+
+
+def restore_data(body, s=None):
+    """Replace everything with backup `body` (the panel's "Restore", and moving.py's one-step move).
+    Raises ValueError (and the others api_restore catches) when the backup is refused; nothing is changed then."""
+    s = s or db.settings()
+    with cores.replacing_accounts(s), cluster.restoring():
+        db.import_all(body)
+    db.end_all_sessions()
+    db.end_all_member_sessions()
+    db.ensure_secrets()    # a backup without some keys (older, or made by hand) gets them now, not at restart
+    certs.ensure_self_signed_saved()    # reads the address under the address lock (#163)
+    # Restoring is how an owner moves to a new server: the backup's line ports (a moved Reality / TUIC port,
+    # the hop range) must be let through this server's firewall too, not only at the next settings save
+    system.open_firewall(db.settings())
+    # the restored "tune network" setting, applied: otherwise the panel shows it on (or off) while the
+    # server's sysctl/BBR stay as they were until it is switched twice
+    tune = system.tune_network(db.settings()['tune_network'])
+    if tune and tune.startswith('partial'):
+        jobs.log('network tuning %s' % tune)
+    apply_async(force=True)
 
 
 _DUMMY = []

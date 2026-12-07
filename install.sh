@@ -1029,6 +1029,23 @@ join_main() {  # V2V_JOIN (the main server's one-command invitation): finish set
   return 1
 }
 
+move_from() {  # V2V_MOVE (the old main server's move ticket): copy everything from it; 0 = result printed
+  case "$V2V_MOVE" in
+    v2vm1.*) ;;
+    *) warn "V2V_MOVE is not a vps2vpn move ticket (it starts with v2vm1.); ignored"; return 1 ;;
+  esac
+  if ! grep -q 'move-from' "$LIB/app/vps2vpn/__main__.py" 2>/dev/null; then
+    warn "this vps2vpn release cannot move by itself yet: download a backup on the old panel and restore it here"
+    return 1
+  fi
+  echo
+  if (cd / && PYTHONPATH="$LIB/app" "$PY" -m vps2vpn move-from "$V2V_MOVE"); then
+    return 0
+  fi
+  warn "the move did not finish (see above); this server itself is installed"
+  return 1
+}
+
 do_install() {
   local port="" activation=""
   if [ -n "${V2V_PANEL_PORT:-}" ]; then check_panel_port "$V2V_PANEL_PORT"; port="--port $V2V_PANEL_PORT"; fi
@@ -1078,6 +1095,9 @@ do_install() {
     fi
     PYTHONPATH="$LIB/app" "$PY" -m vps2vpn apply "${restart_how[@]}" >/dev/null 2>&1 \
       || warn "panel is active, but core configuration apply failed; run vps2vpn doctor"
+  fi
+  if [ -n "${V2V_MOVE:-}" ] && [ "${V2V_AUTO:-}" != 1 ] && move_from; then
+    return 0                       # it printed its own result
   fi
   if [ -n "${V2V_JOIN:-}" ] && [ "${V2V_AUTO:-}" != 1 ] && join_main; then
     return 0                       # it printed its own result: joined, or what is left to open

@@ -13,7 +13,7 @@ import threading
 import time
 import traceback
 
-from . import abuse, aicheck, certs, clientsync, clock, cluster, cores, db, members, monitor, notify, paths, rules, shaper, system, upgrade, upgradeall, joining
+from . import abuse, aicheck, certs, clientsync, clock, cluster, cores, db, members, monitor, notify, paths, rules, shaper, system, upgrade, upgradeall, joining, moving
 
 LOG = []          # recent events shown in the panel
 _log_lock = threading.Lock()
@@ -1189,8 +1189,14 @@ class Scheduler:
 
     def tick(self):
         s = db.settings()
+        if paths.LIVE and moving.pending() and self.due('move-here', 15):
+            # installed with the old main server's move ticket (before setup: the backup brings it)
+            self.in_background('move-here', moving.step, log)
         if not s['setup_done']:
             return
+        if paths.LIVE and s.get('domain') and self.due('move-dns', 300) and moving.awaiting_dns(s):
+            self.cert_backoff_until = 0.0          # the DNS points here now: ask for the certificate at once
+            self.last.pop('cert', None)
         changed = False
         if self.due('collect', COLLECT_EVERY):
             # Often, and cheap (one counter read per core): less is lost if a core dies, and quotas cut in sooner.

@@ -147,8 +147,9 @@ def parse(code):
     return {'url': d['u'].rstrip('/'), 'token': d['t'], 'pin': pin.lower(), 'exp': exp, 'name': _clean_name(d.get('n'))}
 
 
-def _post(url, pin, body, timeout=40):
-    """POST JSON to the main server; with a pin, its certificate must be exactly that one."""
+def _post(url, pin, body, timeout=40, api='node-join', limit=1 << 16):
+    """POST JSON to <url>/api/<api> (the main server's panel); with a pin, its certificate must be exactly that
+    one. Returns (status, answer dict)."""
     u = urllib.parse.urlsplit(url)
     if pin:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -161,10 +162,12 @@ def _post(url, pin, body, timeout=40):
         conn.connect()
         if pin and hashlib.sha256(conn.sock.getpeercert(True)).hexdigest() != pin:
             raise ValueError('the main server answered with another certificate; not sending anything')
-        conn.request('POST', u.path + '/api/node-join', json.dumps(body),
+        conn.request('POST', u.path + '/api/' + api, json.dumps(body),
                      {'Content-Type': 'application/json', 'X-V2V': '1', 'User-Agent': 'vps2vpn-join'})
         r = conn.getresponse()
-        data = r.read(1 << 16)
+        data = r.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError('the answer is larger than expected')
     finally:
         conn.close()
     try:
