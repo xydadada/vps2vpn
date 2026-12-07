@@ -477,3 +477,28 @@ textarea.mono{font:12.5px/1.7 var(--mono)}
 @media(max-width:860px){.boot-sk-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(prefers-reduced-motion:reduce){.skeleton{animation:none}}
 
+/* ---------- visual comfort & micro-interaction polish ---------- */
+:root{--bg-dot:rgba(20,30,40,.045);--shadow-hover:0 2px 0 rgba(17,24,32,.04),0 18px 40px -20px rgba(17,24,32,.26)}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg-dot:rgba(255,255,255,.032);--shadow-hover:0 1px 0 rgba(255,255,255,.05) inset,0 24px 48px -26px rgba(0,0,0,.9)}}
+:root[data-theme=dark]{--bg-dot:rgba(255,255,255,.032);--shadow-hover:0 1px 0 rgba(255,255,255,.05) inset,0 24px 48px -26px rgba(0,0,0,.9)}
+.btn{transition:background .15s,border-color .15s,color .15s,box-shadow .15s,transform .1s}
+.btn.primary{box-shadow:0 6px 16px -8px color-mix(in srgb,var(--accent) 65%,transparent)}
+.btn.primary:hover{box-shadow:0 10px 22px -10px color-mix(in srgb,var(--accent) 75%,transparent)}
+.filter-chip,.seg button,.nav-item,.sub-link,.site{transition:background .15s,border-color .15s,color .15s,box-shadow .15s}
+.filter-chip:hover:not([aria-pressed=true]){border-color:var(--muted);background:var(--panel-2)}
+.kpi:hover,.node-card:hover,.site:hover{border-color:var(--line-2);box-shadow:var(--shadow-hover)}
+.sub-link:hover{border-color:var(--line-2);background:var(--panel)}
+.acct-head{background:color-mix(in srgb,var(--panel-2) 65%,transparent);border-radius:var(--r) var(--r) 0 0}
+.acct-row:focus-visible,.top-row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.top-row{border-radius:10px;padding:9px 8px;margin:0 -8px;transition:background .12s}
+.top-row:hover{background:var(--panel-2)}
+.bar{height:7px;border-radius:999px}
+.bar>i{border-radius:999px}
+.tip{font-variant-numeric:tabular-nums;border:1px solid color-mix(in srgb,var(--bg) 14%,transparent);backdrop-filter:blur(8px)}
+.side,.tabbar,.save-bar{backdrop-filter:blur(16px) saturate(1.35);-webkit-backdrop-filter:blur(16px) saturate(1.35)}
+.m-hero .panel-b{background:radial-gradient(520px 220px at 8% 0%,color-mix(in srgb,var(--down) 13%,transparent),transparent 70%),radial-gradient(420px 200px at 94% 12%,color-mix(in srgb,var(--accent) 7%,transparent),transparent 70%),var(--panel)}
+.m-stats>div{background:color-mix(in srgb,var(--panel-2) 78%,transparent);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.m-qr .qr{border:1px solid var(--line);box-shadow:0 10px 26px -18px rgba(17,24,32,.35)}
+.num,.kpi-v .num,.big,.mini-stats div b,.use-top b,.use-top span,.rates{font-variant-numeric:tabular-nums}
+
+

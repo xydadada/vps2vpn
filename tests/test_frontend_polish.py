@@ -206,8 +206,117 @@ const fmt = {ago: () => '1m'};
         self.assertNotIn(':root:not([data-theme=light]) .btn.danger', css)
         for token in ('.btn.soft{', '.btn.danger:hover{', 'a.btn:hover{text-decoration:none}',
                       'align-items:start', 'scrollbar-width:thin', '.creds.masked{',
-                      '.mob-exp{', '.boot-sk{', '@media(prefers-reduced-motion:reduce)'):
+                      '.mob-exp{', '.boot-sk{', '@media(prefers-reduced-motion:reduce)',
+                      '--shadow-hover:', '.m-stats>div{', '.acct-row:focus-visible'):
             self.assertIn(token, css, token)
+
+    @unittest.skipUnless(shutil.which('node'), 'needs Node.js')
+    def test_ambient_waves_daybars_skip_and_home_zero_churn(self):
+        kit = _read('kit.js')
+        app = _read('app.js')
+        mem = _read('member.js')
+        self.assertNotIn("matchMedia('(prefers-reduced-motion: reduce)')", app)
+        self.assertNotIn("matchMedia('(prefers-reduced-motion: reduce)')", mem)
+
+        sec_canvas = kit[kit.index('function measureCanvas('):kit.index('/* Server clock estimate')]
+        sec_charts = kit[kit.index('/* Server clock estimate'):kit.index('/* Progress ring')]
+        sec_home = app[app.index('function updateHome('):app.index('async function changePort(')]
+        script = r'''
+const assert = require('node:assert/strict');
+let rmMatch = false, mmCalls = 0, waveDraws = 0;
+const noop = () => {};
+const fakeCtx = {
+  setTransform: noop, clearRect: () => { waveDraws++; }, save: noop, restore: noop, rect: noop, clip: noop,
+  beginPath: noop, closePath: noop, moveTo: noop, lineTo: noop, arc: noop, stroke: noop,
+  fill: noop, quadraticCurveTo: noop, bezierCurveTo: noop,
+  measureText: s => ({width: s.length * 6}), setLineDash: noop, fillText: noop,
+  createLinearGradient: () => ({addColorStop: noop}),
+  createRadialGradient: () => ({addColorStop: noop})
+};
+global.window = {
+  devicePixelRatio: 1,
+  matchMedia: q => { mmCalls++; return {get matches() { return q.includes('reduce') ? rmMatch : false; }}; },
+  addEventListener: noop
+};
+global.document = {hidden: false, querySelectorAll: () => [], addEventListener: noop};
+global.ResizeObserver = class { observe() {} disconnect() {} };
+function mkEl(tag) {
+  return {
+    tag, dataset: {}, childElementCount: 0, textContent: '', replaceCount: 0,
+    classList: {add: noop, remove: noop, toggle: noop},
+    append() {}, addEventListener: noop, getContext: () => fakeCtx,
+    getBoundingClientRect: () => ({width: 320, height: 160}),
+    replaceChildren(...kids) { this.replaceCount++; this.childElementCount = kids.length; }
+  };
+}
+const h = (tag, props, ...kids) => Object.assign(mkEl(tag), props || {}, {kids});
+const alpha = c => c;
+const fmt = {mbps: v => (v == null ? '—' : v.toFixed(1)), bytes: v => Math.round(v) + ' B'};
+const KT = {now: 'now', min_ago: 'm', locale: 'en-US', no_usage: 'none', total: 'Total'};
+const KT_ZH = {};
+const Palette = {v: {line: '#ccc', muted: '#888', down: '#0b9e86', up: '#d4860f', text: '#111'}, mono: 'mono'};
+const Ticker = {items: new Set(), add(o) { this.items.add(o); }, remove(o) { this.items.delete(o); }, start: noop, dirtyAll: noop};
+const placeTip = noop;
+''' + sec_canvas + '\n' + sec_charts + r'''
+// 1. drawAmbientWaves throttles to ~24fps, reuses point buffer, and stops on reduced-motion
+const wcv = mkEl('canvas');
+assert.equal(drawAmbientWaves(wcv, 0, [['#ff6b4a', .6], ['#3fe0c5', .8]], 2), true);
+assert.equal(waveDraws, 1);
+const ptsRef = wcv._wave.pts;
+assert.equal(drawAmbientWaves(wcv, 16, [['#ff6b4a', .6], ['#3fe0c5', .8]], 2), true);
+assert.equal(waveDraws, 1, '16ms frame skipped by 42ms throttle');
+assert.equal(drawAmbientWaves(wcv, 50, [['#ff6b4a', .6], ['#3fe0c5', .8]], 2), true);
+assert.equal(waveDraws, 2);
+assert.strictEqual(wcv._wave.pts, ptsRef, 'wave points buffer reused across frames');
+rmMatch = true;
+assert.equal(drawAmbientWaves(wcv, 100, [['#ff6b4a', .6]], 1), false);
+assert.ok(mmCalls <= 1, 'matchMedia queried at most once');
+
+// 2. DayBars.set skips animation reset when given identical rows + days
+const dbars = new DayBars(mkEl('div'));
+dbars.set([{day: '2026-12-06', upload: 10, download: 20}], ['2026-12-05', '2026-12-06']);
+const firstT0 = dbars.t0;
+dbars.dirty = false;
+dbars.set([{day: '2026-12-06', upload: 10, download: 20}], ['2026-12-05', '2026-12-06']);
+assert.equal(dbars.t0, firstT0);
+assert.equal(dbars.dirty, false, 'identical DayBars.set skips redundant redraw');
+
+// 3. updateHome() skips DOM rebuilds on unchanged 5-second polls
+const dom = {};
+for (const id of ['kDownS', 'kOnlineU', 'kOnlineS', 'kMonthU', 'kMonthS', 'kMemS', 'svcList', 'alerts']) dom[id] = mkEl('div');
+const $ = id => dom[id] || null;
+const GB = 1073741824;
+let L = 'en';
+const t = k => (typeof k === 'string' ? k : String(k));
+const tn = k => k;
+const icon = () => ({}), chip = (k, x) => ({k, x}), dur = s => s + 's', last30 = () => ['2026-12-06'], loadSys = noop, go = noop;
+const S = {
+  days: [{day: '2026-12-06', up: 100, down: 200}], daysToday: '2026-12-06',
+  charts: {
+    live: {push: noop}, days: {set: noop},
+    tw: {down: {set: noop}, online: {set: noop}, month: {set: noop}, mem: {set: noop}}
+  },
+  data: {
+    online: 2, pending_requests: 0, open_feedback: 0, line_trouble: [], renew_days: 30, upgrade: {},
+    users: [{id: 1, enabled: 1}, {id: 2, enabled: 0, disabled_reason: 'quota'}],
+    health: {time: 1000, tx_rate: 125000, rx_rate: 62500, mem_total: 1000, mem_used: 300, load: 0.25, cpus: 1, uptime: 3600, bbr: true, kernel: '6.8'},
+    settings: {reality_enabled: true, reality_port: 443, reality_target: 'example.com', hy2_enabled: true, hy2_port: 8443, hy2_hop: false, tuic_enabled: true, tuic_port: 8444, public_host: '198.51.100.1', server_cap_gb: 0},
+    services: {xray: true, hysteria: true, tuic: true},
+    cert: {trusted: true, names: ['198.51.100.1']}
+  }
+};
+''' + sec_home + r'''
+updateHome();
+for (const id of ['kDownS', 'kOnlineS', 'kMonthS', 'kMemS', 'svcList', 'alerts']) assert.equal(dom[id].replaceCount, 1, id + ' built once');
+for (let i = 0; i < 20; i++) updateHome();
+for (const id of ['kDownS', 'kOnlineS', 'kMonthS', 'kMemS', 'svcList', 'alerts']) assert.equal(dom[id].replaceCount, 1, id + ' skipped 20 identical polls');
+S.data.services.xray = false;
+updateHome();
+assert.equal(dom.svcList.replaceCount, 2, 'service change rebuilds svcList');
+assert.equal(dom.alerts.replaceCount, 2, 'service outage rebuilds alerts');
+'''
+        res = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=15)
+        self.assertEqual(res.returncode, 0, res.stderr)
 
 
 if __name__ == '__main__':
