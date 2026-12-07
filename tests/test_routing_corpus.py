@@ -3,6 +3,7 @@
 The built-in rule lists are not in CI, so small stand-ins play them (FAKE_SETS: the names each list would hold,
 as suffixes or keywords). Each format's rules are read the way its app reads them, first match wins, and every
 name must go the same way in Clash, sing-box and Shadowrocket, and where the corpus expects."""
+import re
 import unittest
 
 from tests.test_053_subs import _SubBase, _mk
@@ -57,8 +58,22 @@ def _canon(s):
     return m
 
 
-def clash_target(conf, name, canon):
+QUIC_PROXIED = ('proxy', 'ai', 'final')
+_SUB = re.compile(r'\((DOMAIN-SUFFIX|DOMAIN-KEYWORD|RULE-SET|IP-CIDR6?),([^,()]+)')
+
+
+def clash_target(conf, name, canon, quic=False):
+    """Where a connection to name goes; quic: a UDP packet to port 443."""
     for line in conf['rules']:
+        if line.startswith('AND,('):
+            assert line.startswith('AND,((NETWORK,UDP),(DST-PORT,443)') and line.endswith(',REJECT'), line
+            subs = _SUB.findall(line)
+            if quic and (not subs or any(
+                    (k == 'DOMAIN-SUFFIX' and _suffix(name, v)) or (k == 'DOMAIN-KEYWORD' and v in name)
+                    or (k == 'RULE-SET' and conf['rule-providers'][v]['behavior'] == 'domain' and _in_set(name, v))
+                    for k, v in subs)):
+                return 'reject'
+            continue
         kind, value, target = (line.split(',') + ['', ''])[:3]
         if kind == 'MATCH':
             return canon[value]
@@ -71,11 +86,17 @@ def clash_target(conf, name, canon):
     return None
 
 
-def singbox_target(conf, name, canon):
+def singbox_target(conf, name, canon, quic=False):
     tags = {o['tag'] for o in conf['outbounds']}
     for r in conf['route']['rules']:
         if 'action' in r and r['action'] != 'reject':
             continue                                    # sniff, hijack-dns, resolve
+        if 'network' in r:
+            assert r['network'] == ['udp'] and r['port'] == [443] and r['action'] == 'reject', r
+            if not quic:
+                continue
+            if set(r) == {'network', 'port', 'action'}:
+                return 'reject'
         hit = (any(_suffix(name, d) for d in r.get('domain_suffix', ()))
                or any(w in name for w in r.get('domain_keyword', ()))
                or ('rule_set' in r and _in_set(name, r['rule_set'])))
@@ -115,6 +136,10 @@ class RoutingCorpus(_SubBase):
             got = (clash_target(confs[0], name, canon), singbox_target(confs[1], name, canon),
                    shadowrocket_target(confs[2], name, canon))
             self.assertEqual(got, (want,) * 3, name)
+            # QUIC (#426 item 8): refused where the connection would go through the proxy, unless switched off
+            quic = 'reject' if want in QUIC_PROXIED and s.get('block_quic', True) else want
+            got = (clash_target(confs[0], name, canon, quic=True), singbox_target(confs[1], name, canon, quic=True))
+            self.assertEqual(got, (quic,) * 2, name + ' (QUIC)')
 
     def test_defaults(self):
         db.set_settings(hy2_enabled=True, reality_enabled=True)
@@ -146,6 +171,24 @@ class RoutingCorpus(_SubBase):
                      'js.stripe.com': 'proxy', 'api.statsig.com': 'final', 'api.segment.io': 'final',
                      'o1.ingest.sentry.io': 'final', 'msg.umeng.com': 'final', 'alog.umeng.com': 'final'})
         self.check(db.settings(), want)
+
+    def test_quic_allowed(self):
+        db.set_settings(hy2_enabled=True, reality_enabled=True, block_quic=False)
+        s = db.settings()
+        self.check(s, CORPUS)
+        u = _mk('corpus2', 10)
+        self.assertFalse([r for r in subscription.clash(s, u, BASE)['rules'] if r.startswith('AND')])
+        self.assertFalse([r for r in subscription.singbox(s, u, BASE)['route']['rules'] if 'network' in r])
+
+    def test_quic_rules_are_few(self):
+        db.set_settings(hy2_enabled=True, reality_enabled=True)
+        s = db.settings()
+        u = _mk('corpus3', 10)
+        quic = [r for r in subscription.clash(s, u, BASE)['rules'] if r.startswith('AND')]
+        self.assertLessEqual(len(quic), 6, quic)          # one per run of proxied rules, not one per rule
+        self.assertEqual(quic[-1], 'AND,((NETWORK,UDP),(DST-PORT,443)),REJECT')
+        sb = subscription.singbox(s, u, BASE)['route']['rules']
+        self.assertEqual(sb[-1], {'network': ['udp'], 'port': [443], 'action': 'reject'})
 
 
 if __name__ == '__main__':

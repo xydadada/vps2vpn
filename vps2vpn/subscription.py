@@ -499,6 +499,56 @@ HY2_CLIENT_WINDOWS = {
 }
 
 
+# QUIC (HTTP/3, UDP 443) to a site the proxy carries is refused, so the browser or app uses TCP at once (#426
+# item 8). Measured 2026-12-07 (150 ms round trip, 30 Mbit/s, the app's mihomo, Xray and Hysteria 2 servers): through
+# Reality a 10 MB download took 3.9 s over TCP and 11 s over QUIC with no loss, 4.6 s and 27 s at 3 % loss; a page
+# of 30 objects 1.7 / 1.9 s and 2.7 / 4.4 s. Through Hysteria 2 the page took 0.9 s over TCP and 1.4 s over QUIC, and
+# 1.0 s and 14 s at 1 % loss. Over TCP only the short hop from the server to the site starts slowly and sees the
+# site's losses; the long hop rides the line's own warm connection. QUIC runs end to end across the long hop, and
+# inside a TCP line it is held up by every retransmission. Sites reached directly keep QUIC. Setting block_quic.
+QUIC_PROXIED = ('proxy', 'ai', 'final')
+
+
+def quic_runs(plan):
+    """{index of a run's first entry: the run's (kind, value) entries} for each run of consecutive route_plan
+    entries that send a connection through the proxy. Refusing QUIC to everything in a run just before it gives
+    each name the same answer as the first match would: a blocked name in a run is refused either way."""
+    runs, cur = {}, None
+    for i, (kind, value, to) in enumerate(plan):
+        if to in QUIC_PROXIED:
+            if cur is None:
+                cur = runs[i] = []
+            cur.append((kind, value))
+        elif to != 'reject' or cur is None:
+            cur = None
+    return runs
+
+
+def _clash_match(kind, value):
+    """One route_plan match as a sub-rule of a Clash logic rule (no target)."""
+    if kind == 'set':
+        nr = rules.mrs_behavior(value) == 'ipcidr' and value != 'cn-ip'
+        return 'RULE-SET,%s%s' % (value, ',no-resolve' if nr else '')
+    if kind == 'custom':
+        return 'RULE-SET,%s' % rules.custom_name(value)
+    if kind == 'custom-ip':
+        return 'RULE-SET,%s,no-resolve' % rules.custom_name(value, ip=True)
+    if kind == 'keyword':
+        return 'DOMAIN-KEYWORD,%s' % value
+    if kind == 'cidr':
+        return '%s,%s,no-resolve' % (rules.cidr_rule(value), value)
+    return 'DOMAIN-SUFFIX,%s' % value
+
+
+def _clash_quic_rule(run):
+    quic = '(NETWORK,UDP),(DST-PORT,443)'
+    if any(kind == 'final' for kind, _ in run):
+        return 'AND,(%s),REJECT' % quic
+    subs = ['(%s)' % _clash_match(kind, value) for kind, value in run]
+    which = subs[0] if len(subs) == 1 else '(OR,(%s))' % ','.join(subs)
+    return 'AND,(%s,%s),REJECT' % (quic, which)
+
+
 def clash(s, u, base_url, _tls=None):
     g = names(s)
     proxies = []
@@ -573,7 +623,11 @@ def clash(s, u, base_url, _tls=None):
     target = {'proxy': g['proxy'], 'direct': 'DIRECT', 'reject': 'REJECT', 'ai': g['ai'], 'cn': g['cn'],
               'final': g['final']}
     providers, rule_lines = {}, []
-    for kind, value, to in rules.route_plan(s):
+    plan = rules.route_plan(s)
+    quic = quic_runs(plan) if s.get('block_quic', True) else {}
+    for i, (kind, value, to) in enumerate(plan):
+        if i in quic:
+            rule_lines.append(_clash_quic_rule(quic[i]))
         t = target[to]
         if kind == 'set':
             providers[value] = {'type': 'http', 'behavior': rules.mrs_behavior(value), 'format': 'mrs',
@@ -874,7 +928,11 @@ def singbox(s, u, base_url):
     route_rules = [{'action': 'sniff'}, {'protocol': 'dns', 'action': 'hijack-dns'},
                    {'ip_is_private': True, 'outbound': 'direct'}]
     rule_sets, final = [], g['final']
-    for kind, value, to in rules.route_plan(s):
+    plan = rules.route_plan(s)
+    quic = quic_runs(plan) if s.get('block_quic', True) else {}
+    for i, (kind, value, to) in enumerate(plan):
+        if i in quic:
+            route_rules += _singbox_quic_rules(quic[i])
         if kind == 'final':
             final = target[to]
             continue
@@ -887,30 +945,17 @@ def singbox(s, u, base_url):
             rule_sets.append({'type': 'remote', 'tag': rules.custom_name(value), 'format': 'source',
                               'url': base_url + rules.custom_path(s, value, 'singbox'), 'download_detour': 'direct',
                               'update_interval': '1d'})
-            rule = {'rule_set': rules.custom_name(value)}
         elif kind == 'custom-ip':
             rule_sets.append({'type': 'remote', 'tag': rules.custom_name(value, ip=True), 'format': 'source',
                               'url': base_url + rules.custom_path(s, value, 'singbox', ip=True),
                               'download_detour': 'direct', 'update_interval': '1d'})
-            rule = {'rule_set': rules.custom_name(value, ip=True)}
-        elif kind == 'keyword':
-            rule = {'domain_keyword': [value]}
-        elif kind == 'cidr':
-            rule = {'ip_cidr': [value]}
-        else:
-            rule = {'rule_set': value} if kind == 'set' else {'domain_suffix': [value]}
+        rule = _singbox_match(kind, value)
         if to == 'reject':
             rule['action'] = 'reject'
         else:
             rule['outbound'] = target[to]
-        last = route_rules[-1]
-        if (kind in ('suffix', 'cidr') and set(rule) == set(last) and len(rule) == 2
-                and all(last[k] == rule[k] for k in ('action', 'outbound') if k in rule)):
-            # a run of names (or address blocks) going to the same place is one rule: same first match, fewer rules
-            field = 'domain_suffix' if kind == 'suffix' else 'ip_cidr'
-            last[field] = last[field] + rule[field]
-            continue
-        route_rules.append(rule)
+        if not _singbox_merge(route_rules, rule):
+            route_rules.append(rule)
         if kind == 'set':
             rule_sets.append({'type': 'remote', 'tag': value, 'format': 'binary',
                               'url': '%s/rules/%s.srs' % (base_url, value), 'download_detour': 'direct',
@@ -963,6 +1008,44 @@ def singbox(s, u, base_url):
         # the fake addresses an app may still hold survive a restart of the app
         'experimental': {'cache_file': {'enabled': True, 'store_fakeip': True}},
     }
+
+
+def _singbox_match(kind, value):
+    if kind == 'custom':
+        return {'rule_set': rules.custom_name(value)}
+    if kind == 'custom-ip':
+        return {'rule_set': rules.custom_name(value, ip=True)}
+    if kind == 'keyword':
+        return {'domain_keyword': [value]}
+    if kind == 'cidr':
+        return {'ip_cidr': [value]}
+    return {'rule_set': value} if kind == 'set' else {'domain_suffix': [value]}
+
+
+_SB_QUIC = {'network': ['udp'], 'port': [443], 'action': 'reject'}
+
+
+def _singbox_merge(route_rules, rule):
+    """A run of names (or address blocks) going to the same place is one rule: same first match, fewer rules."""
+    last = route_rules[-1]
+    for field in ('domain_suffix', 'ip_cidr'):
+        if field in rule and set(rule) == set(last) and all(last[k] == rule[k] for k in rule if k != field):
+            last[field] = last[field] + rule[field]
+            return True
+    return False
+
+
+def _singbox_quic_rules(run):
+    """Refuse QUIC to a run of proxied matches (see quic_runs); sing-box answers a refused UDP packet with ICMP
+    port unreachable, so the app moves to TCP at once."""
+    if any(kind == 'final' for kind, _ in run):
+        return [dict(_SB_QUIC)]
+    out = []
+    for kind, value in run:
+        rule = dict(_singbox_match(kind, value), **_SB_QUIC)
+        if not (out and _singbox_merge(out, rule)):
+            out.append(rule)
+    return out
 
 
 FAKEIP_SKIP = ['lan', 'local', 'localdomain', 'home.arpa', 'msftconnecttest.com', 'msftncsi.com']
