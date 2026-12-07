@@ -299,3 +299,22 @@ class Entrances(tu.Base):
         v = web.upgrade_view(tu.db.settings())
         self.assertTrue(v['all']['run']['ok'])
         json.dumps(v)
+
+
+class TelegramOneTap(tu.Base):
+    """#458 walk-through: Telegram pairing is one tap (t.me/<bot>?start=<code> sends "/start <code>")."""
+
+    def test_start_carries_the_code(self):
+        from vps2vpn import notify
+        code = 'ab' * 16
+        msg = {'text': '/start ' + code, 'chat': {'id': 42, 'type': 'private', 'first_name': 'Me'}, 'from': {'id': 42}}
+        self.assertEqual(notify._bind_message(msg), (code, '42', 'Me'))
+        self.assertIsNone(notify._bind_message(dict(msg, chat={'id': -5, 'type': 'group'})))
+        self.assertIsNone(notify._bind_message(dict(msg, text='/start')))
+
+    def test_bot_name(self):
+        from vps2vpn import notify
+        with mock.patch.object(notify, '_call', return_value={'ok': True, 'result': {'username': 'my_v2v_bot'}}):
+            self.assertEqual(notify.bot_name('1:x'), 'my_v2v_bot')
+        with mock.patch.object(notify, '_call', return_value={'ok': True, 'result': {'username': 'evil/../x'}}):
+            self.assertEqual(notify.bot_name('1:x'), '')

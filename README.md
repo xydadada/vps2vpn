@@ -251,8 +251,8 @@ bash "$(ls -d /var/lib/vps2vpn/upgrade-snapshots/*-v*/ | tail -1)restore.sh"   #
 **配对**（面板「体检与维护」→「Telegram 告警」）：
 
 1. 在 Telegram 找 @BotFather，发 `/newbot` 建一个机器人，把它给的 token 贴到面板里；
-2. 面板会显示一行 `/bind <配对码>` 命令，把这整行发到**你和机器人的私聊**（不要发到群组）；
-3. 点「连接」。
+2. 点「在 Telegram 中打开并配对」，Telegram 打开你的机器人后点「开始」（Start），面板自己连上。
+   （打不开 Telegram 链接的话：把面板上那行 `/bind <配对码>` 发到**你和机器人的私聊**，不要发到群组，再点「连接」。）
 
 只有发了这条配对命令的私聊会收到告警，机器人也只回复你本人。从 0.2.5 以前的版本升级上来、或从备份恢复后，要重新发一次 `/bind`，之前告警和备份会暂停（面板会提示）。
 
@@ -560,7 +560,7 @@ Deployer (Chinese UI): under 这台服务器怎么用 pick 加到 <first server>
 
 ### Telegram bot
 
-Health & upkeep → Telegram alerts: create a bot with @BotFather, paste the token, send the shown `/bind <code>` line to the bot in a private chat, press Connect. Alerts: 80% quota, accounts ending in 3 days and tomorrow, paused accounts, services down, IP change, certificate renewal failing, server monthly cap, VPS renewal, AI availability changes, line reports, abuse signals. Commands: `/status`, `/users`, `/user NAME`, `/expiring`, `/doctor`, `/fix` (repair what the check found), `/upgrade`, `/ai`, `/backup`. Bindings from before 0.2.5 or from a restored backup need one fresh `/bind`.
+Health & upkeep → Telegram alerts: create a bot with @BotFather, paste the token, click "Open in Telegram and pair" and press Start (or send the shown `/bind <code>` line to the bot in a private chat and press Connect). Alerts: 80% quota, accounts ending in 3 days and tomorrow, paused accounts, services down, IP change, certificate renewal failing, server monthly cap, VPS renewal, AI availability changes, line reports, abuse signals. Commands: `/status`, `/users`, `/user NAME`, `/expiring`, `/doctor`, `/fix` (repair what the check found), `/upgrade`, `/ai`, `/backup`. Bindings from before 0.2.5 or from a restored backup need one fresh `/bind`.
 
 ### Troubleshooting
 

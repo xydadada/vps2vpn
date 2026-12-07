@@ -2798,6 +2798,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         token = str(d.get('token') or s['tg_token']).strip()
         if not re.fullmatch(r'\d{5,15}:[A-Za-z0-9_-]{30,64}', token):
             return self.json({'error': 'bad_token'}, 400)
+        if d.get('link'):
+            # the bot's name, for a t.me/<bot>?start=<code> link: one tap in Telegram sends the pairing code
+            try:
+                return self.json({'bot': notify.bot_name(token)})
+            except urllib.error.HTTPError as e:
+                return self.json({'error': 'bad_token' if e.code in (401, 404) else 'telegram %d' % e.code}, 400)
+            except (OSError, ValueError) as e:
+                return self.json({'error': 'cannot reach api.telegram.org: %s' % e}, 502)
         challenge = str(d.get('challenge') or '').strip()
         if not re.fullmatch(r'[0-9a-f]{32}', challenge):
             return self.json({'error': 'pairing_required'}, 400)

@@ -75,9 +75,10 @@ const T = {
     upg_all_skip: {paused: '已暂停，没动', unreachable: '无法连接，没动', old: '版本太旧，要在那台运行一次安装命令', removed: '已删除'},
     upg_nodes_behind: n => n + ' 台子服务器不是最新版',
     q_srv_upgrade: n => '升级「' + n + '」？', srv_upg_tip: '那台服务器会自己从 GitHub 下载最新正式版、核对校验值后安装，大约 1–2 分钟，期间那台的节点断开几秒；新版本起不来会自动退回旧版本。',
-    fix: '怎么修', tg: 'Telegram 告警', tg_tip: '流量快用完、有用户被停用、服务停止或 IP 变化时给你发消息。① 在 Telegram 找 @BotFather 发送 /newbot 创建一个机器人，把它给的 token 粘贴到下面；② 将下面的配对命令发给你与机器人的私聊；③ 点击「连接」。',
+    fix: '怎么修', tg: 'Telegram 告警', tg_tip: '流量快用完、有用户被停用、服务停止或 IP 变化时给你发消息。① 在 Telegram 找 @BotFather 发送 /newbot 创建一个机器人，把它给的 token 粘贴到下面；② 点击「在 Telegram 中打开并配对」，在 Telegram 里点击「开始」，这里会自动连接。',
     tg_token: '机器人 token', tg_connect: '连接', tg_off: '关闭告警', tg_on: '告警已开启', tg_no_chat: '找不到匹配的私聊配对消息：发送下面的完整命令后，再点击「连接」。', tg_bad: 'token 不对，请从 @BotFather 重新复制。',
-    tg_pair: '请把下面这行命令发送到与机器人的私聊（不要发送到群组）：',
+    tg_pair: '或者手动把下面这行命令发送到与机器人的私聊（不要发送到群组），再点击「连接」：',
+    tg_open: '在 Telegram 中打开并配对', tg_open_tip: '粘贴 token 后点击下面的按钮，Telegram 打开机器人后点击「开始」（Start），这里会自动连接。', tg_waiting: '等待在 Telegram 中点击「开始」…',
     tg_repair: '旧版或从备份恢复的 Telegram 收件人尚未验证，告警和备份已暂停。请向原机器人私聊发送下面的配对命令，再点击「连接」；如果沿用原 token，可以留空。',
     refresh: '刷新', syncing: '同步中…', synced: '已同步', theme_auto: '跟随系统', theme_light: '浅色', theme_dark: '深色',
     no_users: '还没有用户，点击右上角添加。', proto_one: '至少要开一种协议',
@@ -237,9 +238,10 @@ const T = {
     upg_all_skip: {paused: 'paused, left as it is', unreachable: 'unreachable, left as it is', old: 'too old: run the install command on it once', removed: 'removed'},
     upg_nodes_behind: n => n + (n === 1 ? ' joined server is' : ' joined servers are') + ' not on the newest version',
     q_srv_upgrade: n => 'Upgrade "' + n + '"?', srv_upg_tip: 'That server downloads the newest release from GitHub, checks it and installs it, about 1–2 minutes; its entries drop for a few seconds. If the new version does not start, the previous one comes back by itself.',
-    fix: 'Fix', tg: 'Telegram alerts', tg_tip: 'Get a message when quota runs low, a user is paused, a service is down or the IP changes. 1) In Telegram, message @BotFather with /newbot and paste the token below. 2) Send the pairing command below to the bot in a private chat. 3) Click "Connect".',
+    fix: 'Fix', tg: 'Telegram alerts', tg_tip: 'Get a message when quota runs low, a user is paused, a service is down or the IP changes. 1) In Telegram, message @BotFather with /newbot and paste the token below. 2) Click "Open in Telegram and pair" and press Start in Telegram: this page connects by itself.',
     tg_token: 'Bot token', tg_connect: 'Connect', tg_off: 'Turn off', tg_on: 'Alerts are on', tg_no_chat: 'No matching private-chat pairing message: send the full command below, then click "Connect".', tg_bad: 'That token is not valid; copy it again from @BotFather.',
-    tg_pair: 'Send this command to your bot in a private chat (not a group):',
+    tg_pair: 'Or send this command to your bot in a private chat yourself (not a group), then click Connect:',
+    tg_open: 'Open in Telegram and pair', tg_open_tip: 'Paste the token, click the button below and press Start in the bot\'s chat: this page connects by itself.', tg_waiting: 'Waiting for Start in Telegram…',
     tg_repair: 'This legacy or restored Telegram recipient is unverified. Alerts and backups are paused. Send the pairing command below to your bot in a private chat, then reconnect. Leave the token blank to reuse the existing bot.',
     refresh: 'Refresh', syncing: 'Syncing…', synced: 'Synced', theme_auto: 'System', theme_light: 'Light', theme_dark: 'Dark',
     no_users: 'No users yet. Add one with the button above.', proto_one: 'Turn on at least one protocol',
@@ -1963,9 +1965,33 @@ function drawSystem() {
     try { await api('telegram', {token: tgTok.value.trim(), challenge: tgPairCode}); if (!current()) return; S.tgPairCode = null; toast(t('tg_on')); await load(); if (!current()) return; redraw(); }
     catch (e) { if (current()) toast(e.message === 'no_chat' ? t('tg_no_chat') : e.message === 'bad_token' ? t('tg_bad') : e.message, 'err'); tgConnBtn.disabled = false; }
   };
+  // one tap: the bot's t.me link carries the pairing code (Telegram sends "/start <code>" on Start), then this
+  // page asks every 3 s for 2 minutes whether it arrived
+  const tgOpenBtn = h('button', {class: 'btn primary'}, icon('link'), t('tg_open'));
+  tgOpenBtn.onclick = async () => {
+    if (!current()) return;
+    const tok = tgTok.value.trim() || undefined;
+    const win = window.open('about:blank', '_blank');            // opened now: a popup after an await is blocked
+    tgOpenBtn.disabled = true;
+    let r;
+    try { r = await api('telegram', {token: tok, link: true}); }
+    catch (e) { if (win) win.close(); if (current()) toast(e.message === 'bad_token' ? t('tg_bad') : e.message, 'err'); tgOpenBtn.disabled = false; return; }
+    if (!r.bot) { if (win) win.close(); tgOpenBtn.disabled = false; toast(t('tg_bad'), 'err'); return; }
+    const url = 'https://t.me/' + r.bot + '?start=' + tgPairCode;
+    if (win) { try { win.opener = null; } catch (e) { /* ignore */ } win.location = url; } else location.href = url;
+    tgOpenBtn.textContent = t('tg_waiting');
+    for (let i = 0; i < 40 && current(); i++) {
+      await new Promise(res => setTimeout(res, 3000));
+      if (!current()) return;
+      try { await api('telegram', {token: tok, challenge: tgPairCode}, {quiet: true}); S.tgPairCode = null; toast(t('tg_on')); await load(); if (current()) redraw(); return; }
+      catch (e) { if (e.message !== 'no_chat') { toast(e.message === 'bad_token' ? t('tg_bad') : e.message, 'err'); break; } }
+    }
+    if (current()) { tgOpenBtn.disabled = false; tgOpenBtn.replaceChildren(icon('link'), t('tg_open')); }
+  };
   const tgBody = tg ? h('div', {class: 'stack'}, h('div', null, chip('ok', t('tg_on'))), h('p', {class: 'muted', style: 'margin:0;font-size:12.5px;line-height:1.8'}, t('tg_cmds')),
       tgCb('tg_bot'), tgCb('tg_backup'), h('div', null, tgOffBtn))
     : h('div', {class: 'stack'}, h('p', {class: 'muted', style: 'margin:0;font-size:12.5px;line-height:1.8'}, tgIntro), field(t('tg_token'), tgTok),
+      h('p', {class: 'muted', style: 'margin:0;font-size:12.5px;line-height:1.8'}, t('tg_open_tip')), h('div', null, tgOpenBtn),
       h('p', {class: 'muted', style: 'margin:0;font-size:12.5px;line-height:1.8'}, t('tg_pair')),
       h('code', {style: 'display:block;padding:12px;overflow-wrap:anywhere;user-select:all'}, tgPairCommand),
       h('div', null, tgConnBtn));
