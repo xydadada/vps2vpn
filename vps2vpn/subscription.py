@@ -191,6 +191,7 @@ def nodes(s, u, _tls=None):
 
 # Names a client already uses: Clash/mihomo's built-in policies and sing-box's direct outbound tag.
 CLIENT_RESERVED = {'DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'PASS-RULE', 'COMPATIBLE', 'GLOBAL', 'direct'}
+_RESERVED_LABELS = None
 
 
 def _free_groups(s, out):
@@ -198,17 +199,23 @@ def _free_groups(s, out):
     client reserves, or an entry name: with two servers one name would then mean two things and mihomo rejects
     the whole profile ("duplicate group name"). Compare Shadowrocket-normalized forms so names that differ only
     by ','/'=' vs ' '/'_'/'-' stay unique after _sr_label(). Only the group changes; entry names stay as they were."""
-    taken = {_sr_label(x) for x in set(CLIENT_RESERVED) |
-             {v for lang in GROUP_NAMES.values() for v in lang.values()} |
-             {n['name'] for n in out}}
+    global _RESERVED_LABELS
+    if _RESERVED_LABELS is None:
+        _RESERVED_LABELS = frozenset(
+            _sr_label(x) for x in CLIENT_RESERVED | {v for lang in GROUP_NAMES.values() for v in lang.values()}
+        )
+    taken = set(_RESERVED_LABELS)
+    taken.update(_sr_label(n['name']) for n in out)
     renamed = {}
     for n in out:
         label = n['group']
         if label not in renamed:
             free = label
-            while _sr_label(free) in taken:
+            norm = _sr_label(free)
+            while norm in taken:
                 free += '_'
-            taken.add(_sr_label(free))
+                norm = _sr_label(free)
+            taken.add(norm)
             renamed[label] = free
         n['group'] = renamed[label]
     return out
@@ -678,24 +685,43 @@ _VOLATILE_USER = frozenset(('used_up', 'used_down', 'last_seen', 'sub_fetched_at
 
 def _freeze(v):
     """A hashable copy that compares equal only when the value is the same (True is not 1, 1 is not 1.0)."""
-    if isinstance(v, str):
+    t = type(v)
+    if t is str:
         return v
+    if t is int or t is bool or v is None or t is float:
+        return (t, v)
     if isinstance(v, dict):
         return (dict, tuple((k, _freeze(val)) for k, val in sorted(v.items(), key=lambda kv: str(kv[0]))))
     if isinstance(v, (list, tuple)):
         if all(type(x) is str for x in v):       # the owner's lists: thousands of names, kept as they are
             return (list, tuple(v))
         return (list, tuple(_freeze(x) for x in v))
-    return (type(v).__name__, v)
+    return (t, v)
+
+
+def _freeze_server_shared(x):
+    """Freeze a joined server entry without its full idmap (other accounts' ids never affect this account)."""
+    if not isinstance(x, dict):
+        return _freeze(x)
+    return (dict, tuple((k, _freeze(val)) for k, val in sorted(x.items(), key=lambda kv: str(kv[0])) if k != 'idmap'))
 
 
 _last_settings = [None]
+_SKIP_SETTINGS = frozenset(('line_reports', 'brand_logo'))
 
 
 def _shared_settings(sa):
     """The settings part of a cache key, one object per version of the settings: every account's key holds the
     same one instead of its own copy of the owner's (possibly long) lists."""
-    frozen = _freeze({k: v for k, v in sa.items() if k not in ('line_reports', 'brand_logo')})
+    items = []
+    for k, v in sorted(sa.items(), key=lambda kv: str(kv[0])):
+        if k in _SKIP_SETTINGS:
+            continue
+        if k == 'servers' and isinstance(v, list):
+            items.append((k, (list, tuple(_freeze_server_shared(x) for x in v))))
+        else:
+            items.append((k, _freeze(v)))
+    frozen = (dict, tuple(items))
     with _cfg_ver_lock:
         if frozen == _last_settings[0]:
             return _last_settings[0]
@@ -709,16 +735,26 @@ def _cfg_version_key(sa, u, base_url, tls):
     touching this. The rest is what clash() reads from outside them, the node states as they are right now."""
     from . import aicheck, cores, nodestatus, shaper
     ns_on = nodestatus.on(sa)
+    servers = sa.get('servers') or ()
+    try:
+        uid_key = str(u['id'])
+    except (KeyError, IndexError, TypeError):
+        uid_key = ''
+    user_lids = tuple(
+        _freeze(x['idmap'].get(uid_key)) if isinstance(x, dict) and isinstance(x.get('idmap'), dict) else None
+        for x in servers
+    )
     return (
         base_url,
         _shared_settings(sa),
+        user_lids,
         _freeze({k: u[k] for k in (u.keys() if hasattr(u, 'keys') else ()) if k not in _VOLATILE_USER}),
         (tls['sni'], tls['pin']),
         own_country(), aicheck.score(aicheck.latest()),
         _freeze(legacycompat.layout()),
         bool(system.hopping_listed(sa)), bool(shaper.active()), bool(cores.can_slow_here(sa)),
         _freeze([nodestatus.of(sa, db.MAIN_SERVER)['state']] +
-                [nodestatus.current(x.get('status'))['state'] for x in sa.get('servers') or []]) if ns_on else None,
+                [nodestatus.current(x.get('status'))['state'] for x in servers]) if ns_on else None,
     )
 
 
