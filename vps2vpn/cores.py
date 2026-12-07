@@ -79,7 +79,14 @@ def limits(users):
     whose id does not fit in a mark is left out, like every account on a server without limits."""
     if not users or not shaper.active():
         return {}
-    return {u['id']: db.limit_mbps(u) for u in users if db.limit_mbps(u) > 0 and shaper.markable(u['id'])}
+    out = {}
+    for u in users:
+        uid = u['id']
+        if shaper.markable(uid):
+            mbps = db.limit_mbps(u)
+            if mbps > 0:
+                out[uid] = mbps
+    return out
 
 
 def email(u):
@@ -94,14 +101,21 @@ def hy2_stat_id(u):
     return '%s.%s' % (email(u), hashlib.sha256(u['hy2_pass'].encode()).hexdigest()[:8])
 
 
+_STAT_TAG = re.compile(r'[0-9a-f]{8}\Z')
+
+
 def _stat_uid(label):
     """Parse a core's u<id> marker (Hysteria's may end in .<password tag>, see hy2_stat_id) without Unicode-digit
     or bigint surprises."""
     if not isinstance(label, str) or not label.startswith('u'):
         return None
-    digits, _, tag = label[1:].partition('.')
-    if _ and not re.fullmatch(r'[0-9a-f]{8}', tag):
-        return None
+    dot = label.find('.', 1)
+    if dot != -1:
+        if not _STAT_TAG.match(label, dot + 1):
+            return None
+        digits = label[1:dot]
+    else:
+        digits = label[1:]
     if not digits or len(digits) > 19 or not digits.isascii() or not digits.isdecimal():
         return None
     uid = int(digits)
@@ -332,12 +346,13 @@ def write_configs(s=None, errors=None, changed=None):
     users = active_users()
     changed = [] if changed is None else changed
     group = 'vps2vpn'
-    for path, data, on in ((paths.XRAY_CONFIG, xray_config(s, users), s['reality_enabled']),
-                           (paths.HY2_CONFIG, hysteria_config(s, users), s['hy2_enabled']),
-                           (paths.TUIC_CONFIG, tuic_config(s, users), s['tuic_enabled']),
-                           (paths.HY2_ACCOUNTS, {'accounts': hysteria_accounts(s, users)}, s['hy2_enabled'])):
+    for path, build, on in ((paths.XRAY_CONFIG, xray_config, s['reality_enabled']),
+                            (paths.HY2_CONFIG, hysteria_config, s['hy2_enabled']),
+                            (paths.TUIC_CONFIG, tuic_config, s['tuic_enabled']),
+                            (paths.HY2_ACCOUNTS, lambda s, u: {'accounts': hysteria_accounts(s, u)}, s['hy2_enabled'])):
         if not on:
             continue
+        data = build(s, users)
         text = json.dumps(data, indent=2, ensure_ascii=False) + '\n'
         try:
             with open(path, encoding='utf-8') as f:     # written as UTF-8 by write_atomic
@@ -465,17 +480,36 @@ def _read_json(path):
 def _split_clients(conf):
     """({email: client} of the REALITY inbound, the config with that list emptied), or None if unrecognisable."""
     try:
-        rest = copy.deepcopy(conf)
-        found = [inb for inb in rest['inbounds'] if inb.get('tag') == XRAY_INBOUND]
-        if len(found) != 1:
+        inbounds = conf['inbounds']
+        idx = None
+        for i, inb in enumerate(inbounds):
+            if inb.get('tag') == XRAY_INBOUND:
+                if idx is not None:
+                    return None
+                idx = i
+        if idx is None:
             return None
+        target = inbounds[idx]
+        settings = target['settings']
         clients = {}
-        for c in found[0]['settings']['clients']:
-            if not isinstance(c, dict) or not isinstance(c.get('email'), str) or not c['email'] \
-                    or c['email'].lower() in clients:
+        for c in settings['clients']:
+            if not isinstance(c, dict):
+                return None
+            e = c.get('email')
+            if not isinstance(e, str) or not e:
+                return None
+            el = e.lower()
+            if el in clients:
                 return None              # Xray keys users by lower-cased email; the API cannot address these
-            clients[c['email'].lower()] = c
-        found[0]['settings']['clients'] = []
+            clients[el] = c
+        new_settings = dict(settings)
+        new_settings['clients'] = []
+        new_target = dict(target)
+        new_target['settings'] = new_settings
+        new_inbounds = list(inbounds)
+        new_inbounds[idx] = new_target
+        rest = dict(conf)
+        rest['inbounds'] = new_inbounds
         return clients, rest
     except (KeyError, TypeError, AttributeError):
         return None
@@ -492,22 +526,34 @@ def _split_limits(conf):
     """({tag: (outbound, rule)} of the accounts held to a speed, the config without them), or None when they
     cannot be told apart (a rule without its ruleTag, written before the panel could change them live)."""
     try:
-        rest = copy.deepcopy(conf)
         outs, rules = {}, {}
-        for o in rest['outbounds']:
-            if _is_lim(o.get('tag')):
-                if o['tag'] in outs:
+        kept_outs = []
+        for o in conf['outbounds']:
+            tag = o.get('tag')
+            if _is_lim(tag):
+                if tag in outs:
                     return None
-                outs[o['tag']] = o
-        for r in rest['routing']['rules']:
-            if _is_lim(r.get('outboundTag')):
-                if r.get('ruleTag') != r['outboundTag'] or r['ruleTag'] in rules:
+                outs[tag] = o
+            else:
+                kept_outs.append(o)
+        routing = conf['routing']
+        kept_rules = []
+        for r in routing['rules']:
+            otag = r.get('outboundTag')
+            if _is_lim(otag):
+                rtag = r.get('ruleTag')
+                if rtag != otag or rtag in rules:
                     return None
-                rules[r['ruleTag']] = r
-        if set(outs) != set(rules):
+                rules[rtag] = r
+            else:
+                kept_rules.append(r)
+        if len(outs) != len(rules) or outs.keys() != rules.keys():
             return None
-        rest['outbounds'] = [o for o in rest['outbounds'] if not _is_lim(o.get('tag'))]
-        rest['routing']['rules'] = [r for r in rest['routing']['rules'] if not _is_lim(r.get('outboundTag'))]
+        new_routing = dict(routing)
+        new_routing['rules'] = kept_rules
+        rest = dict(conf)
+        rest['outbounds'] = kept_outs
+        rest['routing'] = new_routing
         return {t: (outs[t], rules[t]) for t in outs}, rest
     except (KeyError, TypeError, AttributeError):
         return None
@@ -526,10 +572,12 @@ def xray_diff(old, new):
     la, lb = _split_limits(a[1]), _split_limits(b[1])
     if not la or not lb or la[1] != lb[1]:
         return None
-    added = [c for e, c in sorted(b[0].items()) if a[0].get(e) != c]
-    removed = sorted(e for e, c in a[0].items() if b[0].get(e) != c)
-    lim_added = {t: v for t, v in sorted(lb[0].items()) if la[0].get(t) != v}
-    lim_removed = sorted(t for t, v in la[0].items() if lb[0].get(t) != v)
+    a_clients, b_clients = a[0], b[0]
+    added = [b_clients[e] for e in sorted(e for e, c in b_clients.items() if a_clients.get(e) != c)]
+    removed = sorted(e for e, c in a_clients.items() if b_clients.get(e) != c)
+    a_lim, b_lim = la[0], lb[0]
+    lim_added = {t: b_lim[t] for t in sorted(t for t, v in b_lim.items() if a_lim.get(t) != v)}
+    lim_removed = sorted(t for t, v in a_lim.items() if b_lim.get(t) != v)
     return added, removed, lim_added, lim_removed
 
 
@@ -946,30 +994,50 @@ def _set_tuic_wait(since):
 def _tuic_split(conf):
     """({account: (user, outbound, rule)}, the config without them) of a TUIC config, or None."""
     try:
-        rest = copy.deepcopy(conf)
-        inb = [i for i in rest['inbounds'] if i.get('tag') == 'tuic']
-        if len(inb) != 1:
+        inbounds = conf['inbounds']
+        idx = None
+        for i, inb in enumerate(inbounds):
+            if inb.get('tag') == 'tuic':
+                if idx is not None:
+                    return None
+                idx = i
+        if idx is None:
             return None
+        target = inbounds[idx]
         users = {}
-        for u in inb[0]['users']:
-            if not isinstance(u.get('name'), str) or u['name'] in users:
+        for u in target['users']:
+            name = u.get('name')
+            if not isinstance(name, str) or name in users:
                 return None
-            users[u['name']] = [u, None, None]
-        inb[0]['users'] = []
+            users[name] = [u, None, None]
         outs = []
-        for o in rest['outbounds']:
-            if o.get('tag') in users:
-                users[o['tag']][1] = o
+        for o in conf['outbounds']:
+            entry = users.get(o.get('tag'))
+            if entry is not None:
+                entry[1] = o
             else:
                 outs.append(o)
+        route = conf['route']
         rules = []
-        for r in rest['route']['rules']:
+        for r in route['rules']:
             names = r.get('auth_user')
-            if isinstance(names, list) and len(names) == 1 and names[0] in users and r.get('outbound') == names[0]:
-                users[names[0]][2] = r
-            else:
-                rules.append(r)
-        rest['outbounds'], rest['route']['rules'] = outs, rules
+            if isinstance(names, list) and len(names) == 1:
+                n0 = names[0]
+                entry = users.get(n0)
+                if entry is not None and r.get('outbound') == n0:
+                    entry[2] = r
+                    continue
+            rules.append(r)
+        new_target = dict(target)
+        new_target['users'] = []
+        new_inbounds = list(inbounds)
+        new_inbounds[idx] = new_target
+        new_route = dict(route)
+        new_route['rules'] = rules
+        rest = dict(conf)
+        rest['inbounds'] = new_inbounds
+        rest['outbounds'] = outs
+        rest['route'] = new_route
         return {k: tuple(v) for k, v in users.items()}, rest
     except (KeyError, TypeError, AttributeError):
         return None
@@ -998,9 +1066,10 @@ def _tuic_busy(s):
     return online is None or bool(online) or _tuic.busy_within(TUIC_QUIET)
 
 
-def _tuic_may_wait(s, old, new):
+def _tuic_may_wait(s, old, new, diff=None):
     """The TUIC config changed only by accounts added, sing-box runs, and someone is on it: the restart waits."""
-    diff = tuic_user_diff(old, new)
+    if diff is None:
+        diff = tuic_user_diff(old, new)
     if diff is None or diff[1]:
         return False
     if system.unit_active(TUIC_UNIT) is not True:
@@ -1060,8 +1129,8 @@ def apply(s=None, force=False, also=()):
 def _apply(s, force, also=()):
     s = s or db.settings()
     errors = []
-    old_xray = None if force else _read_json(paths.XRAY_CONFIG)
-    old_tuic = None if force else _read_json(paths.TUIC_CONFIG)
+    old_xray = None if force or not s['reality_enabled'] else _read_json(paths.XRAY_CONFIG)
+    old_tuic = None if force or not s['tuic_enabled'] else _read_json(paths.TUIC_CONFIG)
     units = {XRAY_UNIT: s['reality_enabled'], HY2_UNIT: s['hy2_enabled'], TUIC_UNIT: s['tuic_enabled']}
     owed_before = set(_restart_owed)
     with _pre_restore_lock:
@@ -1102,12 +1171,16 @@ def _apply(s, force, also=()):
         restart.append(HY2_UNIT)
     if force or paths.TUIC_CONFIG in changed:
         # Accounts only added: the restart may wait (see TUIC_ADD_WAIT). Never when this core already owes one.
-        if not force and s['tuic_enabled'] and TUIC_UNIT not in owed_before and TUIC_UNIT not in stale_before \
-                and _tuic_may_wait(s, old_tuic, _read_json(paths.TUIC_CONFIG)):
-            _restart_owed.discard(TUIC_UNIT)
-            if _tuic_wait['since'] is None and tuic_user_diff(old_tuic, _read_json(paths.TUIC_CONFIG))[0]:
-                _set_tuic_wait(time.time())
-        else:
+        tuic_waited = False
+        if not force and s['tuic_enabled'] and TUIC_UNIT not in owed_before and TUIC_UNIT not in stale_before:
+            new_tuic = _read_json(paths.TUIC_CONFIG)
+            tdiff = tuic_user_diff(old_tuic, new_tuic)
+            if tdiff is not None and _tuic_may_wait(s, old_tuic, new_tuic, diff=tdiff):
+                tuic_waited = True
+                _restart_owed.discard(TUIC_UNIT)
+                if _tuic_wait['since'] is None and tdiff[0]:
+                    _set_tuic_wait(time.time())
+        if not tuic_waited:
             restart.append(TUIC_UNIT)
     elif _tuic_wait['since'] is not None and s['tuic_enabled'] and tuic_wait_over(s):
         restart.append(TUIC_UNIT)
@@ -1174,19 +1247,24 @@ def _apply(s, force, also=()):
     return changed
 
 
+_MAX_COUNT = 1 << 60
+
+
 def _count(v):
     """A byte counter as a core reported it: a non-negative int, or 0 when the value is malformed. A broken
     stats reply must neither stop the collection for everyone nor bill (or refund) a user a negative amount."""
+    if type(v) is int:
+        return v if 0 <= v < _MAX_COUNT else 0
     try:
         n = int(v)
     except (TypeError, ValueError, OverflowError):
         return 0
-    return n if 0 <= n < 1 << 60 else 0
+    return n if 0 <= n < _MAX_COUNT else 0
 
 
 def _cumulative_count(v):
     """Strict non-negative counter for cumulative totals: missing or invalid values must not become 0."""
-    return v if type(v) is int and 0 <= v < (1 << 60) else None
+    return v if type(v) is int and 0 <= v < _MAX_COUNT else None
 
 
 _COUNTER_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
@@ -1369,32 +1447,65 @@ class TuicMeter:
         raw = raw or []
         # Connection IDs become dictionary keys. A malformed JSON array/object
         # ID is unhashable and must not abort quota accounting for valid users.
-        listed = [c for c in (raw if isinstance(raw, list) else ())
-                  if isinstance(c, dict) and
-                  ((type(c.get('id')) is int and c['id'] >= 0) or
-                   (isinstance(c.get('id'), str) and 0 < len(c['id']) <= 128))]
-        if any(self.owner(c) is not None for c in listed):
-            self._busy_now()
-        if self.total is None:
-            # First reading: only record a baseline. Bytes that open connections carried before we started
-            # watching are not credited to anyone a second time.
-            conns = {}
-            for c in listed:
-                uid = self.owner(c)
-                if uid is not None:
-                    conns[c['id']] = (uid, _count(c.get('upload', 0)), _count(c.get('download', 0)))
-            self.total, self.conns = total, conns
-            return True
+        first = self.total is None
+        prev_conns = self.conns
+        uid_cache = {}
         seen, conns = {}, {}
-        for c in listed:
-            uid = self.owner(c)
+        has_owner = False
+        seen_up = 0
+        seen_down = 0
+        for c in raw:
+            if not isinstance(c, dict):
+                continue
+            cid = c.get('id')
+            if not ((type(cid) is int and cid >= 0) or
+                    (isinstance(cid, str) and 0 < len(cid) <= 128)):
+                continue
+            chains = c.get('chains')
+            if not isinstance(chains, list):
+                continue
+            uid = None
+            for tag in chains:
+                if not isinstance(tag, str):
+                    continue
+                uid = uid_cache.get(tag)
+                if uid is None and tag not in uid_cache:
+                    uid = _stat_uid(tag) if tag.startswith('u') else None
+                    uid_cache[tag] = uid
+                if uid is not None:
+                    break
             if uid is None:
                 continue
-            up, down = _count(c.get('upload', 0)), _count(c.get('download', 0))
-            _, up0, down0 = self.conns.get(c['id'], (uid, 0, 0))
-            conns[c['id']] = (uid, up, down)
-            a, b = seen.get(uid, (0, 0))
-            seen[uid] = (a + max(0, up - up0), b + max(0, down - down0))
+            has_owner = True
+            up = _count(c.get('upload', 0))
+            down = _count(c.get('download', 0))
+            conns[cid] = (uid, up, down)
+            if not first:
+                prev = prev_conns.get(cid)
+                if prev is not None:
+                    du = up - prev[1]
+                    dd = down - prev[2]
+                    if du < 0:
+                        du = 0
+                    if dd < 0:
+                        dd = 0
+                else:
+                    du, dd = up, down
+                if du or dd:
+                    seen_up += du
+                    seen_down += dd
+                    cur = seen.get(uid)
+                    if cur is None:
+                        seen[uid] = (du, dd)
+                    else:
+                        seen[uid] = (cur[0] + du, cur[1] + dd)
+        if has_owner:
+            self._busy_now()
+        if first:
+            # First reading: only record a baseline. Bytes that open connections carried before we started
+            # watching are not credited to anyone a second time.
+            self.total, self.conns = total, conns
+            return True
         for uid, (a, b) in seen.items():
             self._add(uid, a, b)
         for uid in set(self.share) | set(seen):
@@ -1406,8 +1517,8 @@ class TuicMeter:
         if total[0] >= self.total[0] and total[1] >= self.total[1]:
             # Totals and connection counters are read non-atomically: keep negative skew so the
             # next sample offsets it instead of double-billing (#204).
-            self.pending[0] += total[0] - self.total[0] - sum(v[0] for v in seen.values())
-            self.pending[1] += total[1] - self.total[1] - sum(v[1] for v in seen.values())
+            self.pending[0] += total[0] - self.total[0] - seen_up
+            self.pending[1] += total[1] - self.total[1] - seen_down
         else:
             # Core restarted: drop any negative skew from the old instance while keeping positive remainder.
             self.pending = [max(0, self.pending[0]), max(0, self.pending[1])]
