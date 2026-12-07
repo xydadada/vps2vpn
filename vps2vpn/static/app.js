@@ -68,6 +68,7 @@ const T = {
     upg_busy: '已经在升级了', upg_err: '没能开始升级：',
     srv_upg: v => '升级到 ' + v, srv_upg_run: '升级中', srv_upg_failed: '上次升级没成功，已退回原来的版本：',
     srv_upg_old: v => '版本 ' + v + ' 较旧：在那台服务器上运行一次安装命令升级（升级后就能在这里一键升级）',
+    srv_invite: '用一行命令添加新服务器', srv_invite_tip: '在新服务器上粘贴运行下面这行命令（root 或能用 sudo 的账号）。它会安装 vps2vpn 并自动加入这里，不用打开新服务器的面板，也不用复制加入码。24 小时内有效，只能用一次。装完屏幕上会列出要在云防火墙放行的端口，放行后它会自己加入。', srv_invite_name: '显示名字（可不填，默认用它所在的城市）', srv_invite_make: '生成命令',
     upg_all_go: v => '一键升级全部服务器到 ' + v,
     upg_all_tip: n => (n ? '先升级这台主服务器，再一台一台升级 ' + n + ' 台子服务器。' : '') + '每台升级前自动备份，升级后检查代理是否都正常；不正常就自动退回原来的版本并停下，不会再去升级别的服务器。每台大约 1–2 分钟，期间那台的节点断开几秒。不用守着，结束后发 Telegram 告诉你结果。',
     upg_all_run: '全部服务器升级中', upg_all_main: '主服务器', upg_all_wait: '升级中…', upg_all_left: n => '还有 ' + n + ' 台排队',
@@ -231,6 +232,7 @@ const T = {
     upg_busy: 'An upgrade is already running', upg_err: 'The upgrade did not start: ',
     srv_upg: v => 'Upgrade to ' + v, srv_upg_run: 'Upgrading', srv_upg_failed: 'The last upgrade did not work; the previous version was put back: ',
     srv_upg_old: v => 'Version ' + v + ' is old: run the install command on that server once (after that it can be upgraded from here)',
+    srv_invite: 'Add a new server with one command', srv_invite_tip: 'Paste this command on the new server (as root or an account that can use sudo). It installs vps2vpn and joins this server by itself: no need to open its panel or copy a join code. Valid for 24 hours, once. At the end it lists the ports to open in the cloud firewall; once they are open it joins by itself.', srv_invite_name: 'Name (optional; its city by default)', srv_invite_make: 'Make the command',
     upg_all_go: v => 'Upgrade all servers to ' + v,
     upg_all_tip: n => (n ? 'This server first, then the ' + n + (n === 1 ? ' joined server. ' : ' joined servers one at a time. ') : '') + 'Each one is backed up first and checked afterwards: if a proxy does not come back, that server puts its previous version back by itself and the run stops there, so the others are not touched. About 1–2 minutes each; that server\'s entries drop for a few seconds. Nothing to watch: Telegram tells you the result.',
     upg_all_run: 'Upgrading all servers', upg_all_main: 'This server', upg_all_wait: 'upgrading…', upg_all_left: n => n + ' waiting',
@@ -1539,6 +1541,26 @@ async function drawServers() {
     resetKeyBtn.disabled = true;
     try { await api('node-key', {}); if (!current()) return; await load(); if (!current()) return; redraw(); } catch (e) { if (current()) err(e); resetKeyBtn.disabled = false; }
   };
+  // one command on the new server installs it and adds it here (joining.py)
+  const inviteBox = () => {
+    if (sv.node_master) return null;
+    const nm = h('input', {type: 'text', maxlength: '24'}), out = h('div', {class: 'stack'});
+    const make = h('button', {class: 'btn primary'}, icon('plus'), t('srv_invite_make'));
+    make.onclick = async () => {
+      if (!current()) return;
+      make.disabled = true;
+      try {
+        const r = await api('server-invite', {name: nm.value.trim()});
+        if (!current()) return;
+        out.replaceChildren(h('code', {style: 'display:block;padding:12px;overflow-wrap:anywhere;user-select:all'}, r.command),
+          h('div', null, h('button', {class: 'btn sm', onclick: () => copyText(r.command, t('srv_invite'))}, icon('copy'), t('copy_btn'))));
+      } catch (e) { if (current()) err(e); }
+      make.disabled = false;
+    };
+    return h('div', {class: 'stack', style: 'gap:8px'}, h('b', null, t('srv_invite')),
+      h('p', {class: 'muted', style: 'margin:0;font-size:12.5px;line-height:1.8'}, t('srv_invite_tip')),
+      h('div', {class: 'form-grid'}, field(t('srv_invite_name'), nm), h('div', {style: 'display:flex;align-items:flex-end'}, make)), out);
+  };
   const upA = (S.data.upgrade || {}).all || {}, upRun = upA.run && !upA.run.ended;
   view.replaceChildren(h('section', {class: 'page'},
     sv.node_master ? h('div', {class: 'alert'}, icon('server'), t('managed_by') + sv.node_master) : null,
@@ -1547,6 +1569,7 @@ async function drawServers() {
       h('button', {class: 'btn sm', onclick: () => go('system')}, upRun ? t('upg') : t('upg_all_go')(S.data.upgrade.latest))) : null,
     panel(t('servers'), null, null, tip(t('servers_tip')), h('div', {class: 'stack'},
       h('div', {class: 'tl'}, ...(rows.length ? rows : [h('div', {class: 'empty', style: 'padding:18px'}, t('no_servers'))])),
+      inviteBox(),
       h('div', {class: 'form-grid'}, field(t('paste_code'), code), field(t('server_name'), name)), h('div', null, add),
       (() => { const r = h('input', {type: 'number', min: '0', max: '100', step: '0.1', value: s.traffic_rate ?? 1});
         return h('div', {class: 'form-grid'}, field(t('rate_this'), r), h('div', {style: 'display:flex;align-items:flex-end;gap:8px'},

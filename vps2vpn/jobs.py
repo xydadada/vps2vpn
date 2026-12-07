@@ -13,7 +13,7 @@ import threading
 import time
 import traceback
 
-from . import abuse, aicheck, certs, clientsync, clock, cluster, cores, db, members, monitor, notify, paths, rules, shaper, system, upgrade, upgradeall
+from . import abuse, aicheck, certs, clientsync, clock, cluster, cores, db, members, monitor, notify, paths, rules, shaper, system, upgrade, upgradeall, joining
 
 LOG = []          # recent events shown in the panel
 _log_lock = threading.Lock()
@@ -1264,6 +1264,8 @@ class Scheduler:
             # Asks outside servers for our address, which can take several timeouts: beside the quota pass.
             # One at a time, so IpWatch's state has a single writer; cores.apply takes its own lock.
             self.in_background('ipwatch', self.ipwatch.check, s)
+        if paths.LIVE and joining.pending() and self.due('join-main', joining.RETRY_EVERY):
+            self.in_background('join-main', joining.step, log)     # installed with a one-command invitation
         if paths.LIVE and self.due('upgrade-finish', 10):
             upgrade.finish(log, notify.send)
             if upgradeall.active():

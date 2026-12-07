@@ -35,7 +35,7 @@ import urllib.parse
 
 from . import (VERSION, abuse, aicheck, certs, clock, cluster, cores, db, devices, doctor, feedback, jobs, members,
                monitor, nodestatus, notify, paths, qr, rules, secure, shaper, subscription, system, upgrade,
-               upgradeall)
+               upgradeall, joining)
 
 SETUP_TOKEN_FILE = paths.ETC + '/setup-token'
 _fails = {}                    # rate-limit bucket -> [monotonic timestamps] of failed attempts
@@ -1224,6 +1224,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except ValueError as e:      # a damaged account list is refused whole, nothing is changed
                 return self.json({'error': 'sync refused: %s' % str(e)[:200]}, 400)
             return self.json(res, 409 if res.get('conflict') else 200)
+        if api == 'node-join':
+            # a new server installed with this server's one-command invitation (joining.py, #461)
+            if method != 'POST':
+                return self.json({'error': 'POST only'}, 405)
+            if not s['setup_done'] or s.get('node_master'):
+                return self.json({'error': 'this server does not take new servers', 'final': True}, 403)
+            if self.rate_limited('join'):
+                return self.json({'error': 'too many attempts, wait 10 minutes'}, 429)
+            d = self.body_json(1 << 16)
+            try:
+                srv = joining.accept(d.get('t'), d.get('code'), d.get('name') or '', jobs.log)
+            except joining.Refused as e:
+                self._record_fail()
+                time.sleep(0.5)
+                return self.json({'error': str(e), 'final': True}, 403)
+            except ValueError as e:
+                # its join code is damaged (final), or it cannot be reached yet: its cloud firewall (tries again)
+                self._release_attempt()
+                final = 'damaged' in str(e) or 'already added' in str(e)
+                return self.json({'error': str(e)[:200], 'final': final}, 400 if final else 502)
+            self._release_attempt()
+            return self.json({'ok': True, 'name': srv['name']})
         if not s['setup_done'] or not db.session_ok(self.cookie('v2v')):
             return self.json({'error': 'login required'}, 401)
         self._admin_cookie = self.cookie('v2v')
@@ -1304,6 +1326,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'monitor': (('GET', 'POST'), self.api_monitor),
             'abuse': (('GET', 'POST'), self.api_abuse),
             'servers': (('GET', 'POST'), self.api_servers),
+            'server-invite': (('POST',), self.api_server_invite),
             'feedback': (('GET',), lambda method, s: self.json({'on': feedback.on(s), 'items': feedback.admin_list()})),
             'node-status': (('GET', 'POST'), self.api_node_status),
             'node-key': (('POST',), self.api_node_key),
@@ -2147,6 +2170,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json({'error': str(e)}, 400)
         jobs.log('server added: %s' % x['name'])
         return self.json({'ok': True, 'id': x['id']})
+
+    def api_server_invite(self, method, s):
+        """A one-command invitation for a new server (joining.py): the line to paste on it."""
+        if s['node_master']:
+            return self.json({'error': 'this server is managed by %s: add servers there' % s['node_master']}, 409)
+        code, cmd, exp = joining.make_invite(s, self.base_url(s), str(self.body_json().get('name') or ''))
+        jobs.log('one-command invitation made for a new server (valid 24 hours, once)')
+        return self.json({'ok': True, 'command': cmd, 'expires': exp})
 
     def api_node_status(self, method, s):
         """Maintenance / congested per server (docs/phase2-api.md section 3). POST {id, state, note, until_local}."""
