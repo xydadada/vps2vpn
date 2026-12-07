@@ -281,9 +281,21 @@ def run():
         flight['done'].set()
 
 
+_latest_lock = threading.Lock()
+_latest_cache = {}
+
+
 def latest():
     """The last saved result, or None when there is none or it is not shaped like one (a damaged file must
     not break the panel, the deployers or the servers that read it through public_info)."""
+    try:
+        st = os.stat(FILE)
+    except OSError:
+        return None
+    stamp = (FILE, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    with _latest_lock:
+        if _latest_cache.get('stamp') == stamp:
+            return copy.deepcopy(_latest_cache['res'])
     try:
         with open(FILE, encoding='utf-8') as f:
             res = json.load(f)
@@ -308,6 +320,9 @@ def latest():
         site = sites.get(name)
         if not isinstance(site, dict) or type(site.get('status')) is not str or site['status'] not in allowed:
             return None
+    with _latest_lock:
+        _latest_cache.clear()
+        _latest_cache.update(stamp=stamp, res=copy.deepcopy(res))
     return res
 
 

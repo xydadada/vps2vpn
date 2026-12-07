@@ -4,6 +4,7 @@ Rule data comes from MetaCubeX/meta-rules-dat (built from v2fly domain-list-comm
 GeoIP data): `.mrs` files for Clash/mihomo, `.srs` files for sing-box, and `.list` text files that are
 rewritten into Shadowrocket's rule-set syntax (DOMAIN-SUFFIX / DOMAIN / IP-CIDR lines).
 """
+import functools
 import hashlib
 import http.client
 import ipaddress
@@ -114,17 +115,35 @@ def entry_kind(entry):
     return 'ip' if '/' in entry else 'domain'
 
 
-def custom_lists(s, kind='domain'):
-    """{setting key: [entries of this kind]} in rule order, each entry only in the first list that names it."""
-    seen, out = set(), {}
-    for key, _ in CUSTOM_TARGET:
-        out[key] = []
-        for d in s.get(key) or []:
+@functools.lru_cache(maxsize=8)
+def _split_custom(lists):
+    """The owner's three lists (block, direct, proxy, as tuples) split by kind, each entry only in the first list
+    that names it: {kind: {setting key: (entries...)}}. Cached on the lists themselves, so a change misses."""
+    seen, out = set(), {'domain': {}, 'keyword': {}, 'ip': {}}
+    for (key, _), entries in zip(CUSTOM_TARGET, lists):
+        split = {'domain': [], 'keyword': [], 'ip': []}
+        for d in entries:
             if isinstance(d, str) and d not in seen:
                 seen.add(d)
-                if entry_kind(d) == kind:
-                    out[key].append(d[len(KEYWORD):] if kind == 'keyword' else d)
+                kind = entry_kind(d)
+                split[kind].append(d[len(KEYWORD):] if kind == 'keyword' else d)
+        for kind, got in split.items():
+            out[kind][key] = tuple(got)
     return out
+
+
+def _custom_split(s):
+    lists = tuple(tuple(s.get(key) or ()) for key, _ in CUSTOM_TARGET)
+    try:
+        return _split_custom(lists)
+    except TypeError:                     # a hand-edited backup with a non-text entry: it is skipped anyway
+        return _split_custom(tuple(tuple(d for d in x if isinstance(d, str)) for x in lists))
+
+
+def custom_lists(s, kind='domain'):
+    """{setting key: [entries of this kind]} in rule order, each entry only in the first list that names it.
+    (Split once per version of the lists: an owner's imported list can hold thousands of entries.)"""
+    return {key: list(v) for key, v in _custom_split(s)[kind].items()}
 
 
 def custom_name(key, ip=False):
@@ -136,6 +155,11 @@ def custom_name(key, ip=False):
 def custom_digest(domains):
     """Part of the rule file's address: it changes with the list (apps then fetch the new one), and nobody can
     ask for the owner's list without the address a subscription carries."""
+    return _digest(tuple(domains))
+
+
+@functools.lru_cache(maxsize=16)
+def _digest(domains):
     return hashlib.sha256('\n'.join(domains).encode()).hexdigest()[:16]
 
 
@@ -197,11 +221,23 @@ def safety_exceptions(s):
     return out
 
 
-def broadly_covered(d, own, words):
+@functools.lru_cache(maxsize=8)
+def _coverage(domains):
+    """(every domain entry, every name some entry lies under) for the owner's domain lists: built once per version
+    of the lists, so checking the built-in exceptions against thousands of entries is a set lookup each."""
+    entries = frozenset(e for key_entries in domains for e in key_entries)
+    parents = set()
+    for e in entries:
+        parts = e.split('.')
+        parents.update('.'.join(parts[i:]) for i in range(1, len(parts)))
+    return entries, frozenset(parents)
+
+
+def broadly_covered(d, own, words, coverage=None):
     """True when an owner's entry covers d only as part of something larger (a parent domain or a keyword)
     and no entry names d or a name under it."""
-    entries = {e for key, _ in CUSTOM_TARGET for e in own[key]}
-    if d in entries or any(e.endswith('.' + d) for e in entries):
+    entries, parents = coverage or _coverage(tuple(tuple(own[key]) for key, _ in CUSTOM_TARGET))
+    if d in entries or d in parents:
         return False
     parts = d.split('.')
     return (any('.'.join(parts[i:]) in entries for i in range(1, len(parts)))
@@ -222,8 +258,10 @@ def route_plan(s):
     # A broad entry of the owner's (a whole top-level domain like "cn", a parent domain, a keyword) does not
     # swallow the built-in exceptions under it: services.googleapis.cn still goes through the proxy when the
     # direct list says "cn" (#426). An entry that names the exception itself, or a name under it, still wins.
+    split = _custom_split(s)['domain']
+    coverage = _coverage(tuple(split[key] for key, _ in CUSTOM_TARGET))
     for d, to in safety_exceptions(s):
-        if broadly_covered(d, own, words):
+        if broadly_covered(d, own, words, coverage):
             seen.add(d)
             plan.append(('suffix', d, to))
     # The owner's own lists come first: block, then direct, then proxy (a domain in two lists: first wins).
