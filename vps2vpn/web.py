@@ -35,7 +35,7 @@ import urllib.parse
 
 from . import (VERSION, abuse, aicheck, certs, clock, cluster, cores, db, devices, doctor, feedback, jobs, members,
                monitor, nodestatus, notify, paths, qr, rules, secure, shaper, subscription, system, upgrade,
-               upgradeall, joining, moving)
+               upgradeall, joining, moving, cloudfw)
 
 SETUP_TOKEN_FILE = paths.ETC + '/setup-token'
 _fails = {}                    # rate-limit bucket -> [monotonic timestamps] of failed attempts
@@ -1359,6 +1359,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'servers': (('GET', 'POST'), self.api_servers),
             'server-invite': (('POST',), self.api_server_invite),
             'move': (('GET', 'POST'), self.api_move),
+            'cloud-firewall': (('GET', 'POST'), self.api_cloud_firewall),
             'feedback': (('GET',), lambda method, s: self.json({'on': feedback.on(s), 'items': feedback.admin_list()})),
             'node-status': (('GET', 'POST'), self.api_node_status),
             'node-key': (('POST',), self.api_node_key),
@@ -2210,6 +2211,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
         code, cmd, exp = joining.make_invite(s, self.base_url(s), str(self.body_json().get('name') or ''))
         jobs.log('one-command invitation made for a new server (valid 24 hours, once)')
         return self.json({'ok': True, 'command': cmd, 'expires': exp})
+
+    def api_cloud_firewall(self, method, s):
+        """The cloud provider's firewall by API (cloudfw.py). POST {action: 'save', provider, key_id, secret, region}
+        stores the key and opens the ports now; {action: 'sync'} opens them again; {action: 'off'} forgets the key."""
+        if method == 'GET':
+            return self.json(cloudfw.view())
+        d = self.body_json()
+        act = d.get('action')
+        if act == 'off':
+            cloudfw.forget()
+            jobs.log('cloud firewall key removed')
+            return self.json(cloudfw.view())
+        if act == 'save':
+            try:
+                cloudfw.save_key(d.get('provider') or 'lightsail', d.get('key_id'), d.get('secret'), d.get('region'))
+            except ValueError as e:
+                return self.json({'error': str(e)}, 400)
+        elif act != 'sync':
+            return self.json({'error': 'action: save, sync or off'}, 400)
+        try:
+            cloudfw.sync(s, jobs.log)
+        except ValueError as e:
+            return self.json(dict(cloudfw.view(), error=str(e)), 502)
+        return self.json(cloudfw.view())
 
     def api_move(self, method, s):
         """Moving the main server (moving.py). GET: state; POST {action: 'ticket'} (the admin password again: the

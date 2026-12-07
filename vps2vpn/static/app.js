@@ -72,6 +72,9 @@ const T = {
     mv: '搬到新服务器', mv_tip: '主服务器要换机器时用：点击后输入管理员密码，得到一行命令，在新服务器上粘贴运行（root 或能用 sudo 的账号）。新服务器会用同一个面板端口安装，直接从这台拷走全部账号、设置和子服务器，管理员账号密码不变。命令 2 小时内有效，只能用一次。有域名的话之后只要把域名解析改到新服务器；没有域名时，这台会把大家的 App 转到新服务器，等没人再从这里来时再关掉这台。',
     mv_make: '生成搬家命令', mv_done: (h, n) => '这台已搬到 ' + h + '：不再同步子服务器、不再发 Telegram 消息。' + (n ? '最近 3 天还有 ' + n + ' 个账号从这里拉订阅（已自动转到新服务器），等变成 0 再关掉这台。' : '最近没有人再从这里拉订阅，可以关掉这台了。'),
     mv_undo: '撤销搬家', q_mv_undo: '撤销搬家？', mv_undo_tip: '这台会重新同步子服务器、发 Telegram 消息。新服务器也在运行时，两台会一起同步子服务器：请先关掉新服务器。',
+    cfw: '让面板自己放行云防火墙（可选）', cfw_tip: '目前支持 AWS Lightsail。在 AWS 控制台为面板建一个只能改防火墙的访问密钥（权限只要 lightsail:GetInstances 和 lightsail:OpenInstancePublicPorts），填在下面。之后面板需要的端口会自己放行，更换端口时也一样。只会添加规则，不会删掉你自己加的。密钥只存在这台服务器上，不进备份。',
+    cfw_key: 'Access key ID', cfw_secret: 'Secret access key', cfw_region: '区域（可不填，会自动识别，如 ap-southeast-1）', cfw_save: '保存并放行', cfw_sync: '再放行一次', cfw_off: '删除密钥',
+    cfw_on: '已连接', cfw_opened: '已放行：', cfw_failed: '放行失败：',
     upg_all_go: v => '一键升级全部服务器到 ' + v,
     upg_all_tip: n => (n ? '先升级这台主服务器，再一台一台升级 ' + n + ' 台子服务器。' : '') + '每台升级前自动备份，升级后检查代理是否都正常；不正常就自动退回原来的版本并停下，不会再去升级别的服务器。每台大约 1–2 分钟，期间那台的节点断开几秒。不用守着，结束后发 Telegram 告诉你结果。',
     upg_all_run: '全部服务器升级中', upg_all_main: '主服务器', upg_all_wait: '升级中…', upg_all_left: n => '还有 ' + n + ' 台排队',
@@ -239,6 +242,9 @@ const T = {
     mv: 'Move to a new server', mv_tip: 'When the main server changes machines: enter the admin password to get one command, and run it on the new server (as root or an account that can use sudo). The new server installs with the same panel port and copies every account, setting and joined server straight from this one; the admin login stays the same. Valid for 2 hours, once. With a domain, only the DNS changes afterwards; without one, this server sends everyone\'s apps on to the new one: switch it off once nobody comes here any more.',
     mv_make: 'Make the move command', mv_done: (h, n) => 'This server moved to ' + h + ': it no longer syncs the joined servers or sends Telegram messages. ' + (n ? n + (n === 1 ? ' account' : ' accounts') + ' fetched from here in the last 3 days (sent on to the new server): switch this one off once that is 0.' : 'Nobody fetched from here lately: you can switch this server off.'),
     mv_undo: 'Undo the move', q_mv_undo: 'Undo the move?', mv_undo_tip: 'This server syncs the joined servers and sends Telegram messages again. If the new server runs too, both would sync them: switch the new one off first.',
+    cfw: 'Let the panel open the cloud firewall (optional)', cfw_tip: 'AWS Lightsail for now. In the AWS console make an access key that may only change the firewall (lightsail:GetInstances and lightsail:OpenInstancePublicPorts) and enter it below. The panel then opens the ports it needs by itself, also after a port change. It only adds rules and never removes yours. The key stays on this server and is not in backups.',
+    cfw_key: 'Access key ID', cfw_secret: 'Secret access key', cfw_region: 'Region (optional, found by itself; like ap-southeast-1)', cfw_save: 'Save and open', cfw_sync: 'Open again', cfw_off: 'Remove the key',
+    cfw_on: 'Connected', cfw_opened: 'Opened: ', cfw_failed: 'Could not open: ',
     upg_all_go: v => 'Upgrade all servers to ' + v,
     upg_all_tip: n => (n ? 'This server first, then the ' + n + (n === 1 ? ' joined server. ' : ' joined servers one at a time. ') : '') + 'Each one is backed up first and checked afterwards: if a proxy does not come back, that server puts its previous version back by itself and the run stops there, so the others are not touched. About 1–2 minutes each; that server\'s entries drop for a few seconds. Nothing to watch: Telegram tells you the result.',
     upg_all_run: 'Upgrading all servers', upg_all_main: 'This server', upg_all_wait: 'upgrading…', upg_all_left: n => n + ' waiting',
@@ -1974,6 +1980,36 @@ function upgradePanel() {
   return panel(t('upg'), null, null, box);
 }
 
+// the cloud provider's firewall by API (cloudfw.py): a details box under the ports, loaded when opened
+function cloudFwBox(current) {
+  const body = h('div', {class: 'stack', style: 'margin-top:10px'});
+  const box = h('details', {style: 'margin-top:12px'}, h('summary', {style: 'cursor:pointer;font-size:12.5px'}, t('cfw')), body);
+  const draw = v => {
+    if (!current()) return;
+    const last = v.last || {};
+    const res = v.error || last.ok === false ? h('div', {class: 'muted', style: 'font-size:12.5px;overflow-wrap:anywhere'}, t('cfw_failed') + (v.error || last.error))
+      : last.ok ? h('div', {class: 'muted', style: 'font-size:12.5px'}, t('cfw_opened') + (last.opened || []).join('、')) : null;
+    const act = (a, extra) => async e => {
+      const b = e.currentTarget; b.disabled = true;
+      try { draw(await api('cloud-firewall', Object.assign({action: a}, extra ? extra() : {}))); }
+      catch (er) { if (current()) err(er); b.disabled = false; }
+    };
+    if (v.on) {
+      body.replaceChildren(h('p', {class: 'muted', style: 'margin:0;font-size:12.5px;line-height:1.8'}, t('cfw_tip')),
+        h('div', null, chip('ok', t('cfw_on') + ' · Lightsail · ' + v.key_id + (v.region ? ' · ' + v.region : ''))), res,
+        h('div', {style: 'display:flex;flex-wrap:wrap;gap:8px'}, h('button', {class: 'btn sm', onclick: act('sync')}, t('cfw_sync')),
+          h('button', {class: 'btn sm danger', onclick: act('off')}, t('cfw_off'))));
+      return;
+    }
+    const k = h('input', {type: 'text', autocomplete: 'off'}), sct = h('input', {type: 'password', autocomplete: 'off'}), rg = h('input', {type: 'text', autocomplete: 'off'});
+    body.replaceChildren(h('p', {class: 'muted', style: 'margin:0;font-size:12.5px;line-height:1.8'}, t('cfw_tip')),
+      field(t('cfw_key'), k), field(t('cfw_secret'), sct), field(t('cfw_region'), rg), res,
+      h('div', null, h('button', {class: 'btn', onclick: act('save', () => ({provider: 'lightsail', key_id: k.value.trim(), secret: sct.value.trim(), region: rg.value.trim()}))}, t('cfw_save'))));
+  };
+  box.addEventListener('toggle', () => { if (box.open && !body.childElementCount) api('cloud-firewall').then(draw).catch(e => { if (current()) err(e); }); });
+  return box;
+}
+
 // moving the main server to a new machine in one step (moving.py)
 function movePanel(current, redraw) {
   const mv = S.data.moved, out = h('div', {class: 'stack'});
@@ -2103,7 +2139,7 @@ function drawSystem() {
       panel(t('doctor'), null, docBtn, docBox),
       h('div', {class: 'stack'},
         panel(t('ports'), null, null, h('p', {class: 'muted', style: 'margin:0 0 10px;font-size:12.5px'}, t('ports_tip')),
-          h('div', {class: 'port-list'}, d.ports.map(([p, n]) => chip('info plain', p.toUpperCase() + ' ' + n)))),
+          h('div', {class: 'port-list'}, d.ports.map(([p, n]) => chip('info plain', p.toUpperCase() + ' ' + n))), cloudFwBox(current)),
         panel(t('tg'), null, null, tgBody))),
     upgradePanel(),
     aiPanel(),
