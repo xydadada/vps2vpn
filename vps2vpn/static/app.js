@@ -747,6 +747,11 @@ class HistChart {
     }
   }
 }
+// The live chart starts empty when the page opens: draw the last minutes from the history first.
+function seedLive() {
+  const c = S.charts.live, now = Clock.now();
+  if (c && S.sysRecent) c.push(S.sysRecent.filter(p => p.t > now - 180));
+}
 async function loadSys(force) {
   if (!force && Date.now() - S.sysAt < 60000) return;
   const viewSeq = S.viewSeq, seq = ++S.sysSeq;
@@ -764,9 +769,10 @@ async function loadSys(force) {
     S.sys = [...B.values()].sort((a, b) => a.t - b.t).map(b => {
       const p = {t: b.t}; for (const k of ['cpu', 'mem', 'down', 'up']) p[k] = b.n[k] ? b.s[k] / b.n[k] : null; return p;
     });
+    S.sysRecent = r.points.slice(-4).filter(q => q[4] != null).map(([tt, , , rx, tx]) => ({t: tt, down: tx * 8 / 1e6, up: rx * 8 / 1e6}));
     S.sysAt = Date.now();
   } catch (e) { return; }
-  if (viewSeq === S.viewSeq && S.view === 'home' && S.charts.sys) { S.charts.sys.set(S.sys); S.charts.net.set(S.sys); }
+  if (viewSeq === S.viewSeq && S.view === 'home' && S.charts.sys) { S.charts.sys.set(S.sys); S.charts.net.set(S.sys); seedLive(); }
 }
 
 function updateHome() {

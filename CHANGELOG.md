@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Overview: the live traffic chart shows the last minutes right away when the page opens, from the server's history, instead of starting empty. / 总览：打开页面时「实时流量」图马上画出最近几分钟（取自服务器的记录），不再从空白开始。
+
 ## 0.2.58
 
 - **Faster panel and subscriptions.** Subscriptions and the app's account check (`api/me`) are built from caches that are dropped whenever a setting, account or rule file changes; with an old panel's ~8,000 imported rules a request took about 270 ms and now about 2 ms. The admin pages are lighter and the charts draw again (#434, #436).
