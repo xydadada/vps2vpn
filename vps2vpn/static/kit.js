@@ -160,8 +160,8 @@ class Tween{constructor(el,format){this.el=el;this.format=format||(v=>String(Mat
  set(v){if(v==null||!isFinite(v)){this.to=null;this.v=null;this.el.textContent=this.format(null);return;}if(this.v==null){this.v=this.to=v;this.el.textContent=this.format(v);return;}this.from=this.v;this.to=v;this.t0=performance.now();Ticker.start();}
  tick(t){if(this.to==null||this.v===this.to)return false;const k=Math.min(1,(t-this.t0)/this.dur),e=1-Math.pow(1-k,3);this.v=k>=1?this.to:this.from+(this.to-this.from)*e;this.el.textContent=this.format(this.v);return k<1;}}
 
-function measureCanvas(cv,rect){const r=rect||cv.getBoundingClientRect();if(r.width>0&&r.height>0)cv._sz={w:r.width,h:r.height};return {w:r.width,h:r.height};}
-function setupCanvas(cv){const r=(cv._sz&&cv._sz.w>0&&cv._sz.h>0)?cv._sz:measureCanvas(cv),dpr=Math.min(2,window.devicePixelRatio||1);const w=Math.max(1,Math.round(r.width*dpr)),hh=Math.max(1,Math.round(r.height*dpr));if(cv.width!==w||cv.height!==hh){cv.width=w;cv.height=hh;}const ctx=cv.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);return {ctx,w:r.width,h:r.height};}
+function measureCanvas(cv,rect){const r=rect||cv.getBoundingClientRect(),sz={w:r.width,h:r.height};if(sz.w>0&&sz.h>0)cv._sz=sz;return sz;}
+function setupCanvas(cv){const r=(cv._sz&&cv._sz.w>0&&cv._sz.h>0)?cv._sz:measureCanvas(cv),dpr=Math.min(2,window.devicePixelRatio||1);const w=Math.max(1,Math.round(r.w*dpr)),hh=Math.max(1,Math.round(r.h*dpr));if(cv.width!==w||cv.height!==hh){cv.width=w;cv.height=hh;}const ctx=cv.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);return {ctx,w:r.w,h:r.h};}
 if(typeof window!=='undefined')window.addEventListener('resize',()=>{for(const c of document.querySelectorAll('canvas'))c._sz=null;Ticker.dirtyAll();});
 function niceStep(max,count){const raw=max/count,mag=Math.pow(10,Math.floor(Math.log10(raw||1))),n=raw/mag;return (n<=1?1:n<=2?2:n<=2.5?2.5:n<=5?5:10)*mag;}
 /* Monotone cubic through points in screen space: smooth, never overshoots. */

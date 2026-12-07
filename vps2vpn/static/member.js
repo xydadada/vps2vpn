@@ -438,7 +438,7 @@ function invList() {
         revBtn));
   });
   const sep = L === 'zh' ? '：' : ': ', joiner = L === 'zh' ? '，' : ', ';
-  const who = me.invitees.length ? h('div', {class: 'muted m-tip'}, t('invitees') + sep + me.invitees.map(x => x.name + ' (' + x.quota_gb + ' GB' + (x.active ? '' : ', ' + t('paused')) + ')').join(joiner)) : null;
+  const who = me.invitees.length ? h('div', {class: 'muted m-tip'}, t('invitees') + sep + me.invitees.map(x => x.name + ' (' + x.quota_gb + ' GB' + (x.active ? '' : ', ' + t('paused').toLowerCase()) + ')').join(joiner)) : null;
   return h('div', {class: 'stack'}, rows.length ? h('div', {class: 'tl'}, rows) : h('div', {class: 'muted m-tip'}, t('inv_none')), who);
 }
 

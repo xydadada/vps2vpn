@@ -166,7 +166,7 @@ details.more>div{margin-top:10px;color:var(--muted);font-size:12.5px;line-height
 .sync{font-size:12px;color:var(--muted)}
 .page{display:flex;flex-direction:column;gap:16px;animation:fade .25s ease-out}
 @keyframes fade{from{opacity:0;transform:translateY(4px)}}
-.grid{display:grid;gap:16px;align-items:start}.g-2-1{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}.g-2{grid-template-columns:repeat(2,minmax(0,1fr))}.g-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.grid{display:grid;gap:16px}.g-2-1{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}.g-2{grid-template-columns:repeat(2,minmax(0,1fr))}.g-3{grid-template-columns:repeat(3,minmax(0,1fr))}
 .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
 .kpi{padding:16px 18px;position:relative;overflow:hidden}
 .kpi-l{font-size:12px;font-weight:700;color:var(--text-2);display:flex;align-items:center;gap:8px}

@@ -75,8 +75,11 @@ const Ticker = {items: new Set(), add(o) { this.items.add(o); }, remove(o) { thi
 const placeTip = noop;
 ''' + sec_canvas + '\n' + sec_charts + r'''
 const cv = mkEl('canvas');
-setupCanvas(cv);
-setupCanvas(cv);
+const first = setupCanvas(cv);
+// the size is real numbers on the first (measured) and on later (cached) calls: a NaN size drew nothing
+assert.deepEqual([first.w, first.h, cv.width, cv.height], [400, 180, 800, 360]);
+const cached = setupCanvas(cv);
+assert.deepEqual([cached.w, cached.h, cv.width, cv.height], [400, 180, 800, 360]);
 setupCanvas(cv);
 assert.equal(gcrCalls, 1, 'canvas dimensions must be cached after first measure');
 resizeCb();

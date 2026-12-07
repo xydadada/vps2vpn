@@ -941,7 +941,7 @@ function renderUsersList() {
         h('div', {style: 'min-width:0'}, h('b', null, u.online ? h('span', {class: 'on-dot', title: t('online_now')}) : null, u.name),
           h('small', null, u.online ? t('online_now') + (dev ? ' · ' + dev + (u.max_ips ? '/' + u.max_ips : '') + ' ' + tn('devices', dev) : '') + ' · ' + protoNames(u.online.protocols).join(' / ')
             : noteText(u.note) || (u.last_seen ? t('last_seen') + ' ' + fmt.ago(u.last_seen) : '—')),
-          h('div', {class: 'mob-exp' + (FILTERS.soon(u) ? ' warn' : '')}, t('expires') + ': ' + expText(u)))),
+          h('div', {class: 'mob-exp' + (FILTERS.soon(u) ? ' warn' : '')}, t('expires') + (L === 'zh' ? '：' : ': ') + expText(u)))),
       h('div', {class: 'c-use'}, usageBar(u)),
       h('div', {class: 'c-exp'}, h('span', {class: u.expire_at || u.expire_after_days ? 'num' : null, style: FILTERS.soon(u) ? 'color:var(--warn);font-weight:600' : null}, expText(u)), u.reset_day || u.max_ips ? h('div', {class: 'cell-sub'},
         [u.reset_day ? t('reset_on').replace('{d}', u.reset_day) : '', u.max_ips ? t('dev_limit') + ' ' + u.max_ips : ''].filter(Boolean).join(' · ')) : null,
