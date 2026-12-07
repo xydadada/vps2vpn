@@ -69,6 +69,9 @@ const T = {
     srv_upg: v => '升级到 ' + v, srv_upg_run: '升级中', srv_upg_failed: '上次升级没成功，已退回原来的版本：',
     srv_upg_old: v => '版本 ' + v + ' 较旧：在那台服务器上运行一次安装命令升级（升级后就能在这里一键升级）',
     srv_invite: '用一行命令添加新服务器', srv_invite_tip: '在新服务器上粘贴运行下面这行命令（root 或能用 sudo 的账号）。它会安装 vps2vpn 并自动加入这里，不用打开新服务器的面板，也不用复制加入码。24 小时内有效，只能用一次。装完屏幕上会列出要在云防火墙放行的端口，放行后它会自己加入。', srv_invite_name: '显示名字（可不填，默认用它所在的城市）', srv_invite_make: '生成命令',
+    mv: '搬到新服务器', mv_tip: '主服务器要换机器时用：点击后输入管理员密码，得到一行命令，在新服务器上粘贴运行（root 或能用 sudo 的账号）。新服务器会用同一个面板端口安装，直接从这台拷走全部账号、设置和子服务器，管理员账号密码不变。命令 2 小时内有效，只能用一次。有域名的话之后只要把域名解析改到新服务器；没有域名时，这台会把大家的 App 转到新服务器，等没人再从这里来时再关掉这台。',
+    mv_make: '生成搬家命令', mv_done: (h, n) => '这台已搬到 ' + h + '：不再同步子服务器、不再发 Telegram 消息。' + (n ? '最近 3 天还有 ' + n + ' 个账号从这里拉订阅（已自动转到新服务器），等变成 0 再关掉这台。' : '最近没有人再从这里拉订阅，可以关掉这台了。'),
+    mv_undo: '撤销搬家', q_mv_undo: '撤销搬家？', mv_undo_tip: '这台会重新同步子服务器、发 Telegram 消息。新服务器也在运行时，两台会一起同步子服务器：请先关掉新服务器。',
     upg_all_go: v => '一键升级全部服务器到 ' + v,
     upg_all_tip: n => (n ? '先升级这台主服务器，再一台一台升级 ' + n + ' 台子服务器。' : '') + '每台升级前自动备份，升级后检查代理是否都正常；不正常就自动退回原来的版本并停下，不会再去升级别的服务器。每台大约 1–2 分钟，期间那台的节点断开几秒。不用守着，结束后发 Telegram 告诉你结果。',
     upg_all_run: '全部服务器升级中', upg_all_main: '主服务器', upg_all_wait: '升级中…', upg_all_left: n => '还有 ' + n + ' 台排队',
@@ -233,6 +236,9 @@ const T = {
     srv_upg: v => 'Upgrade to ' + v, srv_upg_run: 'Upgrading', srv_upg_failed: 'The last upgrade did not work; the previous version was put back: ',
     srv_upg_old: v => 'Version ' + v + ' is old: run the install command on that server once (after that it can be upgraded from here)',
     srv_invite: 'Add a new server with one command', srv_invite_tip: 'Paste this command on the new server (as root or an account that can use sudo). It installs vps2vpn and joins this server by itself: no need to open its panel or copy a join code. Valid for 24 hours, once. At the end it lists the ports to open in the cloud firewall; once they are open it joins by itself.', srv_invite_name: 'Name (optional; its city by default)', srv_invite_make: 'Make the command',
+    mv: 'Move to a new server', mv_tip: 'When the main server changes machines: enter the admin password to get one command, and run it on the new server (as root or an account that can use sudo). The new server installs with the same panel port and copies every account, setting and joined server straight from this one; the admin login stays the same. Valid for 2 hours, once. With a domain, only the DNS changes afterwards; without one, this server sends everyone\'s apps on to the new one: switch it off once nobody comes here any more.',
+    mv_make: 'Make the move command', mv_done: (h, n) => 'This server moved to ' + h + ': it no longer syncs the joined servers or sends Telegram messages. ' + (n ? n + (n === 1 ? ' account' : ' accounts') + ' fetched from here in the last 3 days (sent on to the new server): switch this one off once that is 0.' : 'Nobody fetched from here lately: you can switch this server off.'),
+    mv_undo: 'Undo the move', q_mv_undo: 'Undo the move?', mv_undo_tip: 'This server syncs the joined servers and sends Telegram messages again. If the new server runs too, both would sync them: switch the new one off first.',
     upg_all_go: v => 'Upgrade all servers to ' + v,
     upg_all_tip: n => (n ? 'This server first, then the ' + n + (n === 1 ? ' joined server. ' : ' joined servers one at a time. ') : '') + 'Each one is backed up first and checked afterwards: if a proxy does not come back, that server puts its previous version back by itself and the run stops there, so the others are not touched. About 1–2 minutes each; that server\'s entries drop for a few seconds. Nothing to watch: Telegram tells you the result.',
     upg_all_run: 'Upgrading all servers', upg_all_main: 'This server', upg_all_wait: 'upgrading…', upg_all_left: n => n + ' waiting',
@@ -896,7 +902,8 @@ function updateHome() {
     quotaPaused, d.pending_requests || 0, d.open_feedback || 0,
     cap && smu >= cap * .8 ? [fmt.bytes(smu), fmt.bytes(cap), smu >= cap] : 0,
     d.line_trouble || [], d.renew_days != null && d.renew_days <= 7 ? [d.renew_days, s.vps_renew_note || ''] : 0,
-    (up.newer || upBehind) && !up.running && !upAllRun && !s.auto_upgrade ? [up.latest, upBehind, upHasNodes] : 0, upgFailed ? up.last.to : 0]);
+    (up.newer || upBehind) && !up.running && !upAllRun && !s.auto_upgrade ? [up.latest, upBehind, upHasNodes] : 0, upgFailed ? up.last.to : 0,
+    d.moved ? [d.moved.to, d.moved.still] : 0]);
   const alertsEl = $('alerts');
   const alertsDs = alertsEl && (alertsEl.dataset || (alertsEl.dataset = {}));
   if (alertsEl && alertsDs.sig !== alertSig) {
@@ -917,6 +924,8 @@ function updateHome() {
     if ((up.newer || upBehind) && !up.running && !upAllRun && !s.auto_upgrade)
       al.push(h('div', {class: 'alert'}, icon('arrowUp'), up.newer ? t('upg_new')(up.latest) : t('upg_nodes_behind')(upBehind),
         h('button', {class: 'btn sm', onclick: () => go('system')}, upHasNodes ? t('upg_all_go')(up.latest) : t('upg_go')(up.latest))));
+    if (d.moved)
+      al.push(h('div', {class: 'alert warn'}, icon('server'), t('mv_done')(d.moved.to, d.moved.still || 0), h('button', {class: 'btn sm', onclick: () => go('system')}, t('mv'))));
     if (upgFailed)
       al.push(h('div', {class: 'alert bad'}, icon('alert'), t('upg_failed')(up.last.to), h('button', {class: 'btn sm', onclick: () => go('system')}, t('upg'))));
     alertsEl.replaceChildren(...al);
@@ -1965,6 +1974,35 @@ function upgradePanel() {
   return panel(t('upg'), null, null, box);
 }
 
+// moving the main server to a new machine in one step (moving.py)
+function movePanel(current, redraw) {
+  const mv = S.data.moved, out = h('div', {class: 'stack'});
+  if (mv) {
+    const undo = h('button', {class: 'btn sm'}, t('mv_undo'));
+    undo.onclick = async () => {
+      if (!await confirmBox(t('q_mv_undo'), t('mv_undo_tip'), {confirm: t('mv_undo')}) || !current()) return;
+      undo.disabled = true;
+      try { await api('move', {action: 'undo'}); await load(); if (current()) redraw(); } catch (e) { if (current()) err(e); undo.disabled = false; }
+    };
+    return panel(t('mv'), null, null, h('div', {class: 'stack'}, h('div', {class: 'alert warn'}, icon('server'), t('mv_done')(mv.to, mv.still || 0)), h('div', null, undo)));
+  }
+  const make = h('button', {class: 'btn'}, icon('server'), t('mv_make'));
+  make.onclick = async () => {
+    const pw = await askPassword(t('mv_make'));
+    if (pw == null || !current()) return;
+    make.disabled = true;
+    try {
+      const r = await api('move', {action: 'ticket', password: pw});
+      if (!current()) return;
+      out.replaceChildren(h('code', {style: 'display:block;padding:12px;overflow-wrap:anywhere;user-select:all'}, r.command),
+        h('div', null, h('button', {class: 'btn sm', onclick: () => copyText(r.command, t('mv'))}, icon('copy'), t('copy_btn'))));
+    } catch (e) { if (current()) err(e); }
+    make.disabled = false;
+  };
+  return panel(t('mv'), null, null, h('div', {class: 'stack'},
+    h('p', {class: 'muted', style: 'margin:0;font-size:12.5px;line-height:1.8'}, t('mv_tip')), h('div', null, make), out));
+}
+
 function drawSystem() {
   const current = pageCurrent('system', true);
   if (!current()) return;
@@ -2076,6 +2114,7 @@ function drawSystem() {
       panel(t('backup'), null, null, h('p', {class: 'muted', style: 'margin:0 0 12px;font-size:12.5px;line-height:1.8'}, t('backup_tip')),
         h('div', {class: 'act-grid'}, backupBtn,
           h('label', {class: 'btn'}, icon('arrowUp'), t('restore'), restore)))),
+    d.settings.node_master ? null : movePanel(current, redraw),
     panel(t('logs'), [t('rules_age') + ' ' + (d.rules_age == null ? '—' : dur(d.rules_age) + (L === 'zh' ? '' : ' ') + t('ago')), t('version') + ' ' + d.version, d.os].filter(Boolean).join(' · '),
       h('div', {style: 'display:flex;flex-wrap:wrap;gap:8px'}, rulesBtn, restartBtn),   // the English labels need two rows on a phone
       h('div', {class: 'log'}, d.log.join('\n') || '—'))));

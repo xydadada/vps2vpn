@@ -462,6 +462,7 @@ vps2vpn upgrade           # 升级到最新正式版（和面板里的「一键�
 vps2vpn bench             # 测服务器本身的网速（--quick 测得短一些）
 vps2vpn add-server <加入码> # 把另一台服务器加进来（和面板「多服务器」页一样；--name、--rate、--via）
 vps2vpn invite-server     # 打印一行命令：在新服务器上运行，装好后自己加入这台（--name 东京）
+vps2vpn move-ticket       # 主服务器换机器：打印一行命令，在新机器上运行，一步搬过去（见 docs/move-main-server.md）
 vps2vpn server-via <服务器> [127.0.0.1:端口|off]  # 查看或设置经 SSH 转发连那台子服务器的面板
 vps2vpn backup            # 立即备份一次，单独一个文件，不会被每天的自动备份覆盖（都在 /var/lib/vps2vpn/backups）
 vps2vpn disable-2fa       # 丢了验证器手机时关掉两步验证

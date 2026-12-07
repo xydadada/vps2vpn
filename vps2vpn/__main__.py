@@ -472,6 +472,59 @@ def cmd_join_main(a):
     print('放行后这台会自己加入（24 小时内每分钟试一次），不用再运行任何命令。')
 
 
+def cmd_move_ticket(a):
+    """On the old main server: the one line that moves everything to a new machine (moving.py)."""
+    from . import moving
+    s = db.settings()
+    host = s['domain'] or s['public_host']
+    h = '[%s]' % host if ':' in host else host
+    code, cmd, exp = moving.make_ticket(s, 'https://%s:%d' % (h, s['panel_port']))
+    print('Run this on the NEW server (valid 2 hours, once). It copies everything from this one.')
+    print('在新服务器上运行（2 小时内有效，只能用一次），它会把这台的一切搬过去：')
+    print()
+    print(cmd)
+
+
+def cmd_move_from(a):
+    """On a new server (install.sh with V2V_MOVE): take over everything from the old main server."""
+    from . import moving
+    try:
+        t = moving.parse(a.code)
+    except ValueError as e:
+        sys.exit(str(e))
+    s = db.settings()
+    if s['setup_done'] and (db.users() or s['servers']) and not a.force:
+        sys.exit('this server already has accounts or servers; a move replaces all of them (add --force to go on)')
+    moving.start(a.code)
+    host = urllib.parse.urlsplit(t['url']).hostname
+    print('copying everything from %s / 正在从 %s 搬过来…' % (host, host))
+    until = time.time() + max(30, a.wait)
+    st = moving.status()
+    while st['pending'] and time.time() < until:
+        time.sleep(3)                    # the panel does it (moving.step): the restore belongs in its process
+        st = moving.status()
+    done = st['done'] or {}
+    s = db.settings()
+    if st['pending']:
+        sys.exit('not done yet (%s); the panel keeps trying until the ticket expires. Check: vps2vpn info'
+                 % (st['pending'].get('error') or 'waiting'))
+    if not done.get('ok'):
+        sys.exit('the move did not work / 搬家没成功: %s' % done.get('error', ''))
+    print()
+    print('Moved: %d accounts, %d joined servers. The admin login is the old one.' % (done['users'], done['servers']))
+    print('搬好了：%d 个账号、%d 台子服务器。管理员账号和密码和旧服务器一样。' % (done['users'], done['servers']))
+    print('Panel / 面板: %s' % panel_url(s))
+    print()
+    if s['domain']:
+        print('Now point %s to this server (%s) in your DNS. The certificate is requested as soon as it does.' % (s['domain'], s['public_host']))
+        print('现在去域名解析把 %s 改成这台的地址 %s，改好后证书会自动申请。等大家都连上这台再关旧服务器。' % (s['domain'], s['public_host']))
+    else:
+        print('Keep the old server on for now: it sends everyone\'s apps here. Its panel shows how many still come;')
+        print('switch it off once that is 0. Tip: a domain makes the next move invisible to everyone.')
+        print('旧服务器先别关：它会把大家的 App 转到这台。旧面板上会显示还有几个人从旧地址来，变成 0 再关。')
+        print('建议绑一个域名，以后再搬家大家都不用做任何事。')
+
+
 def cmd_backup(a):
     print(jobs.backup())
 
@@ -523,6 +576,13 @@ def main(argv=None):
     x.add_argument('code')
     x.add_argument('--wait', type=int, default=60, help='seconds to keep trying here (the panel goes on for 24 hours)')
     x.set_defaults(fn=cmd_join_main)
+    x = sub.add_parser('move-ticket', help='print the one command that moves this main server to a new machine')
+    x.set_defaults(fn=cmd_move_ticket)
+    x = sub.add_parser('move-from', help='take over everything from the old main server of a move ticket (install.sh)')
+    x.add_argument('code')
+    x.add_argument('--wait', type=int, default=300)
+    x.add_argument('--force', action='store_true', help='also when this server already has accounts')
+    x.set_defaults(fn=cmd_move_from)
     x = sub.add_parser('upgrade', help='install the newest release (verified), as the panel\'s Upgrade button')
     x.add_argument('--reinstall', action='store_true', help='also when this is the newest version')
     x.add_argument('--all', action='store_true', help='this server, then each joined server in turn (stops at the first failure)')

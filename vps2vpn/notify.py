@@ -66,6 +66,9 @@ def send(text, key=None, every=6 * 3600, s=None, buttons=None):
     s = _target(s)
     if not (s.get('tg_token') and s.get('tg_chat') and s.get('tg_verified') is True):
         return False
+    from . import moving
+    if moving.moved():
+        return False                  # the new main server (moving.py) sends the alerts now, not both
     now = time.monotonic()            # wall-clock jumps (NTP, manual set) must not mute or unmute alerts
     if now < _unreachable_until[0]:
         # Telegram did not answer a moment ago: every alert would wait out its own timeout, one after the

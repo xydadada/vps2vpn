@@ -1451,6 +1451,9 @@ def loop(stop, log=print):
             return
         try:
             time.sleep(1)           # let a burst of edits settle
+            from . import moving
+            if moving.moved():
+                continue            # moved to a new main server (moving.py): it syncs them now, not twice
             sync_all(log)
         except Exception as e:      # never let the loop die
             log('server sync error: %r' % e)
