@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Shadowrocket: banks and payment sites get their real address (`always-real-ip`), as in the Clash file. / 小火箭：银行和支付网站拿真实地址（`always-real-ip`），和 Clash 配置一样。
 
 - **Routing fixes from comparing the old panel's rules with vps2vpn's** (12-06):
   - Chinese banks and payment (ICBC, CCB, Ping An, UnionPay, Alipay, Tenpay and others, 44 names) always go direct, are looked up by the Chinese resolver and get their real address, never a fake one; several are .com names that went through the proxy before. The owner's own lists still come first.
