@@ -3109,7 +3109,7 @@ BRAND_LOGO_RE = re.compile(r'data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+
 def validate_settings(d, s):
     """Check and normalise settings from the panel. Returns a dict of changes or an error string."""
     out = {}
-    bools = ('reality_enabled', 'hy2_enabled', 'tuic_enabled', 'hy2_hop', 'block_ads', 'block_bt', 'ai_group',
+    bools = ('reality_enabled', 'hy2_enabled', 'tuic_enabled', 'hy2_hop', 'block_ads', 'block_bt', 'ai_group', 'block_quic',
              'tune_network', 'ipv6_nodes', 'tcp_first', 'sub_flags', 'sub_compact', 'auto_all_rates',
              'member_enabled', 'member_invites', 'member_requests', 'monitor_enabled',
              'abuse_guard', 'tg_backup', 'tg_bot', 'ip_limit_pause', 'client_auto_update', 'auto_upgrade',

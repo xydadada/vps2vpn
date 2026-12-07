@@ -334,6 +334,7 @@ class RoutingComparison1206(_SubBase):
         db.set_settings(custom_block=['a.example', 'b.example'], custom_direct=['c.example'],
                         custom_proxy=['d.example', 'e.example'], hy2_enabled=True, reality_enabled=True)
         rr = subscription.singbox(db.settings(), _mk('ann', 10), BASE)['route']['rules']
+        rr = [r for r in rr if 'network' not in r]      # QUIC refusals (#426 item 8): test_routing_corpus
         own = [r for r in rr if set(r.get('domain_suffix', ())) & {'a.example', 'c.example', 'd.example'}]
         self.assertEqual(own[0], {'domain_suffix': ['a.example', 'b.example'], 'action': 'reject'})
         self.assertEqual(own[1], {'domain_suffix': ['c.example'], 'outbound': 'direct'})
