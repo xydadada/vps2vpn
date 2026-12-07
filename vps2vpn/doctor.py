@@ -219,6 +219,18 @@ def outbound():
                        'net_fail')]
 
 
+def _swap_total_kb(path='/proc/meminfo'):
+    """Total configured swap/zram in KiB from /proc/meminfo, or None if unreadable."""
+    try:
+        with open(path) as f:
+            for line in f:
+                if line.startswith('SwapTotal:'):
+                    return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
 def resources():
     out = []
     try:
@@ -233,6 +245,12 @@ def resources():
         used = h['mem_used'] / h['mem_total']
         out.append(_check('memory', used < 0.92, '%d%% used' % (used * 100), 'upgrade the plan or reduce other programs',
                           'mem', pct=int(used * 100)))
+    # Advisory only (#429): small (<1 GB) VPSes without swap/zram have no cushion during traffic spikes.
+    mem_mb = system.mem_total_mb()
+    if mem_mb < 1024 and _swap_total_kb() == 0:
+        out.append(_check('swap', None, 'no swap or zram on a %d MB server' % mem_mb,
+                          'consider enabling a 512 MB swap file or zram so traffic spikes do not trigger OOM kills',
+                          'low_mem_no_swap', mb=mem_mb))
     return out
 
 
@@ -500,6 +518,7 @@ ZH_NAMES = {
     'internet': ('服务器访问外网', '服务器自己无法访问外网，请检查云服务商的网络和 DNS 设置'),
     'disk': ('磁盘空间', '点击「自动修复」清理系统日志和安装包缓存；仍然不够，就删掉服务器上不用的大文件或升级套餐'),
     'memory': ('内存', '关闭服务器上其他占用内存的程序，或升级套餐'),
+    'swap': ('虚拟内存（Swap / zram）', ''),
     'xray_version': ('内核版本', '点击「自动修复」重新安装一次（约 1–2 分钟，用户和设置都保留）'),
     'rules': ('分流规则', '点击「自动修复」立即更新；仍然失败，说明服务器访问不了 github.com'),
     'address': ('服务器地址', 'IP 变化后，vps2vpn 会在一天内自动更新；如需立即生效，请在设置中把服务器地址改成新 IP'),
@@ -557,6 +576,7 @@ ZH_DETAIL = {
     'net_fail': '访问外网失败',
     'disk': '剩余 {mb} MB',
     'mem': '已用 {pct}%',
+    'low_mem_no_swap': '内存只有 {mb} MB 且未开启 swap/zram，建议增加 512 MB swap 或 zram 以防高峰 OOM',
     'core_proc': '打开 {fds} 个文件（上限 {limit}），内存 {mb} MB，{threads} 个线程',
     'core_unread': '读不到它的进程信息',
     'xray_ver': '当前 {v}，测试过的版本 {want}',
@@ -576,7 +596,7 @@ ZH_DETAIL = {
 }
 ZH_PLAIN = {True: '正常', False: '有问题', None: '无法判断'}
 # Intentional or expected-unavailable ok=None states that should stay neutral rather than "unknown".
-NEUTRAL_KEYS = frozenset({'skip_xray', 'skip_hy2', 'self_chosen', 'limits_unsupported'})
+NEUTRAL_KEYS = frozenset({'skip_xray', 'skip_hy2', 'self_chosen', 'limits_unsupported', 'low_mem_no_swap'})
 
 
 def is_unknown(r):
