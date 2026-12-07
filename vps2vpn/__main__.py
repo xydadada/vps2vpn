@@ -6,6 +6,8 @@ import os
 import random
 import re
 import sys
+import time
+import urllib.parse
 
 from . import VERSION, certs, cores, db, doctor, jobs, paths, rules, secure, system, web
 
@@ -130,7 +132,7 @@ def ai_brief(res):
             'advice': [a for a in (res.get('advice') or ()) if isinstance(a, str)]}
 
 
-def quick_setup(ai=None):
+def quick_setup(ai=None, first_user=True):
     """Finish the first-time setup without the web wizard (used by the one-click deployers).
     Returns the new admin login; it is shown once by the deployer and stored only on the owner's computer."""
     pw = secure.token(12)
@@ -140,7 +142,7 @@ def quick_setup(ai=None):
         place = re.sub(r'[\x00-\x1f\x7f#,=]', '', aicheck.place_name(ai) or '').strip()[:24]   # ends up in share links
         if place:
             db.set_settings(node_name=place)        # entries read "悉尼 Hysteria2" in the apps
-    if not db.users():
+    if first_user and not db.users():          # a server joining a main server gets its accounts from there
         db.add_user('我' if db.settings()['language'] == 'zh' else 'me')
     db.set_settings(setup_done=True)
     try:
@@ -405,6 +407,71 @@ def cmd_add_server(a):
           % (server['name'], server['id'], ', rate x%g' % rate if rate is not None else ''))
 
 
+def cmd_invite_server(a):
+    """On the main server: the one line that installs a new server and adds it here (joining.py)."""
+    from . import joining
+    s = db.settings()
+    if s['node_master']:
+        sys.exit('this server is managed by %s: make the invitation there' % s['node_master'])
+    host = s['domain'] or s['public_host']
+    h = '[%s]' % host if ':' in host else host
+    code, cmd, exp = joining.make_invite(s, 'https://%s:%d' % (h, s['panel_port']), a.name or '')
+    print('Run this on the new server (valid 24 hours, once) / 在新服务器上运行（24 小时内有效，只能用一次）：')
+    print()
+    print(cmd)
+
+
+def cmd_join_main(a):
+    """On a new server (install.sh with V2V_JOIN): finish its setup and join the main server of the invitation."""
+    from . import joining
+    try:
+        inv = joining.parse(a.code)
+    except ValueError as e:
+        sys.exit(str(e))
+    s = db.settings()
+    if s['servers']:
+        sys.exit('this server is a main server with servers of its own; it does not join another one')
+    login = None
+    if not s['setup_done']:
+        ai = None
+        try:
+            from . import aicheck
+            ai = aicheck.run()           # names the server after its place ("东京"), as the one-click deployer does
+        except Exception:
+            ai = None
+        login = quick_setup(ai, first_user=False)
+        print('changed:', cores.apply(force=True) or 'nothing')
+    joining.start(a.code)
+    host = urllib.parse.urlsplit(inv['url']).hostname
+    print('joining the main server %s / 正在加入主服务器 %s' % (host, host))
+    state = 'waiting'
+    until = time.time() + max(0, a.wait)
+    while True:
+        state = joining.step(print)
+        if state != 'waiting' or time.time() >= until:
+            break
+        time.sleep(10)
+    st = joining.status()
+    s = db.settings()
+    if login:
+        print()
+        print('This server\'s own panel / 这台服务器自己的面板: %s' % panel_url(s))
+        print('  admin / 管理员: %s   password / 密码: %s   (shown once / 只显示这一次)' % (login['admin_user'], login['admin_password']))
+    print()
+    if state == 'joined':
+        print('Joined: its entries are in everyone\'s subscription within a minute.')
+        print('已加入主服务器（显示为「%s」）：一分钟内大家的订阅里就有这台的节点。' % (st['joined'] or {}).get('name', ''))
+        return
+    if state == 'failed':
+        sys.exit('could not join / 没能加入: %s' % (st['joined'] or {}).get('error', ''))
+    ports = '  '.join('%s/%s' % (p, t) for t, p in system.needed_ports(s))
+    print('The main server cannot reach this one yet (%s).' % ((st['pending'] or {}).get('error') or 'no answer'))
+    print('主服务器暂时连不上这台。请在云服务商的防火墙 / 安全组放行这些端口：')
+    print('  ' + ports)
+    print('Once they are open this server joins by itself (it keeps trying for 24 hours); nothing else to run.')
+    print('放行后这台会自己加入（24 小时内每分钟试一次），不用再运行任何命令。')
+
+
 def cmd_backup(a):
     print(jobs.backup())
 
@@ -449,6 +516,13 @@ def main(argv=None):
     x = sub.add_parser('fix', help='repair what the health check found (as the panel\'s "Fix all")')
     x.add_argument('--all', action='store_true', help='also reinstall / pick a new camouflage site when needed')
     x.set_defaults(fn=cmd_fix)
+    x = sub.add_parser('invite-server', help='print the one command that installs a new server and adds it here')
+    x.add_argument('--name', default='', help='its name in the subscriptions (default: its place, e.g. Tokyo)')
+    x.set_defaults(fn=cmd_invite_server)
+    x = sub.add_parser('join-main', help='finish setup and join the main server of a one-command invitation (install.sh)')
+    x.add_argument('code')
+    x.add_argument('--wait', type=int, default=60, help='seconds to keep trying here (the panel goes on for 24 hours)')
+    x.set_defaults(fn=cmd_join_main)
     x = sub.add_parser('upgrade', help='install the newest release (verified), as the panel\'s Upgrade button')
     x.add_argument('--reinstall', action='store_true', help='also when this is the newest version')
     x.add_argument('--all', action='store_true', help='this server, then each joined server in turn (stops at the first failure)')

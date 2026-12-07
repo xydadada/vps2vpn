@@ -1012,6 +1012,23 @@ to_connection() {  # back to the ssh connection itself, after everything logged 
   TEE_PID=""
 }
 
+join_main() {  # V2V_JOIN (the main server's one-command invitation): finish setup and join it; 0 = result printed
+  case "$V2V_JOIN" in
+    v2vi1.*) ;;
+    *) warn "V2V_JOIN is not a vps2vpn invitation (it starts with v2vi1.); ignored"; return 1 ;;
+  esac
+  if ! grep -q 'join-main' "$LIB/app/vps2vpn/__main__.py" 2>/dev/null; then
+    warn "this vps2vpn release cannot join a main server by itself yet: paste its join code on the main server's Servers page"
+    return 1
+  fi
+  echo
+  if (cd / && PYTHONPATH="$LIB/app" "$PY" -m vps2vpn join-main "$V2V_JOIN"); then
+    return 0
+  fi
+  warn "joining the main server did not work (see above); this server itself is installed"
+  return 1
+}
+
 do_install() {
   local port="" activation=""
   if [ -n "${V2V_PANEL_PORT:-}" ]; then check_panel_port "$V2V_PANEL_PORT"; port="--port $V2V_PANEL_PORT"; fi
@@ -1061,6 +1078,9 @@ do_install() {
     fi
     PYTHONPATH="$LIB/app" "$PY" -m vps2vpn apply "${restart_how[@]}" >/dev/null 2>&1 \
       || warn "panel is active, but core configuration apply failed; run vps2vpn doctor"
+  fi
+  if [ -n "${V2V_JOIN:-}" ] && [ "${V2V_AUTO:-}" != 1 ] && join_main; then
+    return 0                       # it printed its own result: joined, or what is left to open
   fi
   show_result "$json"
   if [ -n "$SNAPSHOT" ]; then
