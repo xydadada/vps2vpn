@@ -25,7 +25,8 @@ const T = {
     copy: '复制订阅链接', open_page: '打开导入页面', open_app: '在 vps2vpn 客户端中打开', rotate: '更换订阅链接', reset: '清零流量',
     confirm_del: '删除后该用户的链接立即失效，不能恢复。', confirm_rotate: '旧链接会立刻失效，需要把新链接重新发给该用户。',
     confirm_reset: '这个用户本期已用的流量会归零。', enable: '启用', disable: '停用', edit: '编辑', usage: '用量', actions: '操作',
-    logo: 'Logo', logo_pick: '上传图片', logo_reset: '恢复默认', logo_big: '图片太大，最多 64 KB', logo_hint: 'PNG、JPEG、WebP 或 GIF，最多 64 KB，方形最好看；名字用上面的「节点名字」。显示在管理面板和会员中心。',
+    seal_char: '面板 Logo 上的字', seal_char_hint: '一个字，比如店名的第一个字；留空显示 V。也可以在下面上传图片。',
+    logo: 'Logo', logo_pick: '上传图片', logo_reset: '恢复默认', logo_big: '图片太大，最多 64 KB', logo_hint: 'PNG、JPEG、WebP 或 GIF，最多 64 KB，方形最好看，上传后代替上面的字；名字用「节点名字」。显示在管理面板和会员中心。',
     s_basic: '基本', s_proto: '协议（可同时开，App 里随时切换）', s_route: '分流', s_cert: '证书',
     node_name: '节点名字（显示在 App 里）', support_url: '客服 / 帮助链接（App 里显示，http(s):// 或 tg://，留空不显示）', sub_update_hours: '订阅自动更新间隔（小时，1–168；更换服务器或修改设置后，App 多久能获取到）', tune: '自动网络调优（BBR + 按内存调整缓冲区）',
     reality: 'VLESS + REALITY', reality_d: 'TCP + TLS。UDP 不通时可尝试；稳定性和可达性取决于实际网络。',
@@ -180,7 +181,8 @@ const T = {
     copy: 'Copy link', open_page: 'Open import page', open_app: 'Open in the vps2vpn app', rotate: 'New subscription link', reset: 'Reset usage',
     confirm_del: 'Their link stops working immediately. This cannot be undone.', confirm_rotate: 'The old link stops working immediately; send them the new one.',
     confirm_reset: 'This account\'s usage for the current period goes back to zero.', enable: 'Enable', disable: 'Pause', edit: 'Edit', usage: 'Usage', actions: 'Actions',
-    logo: 'Logo', logo_pick: 'Upload image', logo_reset: 'Use default', logo_big: 'Image too large (64 KB at most)', logo_hint: 'PNG, JPEG, WebP or GIF up to 64 KB, square looks best; the name is the node name above. Shown in the admin panel and the member center.',
+    seal_char: 'Letter on the logo', seal_char_hint: 'One character, e.g. the first of your name; empty shows V. Or upload an image below.',
+    logo: 'Logo', logo_pick: 'Upload image', logo_reset: 'Use default', logo_big: 'Image too large (64 KB at most)', logo_hint: 'PNG, JPEG, WebP or GIF up to 64 KB, square looks best; replaces the letter above. The name is the node name. Shown in the admin panel and the member center.',
     s_basic: 'Basics', s_proto: 'Protocols (turn on several and switch in the app)', s_route: 'Routing', s_cert: 'Certificate',
     node_name: 'Node name (shown in apps)', support_url: 'Support link shown in apps (http(s):// or tg://, empty = none)', sub_update_hours: 'Subscription refresh interval (hours, 1-168: how soon apps pick up a change)', tune: 'Automatic network tuning (BBR + buffers sized to RAM)',
     reality: 'VLESS + REALITY', reality_d: 'TCP + TLS. An option when UDP is unavailable; reliability and reachability depend on the route.',
@@ -319,7 +321,7 @@ const tn = (k, n) => (n === 1 && T[L] && T[L][k + '_1']) || t(k);
 // protocol names as the rest of the panel writes them (the server reports its internal ids)
 const PROTO = {reality: 'VLESS + REALITY', vless: 'VLESS + REALITY', hy2: 'Hysteria 2', hysteria2: 'Hysteria 2', tuic: 'TUIC v5'};
 const protoNames = list => [...new Set((list || []).map(p => PROTO[p] || p))];
-const S = {view: 'home', data: null, days: [], daysToday: null, daysAt: 0, timer: null, charts: {}, q: '', f: 'all', sort: 'id', sel: new Set(), sys: [], sysAt: 0, viewSeq: 0, pageSeq: 0, drawerSeq: 0, refreshSeq: 0, loadSeq: 0, daysSeq: 0, sysSeq: 0, sessionSeq: 0, refreshing: false, visBound: false, brand: {name: '', logo: ''}};
+const S = {view: 'home', data: null, days: [], daysToday: null, daysAt: 0, timer: null, charts: {}, q: '', f: 'all', sort: 'id', sel: new Set(), sys: [], sysAt: 0, viewSeq: 0, pageSeq: 0, drawerSeq: 0, refreshSeq: 0, loadSeq: 0, daysSeq: 0, sysSeq: 0, sessionSeq: 0, refreshing: false, visBound: false, brand: {name: '', logo: '', seal: ''}};
 const GB = 1073741824;
 
 function setLang(l) {
@@ -367,7 +369,7 @@ const legend = () => h('div', {class: 'legend'}, h('span', {style: '--c:var(--do
 const numOrNull = v => (v === '' ? null : Number(v));
 // the owner's name and logo (Settings > Basics); the V seal until a logo is uploaded
 const brandName = () => (S.data && S.data.settings && S.data.settings.node_name) || S.brand.name || 'vps2vpn';
-const seal = () => S.brand.logo ? h('span', {class: 'seal logo'}, h('img', {src: S.brand.logo, alt: ''})) : h('span', {class: 'seal'}, sealText(brandName()));
+const seal = () => S.brand.logo ? h('span', {class: 'seal logo'}, h('img', {src: S.brand.logo, alt: ''})) : h('span', {class: 'seal'}, sealText(S.data && S.data.settings && S.data.settings.brand_seal != null ? S.data.settings.brand_seal : S.brand.seal));
 const brand = () => { document.title = brandName(); return h('div', {class: 'brand'}, seal(), h('div', null, h('b', null, brandName()), h('small', null, t('brand_sub')))); };
 const AVA = ['#e5432a', '#3f5fe6', '#0b9e86', '#d4860f', '#8b5cf6', '#db2777', '#0891b2'];
 // the note an invited sign-up gets (members.py); before 0.2.50 it was always English
@@ -385,7 +387,7 @@ async function boot() {
   let hello;
   try { hello = await api('hello', undefined, {quiet: true}); } catch (e) { document.body.replaceChildren(retryBox(e.message, boot)); return; }
   setLang(hello.language);
-  S.brand = {name: hello.node_name || '', logo: hello.brand_logo || ''};
+  S.brand = {name: hello.node_name || '', logo: hello.brand_logo || '', seal: hello.brand_seal || ''};
   Theme.apply(Theme.get());
   if (!hello.setup_done) return renderSetup();
   if (!hello.logged_in) return renderLogin();
@@ -412,7 +414,7 @@ async function renderSetup() {
     loginFrame(h('div', null, h('div', {class: 'kicker'}, 'SETUP'), h('h1', null, 'vps2vpn'), h('p', {class: 'intro'}, t('setup_bad')))); return;
   }
   const w = {step: 0, username: 'admin', password: '', password2: '', first_user: L === 'zh' ? '我' : 'me', host: info.host,
-    reality_target: info.target, hy2_enabled: true, tuic_enabled: true, block_ads: true};
+    reality_target: info.target, hy2_enabled: true, tuic_enabled: true, block_ads: true, brand_seal: ''};
   const draw = () => {
     const steps = h('div', {class: 'steps'}, [0, 1, 2].map(i => h('i', {class: i <= w.step ? 'on' : ''})));
     const kids = [h('div', {class: 'kicker'}, 'SETUP · ' + (w.step + 1) + ' / 3'), steps];
@@ -430,18 +432,19 @@ async function renderSetup() {
       kids.push(h('h1', null, t('admin')), field(t('username'), f.user), field(t('password'), f.pw), field(t('password2'), f.pw2), h('div', {class: 'row'}, back, next));
     } else {
       f.first = h('input', {type: 'text', value: w.first_user, maxlength: '32'});
+      f.seal = h('input', {type: 'text', value: w.brand_seal, maxlength: '2', placeholder: 'V'});
       f.host = h('input', {type: 'text', value: w.host}); f.target = h('input', {type: 'text', value: w.reality_target});
       f.hy2 = h('input', {type: 'checkbox', checked: w.hy2_enabled}); f.tuic = h('input', {type: 'checkbox', checked: w.tuic_enabled});
       f.ads = h('input', {type: 'checkbox', checked: w.block_ads});
       next.textContent = t('build');
-      kids.push(h('h1', null, t('first_user')), field(t('name'), f.first),
+      kids.push(h('h1', null, t('first_user')), field(t('name'), f.first), field(t('seal_char'), f.seal, t('seal_char_hint')),
         h('details', {class: 'more'}, h('summary', null, t('advanced')), h('div', null, field(t('server_addr'), f.host), field(t('reality_target'), f.target),
           check(t('hy2'), f.hy2), check(t('tuic'), f.tuic), check(t('block_ads'), f.ads))),
         h('div', {class: 'row'}, back, next));
     }
     const keep = () => {
       if (f.user) { w.username = f.user.value.trim(); w.password = f.pw.value; w.password2 = f.pw2.value; }
-      if (f.first) { w.first_user = f.first.value.trim(); w.host = f.host.value.trim(); w.reality_target = f.target.value.trim();
+      if (f.first) { w.first_user = f.first.value.trim(); w.brand_seal = f.seal.value.trim(); w.host = f.host.value.trim(); w.reality_target = f.target.value.trim();
         w.hy2_enabled = f.hy2.checked; w.tuic_enabled = f.tuic.checked; w.block_ads = f.ads.checked; }
     };
     const form = h('form', {class: 'stack'}, ...kids);
@@ -454,7 +457,7 @@ async function renderSetup() {
       try {
         await api('setup', {token, username: w.username, password: w.password, first_user: w.first_user,
           settings: {language: L, public_host: w.host, reality_target: w.reality_target, hy2_enabled: w.hy2_enabled,
-            tuic_enabled: w.tuic_enabled, block_ads: w.block_ads}});
+            tuic_enabled: w.tuic_enabled, block_ads: w.block_ads, brand_seal: w.brand_seal}});
         history.replaceState(null, '', location.pathname);
         await new Promise(r => setTimeout(r, 2500));
         S.view = 'users';
@@ -1670,7 +1673,7 @@ function drawSettings() {
     h('div', {class: 'grid g-2'},
       panel(t('s_basic'), null, null, h('div', {class: 'stack'},
         field(t('lang'), sel('language', [['zh', '中文'], ['en', 'English']])),
-        field(t('time_zone'), sel('time_zone', timeZones)), field(t('node_name'), inp('node_name')), logoField(), field(t('server_addr'), inp('public_host')),
+        field(t('time_zone'), sel('time_zone', timeZones)), field(t('node_name'), inp('node_name')), field(t('seal_char'), inp('brand_seal'), t('seal_char_hint')), logoField(), field(t('server_addr'), inp('public_host')),
         field(t('support_url'), inp('support_url', 'url')), field(t('sub_update_hours'), inp('sub_update_hours', 'number')),
         check(t('tune'), cb('tune_network')), s.public_ipv6 ? check(t('ipv6_nodes') + ' · ' + s.public_ipv6, cb('ipv6_nodes')) : null,
         check(t('ip_limit_pause'), cb('ip_limit_pause')))),

@@ -25,6 +25,20 @@ class BrandLogo(ta.AdminWeb):
         self.assertEqual(self.req('POST', '/adm/api/settings', {'brand_logo': ''})[0], 200)
         self.assertEqual(db.settings()['brand_logo'], '')
 
+    def test_seal_letter_is_one_character_and_v_by_default(self):
+        self.login()
+        self.assertEqual(json.loads(self.req('GET', '/adm/api/hello')[1])['brand_seal'], '')     # the page shows V
+        for given, kept in (('恩情', '恩'), ('  x ', 'x'), ('\u2028\nA', 'A'), ('', '')):
+            st, body, _ = self.req('POST', '/adm/api/settings', {'brand_seal': given})
+            self.assertEqual(st, 200, body)
+            self.assertEqual(db.settings()['brand_seal'], kept, repr(given))
+        db.set_settings(brand_seal='恩')
+        self.assertEqual(json.loads(self.req('GET', '/mem/api/hello')[1])['brand_seal'], '恩')
+        u = db.user(db.add_user('seal-sub'))
+        before = subscription.config_version(db.settings(), u, 'https://x')
+        db.set_settings(brand_seal='Q')
+        self.assertEqual(subscription.config_version(db.settings(), u, 'https://x'), before)
+
     def test_only_small_raster_data_urls(self):
         self.login()
         svg = 'data:image/svg+xml;base64,' + base64.b64encode(b'<svg onload="alert(1)"/>').decode()

@@ -1193,7 +1193,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.json({'error': 'GET only'}, 405)
             return self.json({'setup_done': s['setup_done'], 'language': s['language'], 'version': VERSION,
                               'logged_in': db.session_ok(self.cookie('v2v')), 'node_name': s['node_name'],
-                              'brand_logo': s['brand_logo']})
+                              'brand_logo': s['brand_logo'], 'brand_seal': s['brand_seal']})
         if api == 'setup':
             return self.api_setup(s) if method == 'POST' else self.json({'error': 'POST only'}, 405)
         if api == 'setup-info':
@@ -2251,7 +2251,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json({'error': 'missing header'}, 403)
         if api == 'hello':
             return self.json({'mode': 'link' if by_link else 'login', 'logged_in': u is not None,
-                              'language': s['language'], 'node_name': s['node_name'], 'brand_logo': s['brand_logo'],
+                              'language': s['language'], 'node_name': s['node_name'], 'brand_logo': s['brand_logo'], 'brand_seal': s['brand_seal'],
                               'invites': s['member_invites'] and s['member_enabled'], 'requests': s['member_requests'],
                               'notice': s['member_notice'] if u is not None else '',
                               'member_url': '%s/%s/' % (self.base_url(s), s['member_path']) if s['member_enabled'] else ''})
@@ -3049,6 +3049,9 @@ def validate_settings(d, s):
         out['member_notice'] = ''.join(c for c in str(d['member_notice']) if c == '\n' or ord(c) >= 32).strip()[:500]
     if 'node_name' in d:
         out['node_name'] = re.sub(r'[\r\n#]', '', str(d['node_name']))[:40] or 'vps2vpn'
+    if 'brand_seal' in d:
+        seal = ''.join(c for c in str(d['brand_seal'] or '') if ord(c) >= 32 and c not in '\x7f\x85\u2028\u2029').strip()
+        out['brand_seal'] = seal[:1]
     if 'brand_logo' in d:
         logo = str(d['brand_logo'] or '').strip()
         if logo and (len(logo) > BRAND_LOGO_MAX or not BRAND_LOGO_RE.match(logo)):
