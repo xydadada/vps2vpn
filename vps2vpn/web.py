@@ -652,6 +652,60 @@ def _accepts_gzip(header_val):
     return False
 
 
+_static_lock = threading.Lock()
+_static_cache = {}
+_STATIC_CACHE_MAX = 64
+
+
+def _etag_matches(header_val, etag):
+    if not header_val or not etag:
+        return False
+    for raw in header_val.split(','):
+        tok = raw.strip()
+        if tok == '*':
+            return True
+        if tok.startswith('W/'):
+            tok = tok[2:].strip()
+        if tok == etag:
+            return True
+    return False
+
+
+def _load_static(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    stamp = (path, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    with _static_lock:
+        cached = _static_cache.get(path)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+    try:
+        with open(path, 'rb') as fh:
+            raw = fh.read()
+    except OSError:
+        return None
+    ctype = mimetypes.guess_type(path)[0] or 'application/octet-stream'
+    base_ctype = ctype.split(';', 1)[0].strip().lower()
+    if ctype.startswith('text/') or ctype.endswith('javascript'):
+        ctype += '; charset=utf-8'
+    etag = '"%s"' % hashlib.sha256(raw).hexdigest()[:16]
+    gz = None
+    if len(raw) >= 1024 and (base_ctype.startswith('text/') or base_ctype in _COMPRESSIBLE_TYPES):
+        comp = gzip.compress(raw, compresslevel=9)
+        if len(comp) < len(raw):
+            gz = comp
+    entry = (raw, gz, etag, ctype)
+    with _static_lock:
+        if len(_static_cache) >= _STATIC_CACHE_MAX:
+            _static_cache.clear()
+        _static_cache[path] = (stamp, entry)
+    return entry
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = 'nginx'
     sys_version = ''
@@ -710,7 +764,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         base_ctype = ctype.split(';', 1)[0].strip().lower()
         out_headers = dict(headers or {})
         has_ce = any(k.lower() == 'content-encoding' for k in out_headers)
-        compressible = (len(body) >= 1024 and not has_ce and
+        compressible = (code != 304 and len(body) >= 1024 and not has_ce and
                         (base_ctype.startswith('text/') or base_ctype in _COMPRESSIBLE_TYPES))
         if compressible:
             existing_vary = next((v for k, v in out_headers.items() if k.lower() == 'vary'), '')
@@ -729,8 +783,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     body = gz
                     out_headers['Content-Encoding'] = 'gzip'
         self.send_response(code)
-        self.send_header('Content-Type', ctype)
-        self.send_header('Content-Length', str(len(body)))
+        if code != 304:
+            self.send_header('Content-Type', ctype)
+            self.send_header('Content-Length', str(len(body)))
         if self.close_connection and not any(k.lower() == 'connection' for k in out_headers):
             self.send_header('Connection', 'close')
         self.send_header('X-Content-Type-Options', 'nosniff')
@@ -740,7 +795,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         for k, v in out_headers.items():
             self.send_header(k, v)
         self.end_headers()
-        if self.command != 'HEAD':
+        if self.command != 'HEAD' and code != 304:
             self.wfile.write(body)
 
     def json(self, obj, code=200, headers=None):
@@ -1264,19 +1319,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return fn(method, s)
 
     def static(self, name):
-        f = os.path.join(paths.STATIC, name)
-        if not os.path.isfile(f):
+        entry = _load_static(os.path.join(paths.STATIC, name))
+        if entry is None:
             return self.not_found()
-        ctype = mimetypes.guess_type(f)[0] or 'application/octet-stream'
-        if ctype.startswith('text/') or ctype.endswith('javascript'):
-            ctype += '; charset=utf-8'
-        with open(f, 'rb') as fh:
-            data = fh.read()
-        return self.send(200, data, ctype, {
+        raw, gz, etag, ctype = entry
+        hdrs = {
             'Cache-Control': 'no-cache',
+            'ETag': etag,
             'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
                                        "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
-            'X-Frame-Options': 'DENY'})
+            'X-Frame-Options': 'DENY',
+        }
+        if gz is not None:
+            hdrs['Vary'] = 'Accept-Encoding'
+        req_hdrs = getattr(self, 'headers', None)
+        inm = ', '.join(req_hdrs.get_all('If-None-Match') or ()) if req_hdrs else ''
+        if _etag_matches(inm, etag):
+            return self.send(304, b'', ctype, hdrs)
+        req_ae = ', '.join(req_hdrs.get_all('Accept-Encoding') or ()) if req_hdrs else ''
+        if gz is not None and _accepts_gzip(req_ae):
+            hdrs['Content-Encoding'] = 'gzip'
+            return self.send(200, gz, ctype, hdrs)
+        return self.send(200, raw, ctype, hdrs)
 
     def session_cookie(self, tok, max_age=7 * 86400):
         return 'v2v=%s; Path=/%s/; Max-Age=%d; HttpOnly; Secure; SameSite=Strict' % (
@@ -1628,10 +1692,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         public['tg_repair_needed'] = bool(s['tg_token'] and s['tg_chat'] and s.get('tg_verified') is not True)
         public['tg_token_set'] = bool(s['tg_token'])
         host = s['domain'] or s['public_host']
+        svc = system.units_active((cores.XRAY_UNIT, cores.HY2_UNIT, cores.TUIC_UNIT))
         return self.json({
             'settings': public, 'users': users, 'health': system.health(), 'version': VERSION,
-            'services': {'xray': system.unit_active(cores.XRAY_UNIT), 'hysteria': system.unit_active(cores.HY2_UNIT),
-                         'tuic': system.unit_active(cores.TUIC_UNIT)},
+            'services': {'xray': svc[cores.XRAY_UNIT], 'hysteria': svc[cores.HY2_UNIT],
+                         'tuic': svc[cores.TUIC_UNIT]},
             'cert': {'trusted': certs.trusted(host), 'names': certs.acme_names(), 'status': s['cert_status']},
             'online': None if online is None else len(online), 'rules_age': rules.mirror_age(), 'log': jobs.LOG[-60:],
             'ports': system.needed_ports(s), 'os': system.os_info(), 'base_url': base,

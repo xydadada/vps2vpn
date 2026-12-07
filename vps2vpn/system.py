@@ -27,14 +27,80 @@ def run(cmd, check=False, timeout=60):
     return r
 
 
+_UNIT_MUTATE_VERBS = frozenset((
+    'start', 'stop', 'restart', 'reload', 'reload-or-restart', 'try-restart',
+    'enable', 'disable', 'reset-failed', 'daemon-reload', 'mask', 'unmask',
+))
+_unit_active_lock = threading.Lock()
+_unit_active_cache = {}
+
+
+def invalidate_unit_cache(units=None):
+    with _unit_active_lock:
+        if units is None:
+            _unit_active_cache.clear()
+        else:
+            for u in units:
+                _unit_active_cache.pop(u, None)
+
+
 def systemctl(*args):
-    return run(['systemctl'] + list(args))
+    r = run(['systemctl'] + list(args))
+    if args and args[0] in _UNIT_MUTATE_VERBS:
+        targets = [a for a in args[1:] if isinstance(a, str) and not a.startswith('-')]
+        invalidate_unit_cache(targets if targets and args[0] != 'daemon-reload' else None)
+    return r
 
 
 def unit_active(unit):
     if not paths.LIVE:
         return None
     return run(['systemctl', 'is-active', unit]).stdout.strip() == 'active'
+
+
+_ORIG_UNIT_ACTIVE = unit_active
+
+
+def units_active(units, max_age=2.0):
+    """Query active state for multiple units in one `systemctl is-active` call, with short TTL caching."""
+    ordered = list(dict.fromkeys(units))
+    if not ordered:
+        return {}
+    if unit_active is not _ORIG_UNIT_ACTIVE:
+        return {u: unit_active(u) for u in ordered}
+    if not paths.LIVE:
+        return {u: None for u in ordered}
+    now = time.monotonic()
+    out = {}
+    missing = []
+    if max_age > 0:
+        with _unit_active_lock:
+            for u in ordered:
+                cached = _unit_active_cache.get(u)
+                if cached is not None and now - cached[0] < max_age:
+                    out[u] = cached[1]
+                else:
+                    missing.append(u)
+    else:
+        missing = ordered
+    if not missing:
+        return out
+    r = run(['systemctl', 'is-active'] + missing)
+    lines = r.stdout.splitlines()
+    if len(lines) == len(missing):
+        ts = time.monotonic()
+        with _unit_active_lock:
+            for u, line in zip(missing, lines):
+                active = line.strip() == 'active'
+                out[u] = active
+                _unit_active_cache[u] = (ts, active)
+        return out
+    for u in missing:
+        active = unit_active(u)
+        out[u] = active
+        with _unit_active_lock:
+            _unit_active_cache[u] = (time.monotonic(), active)
+    return out
 
 
 # --- kernel network tuning ----------------------------------------------------------
