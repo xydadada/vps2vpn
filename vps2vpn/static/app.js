@@ -170,7 +170,7 @@ const T = {
     q_restart: '重启代理服务？', restart_tip: '使用中的连接会断开几秒，之后自动重新连接。', restart_ok: '重启',
     clear_filter: '清除筛选', reveal: '显示', hide_secret: '隐藏',
     gh_repo: 'GitHub 项目主页', gh_server: '服务端', gh_client: '客户端',
-    top_now: '正在使用 · Top 5', top_now_sub: '按当前实时速率排行', no_active_now: '当前暂无在线用户', dev_n: n => `${n} 台设备`,
+    top_now: '在线排行 · Top 5', top_now_sub: '按当前实时速率排行', no_active_now: '当前暂无在线用户', dev_n: n => `${n} 台设备`,
     brand_sub: '自建 VPN', console: '管理面板', live_pill: '实时'
   },
   en: {

@@ -332,3 +332,14 @@ class Ring{constructor(el,o){this.el=el;this.o=Object.assign({width:12},o||{});t
 /* API helper */
 function makeApi(base,csrf){return async function api(path,method,data){const opt={method:method||'GET',credentials:'same-origin',cache:'no-store',headers:{'X-CSRF-Token':csrf}};if(data!==undefined){opt.headers['Content-Type']='application/json';opt.body=JSON.stringify(data);}
  let r;try{r=await fetch(base+path,opt);}catch{throw Error(KT.net);}let j={};try{j=await r.json();}catch{}if(!r.ok){if(r.status===401){toast(KT.relogin,'err');setTimeout(()=>location.reload(),1200);}throw Error(j.error||(KT.failed+' ('+r.status+')'));}return j;};}
+
+/* Liquid Glass specular sheen: one passive delegated pointermove listener, rAF-coalesced, skipped on touch / reduced motion. */
+if(typeof document!=='undefined'&&typeof window!=='undefined'){let sheenEl=null,sheenX=0,sheenY=0,sheenRaf=0;
+ document.addEventListener('pointermove',e=>{if(e.pointerType==='touch'||isReducedMotion())return;
+  const el=e.target&&e.target.closest?e.target.closest('.kpi,.node-card,.site,.btn.primary,.m-hero'):null;
+  if(!el){if(sheenEl){sheenEl.style.removeProperty('--mx');sheenEl.style.removeProperty('--my');sheenEl=null;}return;}
+  if(sheenEl&&sheenEl!==el){sheenEl.style.removeProperty('--mx');sheenEl.style.removeProperty('--my');}
+  sheenEl=el;sheenX=e.clientX;sheenY=e.clientY;
+  if(!sheenRaf)sheenRaf=requestAnimationFrame(()=>{sheenRaf=0;if(!sheenEl||!sheenEl.isConnected)return;
+   const r=sheenEl.getBoundingClientRect();sheenEl.style.setProperty('--mx',(sheenX-r.left)+'px');sheenEl.style.setProperty('--my',(sheenY-r.top)+'px');});
+ },{passive:true});}
