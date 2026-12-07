@@ -15,7 +15,7 @@ import time
 import urllib.request
 import uuid
 
-from . import certs, db, legacycompat, netio, paths, shaper, system
+from . import certs, db, legacycompat, netio, paths, shaper, system, xraygrpc
 
 XRAY_UNIT = 'vps2vpn-xray'
 HY2_UNIT = 'vps2vpn-hysteria'
@@ -574,11 +574,39 @@ LIVE_REMOVE_WAIT = 3.0      # seconds Xray gets to let go of a removed account's
 SS = ['ss']                 # iproute2; the panel runs as root, which SOCK_DESTROY needs (the tests prefix sudo)
 
 
+def _clean_xray_ips(raw_ips):
+    out = []
+    for raw in raw_ips:
+        ip = str(raw).strip().strip('[]')
+        if _valid_ip(ip):
+            out.append(ip)
+    return sorted(set(out))
+
+
 def _xray_online_ips(s, emails):
     """{email: [client addresses]} of the given accounts that have open connections in Xray, or None when
     Xray cannot be asked. Xray (v26.3.27) counts an address while a connection from it is open
     (app/stats/online_map.go: reference counts, AddIP when the dispatcher takes a connection, RemoveIP when it
     ends), so this is every connection the account has, not just recent ones."""
+    if _xray_api is _ORIG_XRAY_API:
+        try:
+            users = xraygrpc.online_users(s['traffic_api_port'], timeout=4)
+        except (xraygrpc.GrpcError, OSError):
+            users = None
+        if users is not None:
+            online = set()
+            for entry in users:
+                online.update(re.findall(r'user>>>(u\d+)>>>online', entry))
+            out = {}
+            for e in emails:
+                if e not in online:
+                    continue
+                try:
+                    ip_map = xraygrpc.online_ip_list(s['traffic_api_port'], e, timeout=4)
+                except (xraygrpc.GrpcError, OSError):
+                    return None
+                out[e] = _clean_xray_ips(ip_map)
+            return out
     text = _xray_api(s, 'statsgetallonlineusers')
     if text is None:
         return None
@@ -1188,6 +1216,23 @@ def _read_and_reset(query):
 
 
 def _xray_counters(s, reset):
+    try:
+        items = xraygrpc.query_stats(s['traffic_api_port'], 'user>>>', reset=reset, timeout=15)
+    except xraygrpc.GrpcError as exc:
+        if reset and exc.sent:
+            raise OSError('xray gRPC statsquery failed after send: %s' % exc) from exc
+        items = None
+    except OSError:
+        items = None
+    if items is not None:
+        out = {}
+        for name, val in items:
+            parts = name.split('>>>')        # user>>>u12>>>traffic>>>uplink
+            uid = _stat_uid(parts[1]) if len(parts) == 4 else None
+            if uid is not None and parts[3] in ('uplink', 'downlink'):
+                k = (uid, 0 if parts[3] == 'uplink' else 1)
+                out[k] = out.get(k, 0) + _count(val)
+        return out
     r = subprocess.run([paths.XRAY_BIN, 'api', 'statsquery', '--server=127.0.0.1:%d' % s['traffic_api_port'],
                         '-pattern', 'user>>>'] + (['-reset'] if reset else []),
                        capture_output=True, text=True, timeout=15)
@@ -1454,6 +1499,9 @@ def _xray_api(s, *args, timeout=4):
     return r.stdout if r.returncode == 0 else None
 
 
+_ORIG_XRAY_API = _xray_api
+
+
 _online_cache = {'at': None, 'value': None, 'reality_ok': False, 'seq': 0}
 
 
@@ -1508,32 +1556,57 @@ def _online_probe(s):
         d['conns'] += conns
 
     if s['reality_enabled'] and os.path.exists(paths.XRAY_BIN):
-        try:
-            text = _xray_api(s, 'statsgetallonlineusers')
-            if text is not None:
-                known = True
-                reality_ok = True
-                # Xray stats strings are not trusted numeric input: a single
-                # 5000-digit or Unicode-digit marker must not abort this snapshot.
-                ids = {_stat_uid('u' + marker) for marker in UID_RE.findall(text)}
-                # One budget for the whole loop, not 4 s per account: this runs on the scheduler thread
-                # (device limits, abuse scan), and many online accounts must not hold a tick for minutes.
-                end = time.monotonic() + XRAY_ONLINE_BUDGET
-                for uid in sorted(ids - {None}):
-                    left = end - time.monotonic()
-                    try:
-                        ip_text = (_xray_api(s, 'statsonlineiplist', '-email', 'u%d' % uid, timeout=min(4, left))
-                                   if left > 0.1 else None)
-                    except (OSError, subprocess.SubprocessError):
-                        ip_text = None
-                    if ip_text is None:
-                        reality_ok = False
-                        mark(uid, 'reality', (), 1)
-                    else:
-                        ips = IP_RE.findall(ip_text)
-                        mark(uid, 'reality', ips, max(1, len(ips)))
-        except (OSError, subprocess.SubprocessError):
-            pass
+        grpc_users = None
+        if _xray_api is _ORIG_XRAY_API:
+            try:
+                grpc_users = xraygrpc.online_users(s['traffic_api_port'], timeout=4)
+            except (xraygrpc.GrpcError, OSError):
+                grpc_users = None
+        if grpc_users is not None:
+            known = True
+            reality_ok = True
+            ids = {_stat_uid('u' + marker) for entry in grpc_users for marker in UID_RE.findall(entry)}
+            end = time.monotonic() + XRAY_ONLINE_BUDGET
+            for uid in sorted(ids - {None}):
+                left = end - time.monotonic()
+                try:
+                    ip_map = (xraygrpc.online_ip_list(s['traffic_api_port'], 'u%d' % uid, timeout=min(4, left))
+                              if left > 0.1 else None)
+                except (xraygrpc.GrpcError, OSError):
+                    ip_map = None
+                if ip_map is None:
+                    reality_ok = False
+                    mark(uid, 'reality', (), 1)
+                else:
+                    ips = _clean_xray_ips(ip_map)
+                    mark(uid, 'reality', ips, max(1, len(ips)))
+        else:
+            try:
+                text = _xray_api(s, 'statsgetallonlineusers')
+                if text is not None:
+                    known = True
+                    reality_ok = True
+                    # Xray stats strings are not trusted numeric input: a single
+                    # 5000-digit or Unicode-digit marker must not abort this snapshot.
+                    ids = {_stat_uid('u' + marker) for marker in UID_RE.findall(text)}
+                    # One budget for the whole loop, not 4 s per account: this runs on the scheduler thread
+                    # (device limits, abuse scan), and many online accounts must not hold a tick for minutes.
+                    end = time.monotonic() + XRAY_ONLINE_BUDGET
+                    for uid in sorted(ids - {None}):
+                        left = end - time.monotonic()
+                        try:
+                            ip_text = (_xray_api(s, 'statsonlineiplist', '-email', 'u%d' % uid, timeout=min(4, left))
+                                       if left > 0.1 else None)
+                        except (OSError, subprocess.SubprocessError):
+                            ip_text = None
+                        if ip_text is None:
+                            reality_ok = False
+                            mark(uid, 'reality', (), 1)
+                        else:
+                            ips = IP_RE.findall(ip_text)
+                            mark(uid, 'reality', ips, max(1, len(ips)))
+            except (OSError, subprocess.SubprocessError):
+                pass
     if s['hy2_enabled']:
         try:
             req = urllib.request.Request('http://127.0.0.1:%d/online' % s['hy2_stats_port'],
