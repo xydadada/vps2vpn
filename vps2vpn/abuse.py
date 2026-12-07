@@ -51,34 +51,50 @@ def _hy2_streams(s):
 def aggregate(flows, online=None):
     """flows: iterable of (uid, host, port). online: {uid: {'ips': [...], 'devices': n}}. Returns {uid: report}."""
     acc = {}
+    scan_ports = SCAN_PORTS
+    mail_ports = MAIL_PORTS
     for uid, host, port in flows:
-        a = acc.setdefault(uid, {'streams': 0, 'targets': set(), 'ports': set(), 'mail': 0, 'sweep': {}})
-        a['streams'] += 1
-        a['targets'].add((host or '').lower())
-        a['ports'].add(port)
-        if port in SCAN_PORTS:
-            a['sweep'].setdefault(port, set()).add((host or '').lower())
-        if port in MAIL_PORTS:
-            a['mail'] += 1
-    for uid in (online or {}):
-        acc.setdefault(uid, {'streams': 0, 'targets': set(), 'ports': set(), 'mail': 0, 'sweep': {}})
+        a = acc.get(uid)
+        if a is None:
+            a = [0, set(), set(), 0, {}]
+            acc[uid] = a
+        a[0] += 1
+        h = host.lower() if host else ''
+        a[1].add(h)
+        a[2].add(port)
+        if port in scan_ports:
+            sw = a[4]
+            sset = sw.get(port)
+            if sset is None:
+                sw[port] = {h}
+            else:
+                sset.add(h)
+        if port in mail_ports:
+            a[3] += 1
+    online_map = online or {}
+    for uid in online_map:
+        if uid not in acc:
+            acc[uid] = [0, set(), set(), 0, {}]
     out = {}
     for uid, a in acc.items():
-        info = (online or {}).get(uid, {})
+        info = online_map.get(uid, {})
         ips = len(info.get('ips', []))
         # The cores' estimate already folds IPv6 privacy addresses of one /64 and both stacks of one phone into
         # one device; the raw address count would flag a single phone as a shared link.
         devices = int(info['devices'] or 0) if 'devices' in info else ips
+        streams_n, targets_set, ports_set, mail_n, sweep = a
+        n_targets = len(targets_set)
+        n_ports = len(ports_set)
         flags = []
-        if ((len(a['targets']) >= FANOUT_TARGETS and len(a['ports']) >= FANOUT_PORTS and a['streams'] >= FANOUT_STREAMS)
-                or any(len(hosts) >= SCAN_TARGETS for hosts in a['sweep'].values())):
+        if ((n_targets >= FANOUT_TARGETS and n_ports >= FANOUT_PORTS and streams_n >= FANOUT_STREAMS)
+                or any(len(hosts) >= SCAN_TARGETS for hosts in sweep.values())):
             flags.append('fanout')
         if devices >= SHARED_IPS:
             flags.append('shared')
-        if a['mail'] >= 20:
+        if mail_n >= 20:
             flags.append('mail')
-        out[uid] = {'streams': a['streams'], 'targets': len(a['targets']), 'ports': len(a['ports']),
-                    'mail': a['mail'], 'ips': ips, 'devices': devices, 'flags': flags}
+        out[uid] = {'streams': streams_n, 'targets': n_targets, 'ports': n_ports,
+                    'mail': mail_n, 'ips': ips, 'devices': devices, 'flags': flags}
     return out
 
 
@@ -100,63 +116,101 @@ def split_addr(addr):
     return (host, number) if 1 <= number <= 65535 else None
 
 
+def _scan_hy2(s):
+    out = []
+    streams = _hy2_streams(s)
+    if not isinstance(streams, list):
+        raise ValueError('invalid Hysteria stream list')
+    for st in streams:
+        if not isinstance(st, dict):
+            continue
+        auth = st.get('auth')
+        hp = split_addr(st.get('req_addr'))
+        uid = cores._stat_uid(auth)          # u<id> or u<id>.<password tag> (cores.hy2_stat_id)
+        if uid is not None and hp:
+            out.append((uid, hp[0], hp[1]))
+    return out
+
+
+def _scan_tuic(s):
+    out = []
+    response = cores.TuicMeter.poll(s, 3)
+    if not isinstance(response, dict):
+        raise ValueError('invalid TUIC connections response')
+    connections = response.get('connections')
+    if connections is None:
+        connections = []
+    if not isinstance(connections, list):
+        raise ValueError('invalid TUIC connections list')
+    for c in connections:
+        if not isinstance(c, dict):
+            continue
+        m = c.get('metadata')
+        if not isinstance(m, dict):
+            continue
+        port = str(m.get('destinationPort', ''))
+        if not port or len(port) > 5 or not port.isascii() or not port.isdecimal():
+            continue
+        port_num = int(port)
+        if not 1 <= port_num <= 65535:
+            continue
+        try:
+            uid = cores.TuicMeter.owner(c)
+        except (TypeError, ValueError, AttributeError):
+            # One malformed connection must not discard the whole snapshot.
+            continue
+        if uid is not None:
+            # An API response can contain non-string host metadata.
+            # aggregate() calls .lower(), so one malformed value must
+            # not discard every otherwise valid connection in the poll.
+            host = m.get('host') or m.get('destinationIP') or ''
+            if not isinstance(host, str):
+                continue
+            out.append((uid, host, port_num))
+    return out
+
+
 def scan(s=None):
     s = s or db.settings()
     flows, coverage = [], []
-    if s['hy2_enabled']:
-        try:
-            streams = _hy2_streams(s)
-            if not isinstance(streams, list):
-                raise ValueError('invalid Hysteria stream list')
-            for st in streams:
-                if not isinstance(st, dict):
-                    continue
-                auth = st.get('auth')
-                hp = split_addr(st.get('req_addr'))
-                uid = cores._stat_uid(auth)          # u<id> or u<id>.<password tag> (cores.hy2_stat_id)
-                if uid is not None and hp:
-                    flows.append((uid, hp[0], hp[1]))
+    hy2_on = bool(s['hy2_enabled'])
+    tuic_on = bool(s['tuic_enabled'])
+    if hy2_on and tuic_on:
+        got = {}
+
+        def _worker(key, fn):
+            try:
+                got[key] = fn(s)
+            except (OSError, ValueError):
+                pass
+
+        ts = [
+            threading.Thread(target=_worker, args=('hy2', _scan_hy2), daemon=True),
+            threading.Thread(target=_worker, args=('tuic', _scan_tuic), daemon=True),
+        ]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        if 'hy2' in got:
+            flows.extend(got['hy2'])
             coverage.append('hy2')
-        except (OSError, ValueError):
-            pass
-    if s['tuic_enabled']:
-        try:
-            response = cores.TuicMeter.poll(s, 3)
-            if not isinstance(response, dict):
-                raise ValueError('invalid TUIC connections response')
-            connections = response.get('connections')
-            if connections is None:
-                connections = []
-            if not isinstance(connections, list):
-                raise ValueError('invalid TUIC connections list')
-            for c in connections:
-                if not isinstance(c, dict):
-                    continue
-                m = c.get('metadata')
-                if not isinstance(m, dict):
-                    continue
-                port = str(m.get('destinationPort', ''))
-                if not port or len(port) > 5 or not port.isascii() or not port.isdecimal():
-                    continue
-                port_num = int(port)
-                if not 1 <= port_num <= 65535:
-                    continue
-                try:
-                    uid = cores.TuicMeter.owner(c)
-                except (TypeError, ValueError, AttributeError):
-                    # One malformed connection must not discard the whole snapshot.
-                    continue
-                if uid is not None:
-                    # An API response can contain non-string host metadata.
-                    # aggregate() calls .lower(), so one malformed value must
-                    # not discard every otherwise valid connection in the poll.
-                    host = m.get('host') or m.get('destinationIP') or ''
-                    if not isinstance(host, str):
-                        continue
-                    flows.append((uid, host, port_num))
+        if 'tuic' in got:
+            flows.extend(got['tuic'])
             coverage.append('tuic')
-        except (OSError, ValueError):
-            pass
+    else:
+        if hy2_on:
+            try:
+                flows.extend(_scan_hy2(s))
+                coverage.append('hy2')
+            except (OSError, ValueError):
+                pass
+        if tuic_on:
+            try:
+                flows.extend(_scan_tuic(s))
+                coverage.append('tuic')
+            except (OSError, ValueError):
+                pass
     with cores._online_lock:
         seq0 = cores._online_cache.get('seq', 0)
     online = cores.online_detail(s, max_age=0)
