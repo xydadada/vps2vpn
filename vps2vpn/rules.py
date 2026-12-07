@@ -4,12 +4,14 @@ Rule data comes from MetaCubeX/meta-rules-dat (built from v2fly domain-list-comm
 GeoIP data): `.mrs` files for Clash/mihomo, `.srs` files for sing-box, and `.list` text files that are
 rewritten into Shadowrocket's rule-set syntax (DOMAIN-SUFFIX / DOMAIN / IP-CIDR lines).
 """
+import concurrent.futures
 import functools
 import hashlib
 import http.client
 import ipaddress
 import json
 import os
+import re
 import stat
 import threading
 import time
@@ -170,24 +172,32 @@ def custom_path(s, key, fmt, ip=False):
     return '/rules/%s-%s.%s' % (custom_name(key, ip), custom_digest(entries), ext)
 
 
-def custom_file(s, name, digest, ext):
-    """(content type, body) of one of the owner's lists as a rule file, or None when there is no such file now."""
-    found = {custom_name(k, ip): (k, ip) for k, _ in CUSTOM_TARGET for ip in (False, True)}.get(name)
-    if found is None:
-        return None
-    key, ip = found
-    entries = custom_lists(s, 'ip' if ip else 'domain')[key]
-    if len(entries) <= CUSTOM_INLINE_MAX or digest != custom_digest(entries):
-        return None
+_CUSTOM_NAME_MAP = {custom_name(k, ip): (k, ip) for k, _ in CUSTOM_TARGET for ip in (False, True)}
+
+
+@functools.lru_cache(maxsize=12)
+def _render_custom_file(ip, entries, ext):
     if ext == 'txt':          # mihomo rule provider, format text: "+." = the name and below; ipcidr: one block a line
         return 'text/plain; charset=utf-8', ''.join(('%s\n' if ip else '+.%s\n') % d for d in entries).encode()
     if ext == 'json':         # sing-box source rule set
-        rule = {'ip_cidr': entries} if ip else {'domain_suffix': entries}
+        rule = {'ip_cidr': list(entries)} if ip else {'domain_suffix': list(entries)}
         return 'application/json', json.dumps({'version': 1, 'rules': [rule]}, separators=(',', ':')).encode()
     if ext == 'list':         # Shadowrocket RULE-SET
         return 'text/plain; charset=utf-8', ''.join(
             ('%s,%s\n' % (cidr_rule(d), d)) if ip else 'DOMAIN-SUFFIX,%s\n' % d for d in entries).encode()
     return None
+
+
+def custom_file(s, name, digest, ext):
+    """(content type, body) of one of the owner's lists as a rule file, or None when there is no such file now."""
+    found = _CUSTOM_NAME_MAP.get(name)
+    if found is None:
+        return None
+    key, ip = found
+    entries = _custom_split(s)['ip' if ip else 'domain'][key]
+    if len(entries) <= CUSTOM_INLINE_MAX or digest != _digest(entries):
+        return None
+    return _render_custom_file(ip, entries, ext)
 
 
 def cidr_rule(net):
@@ -200,13 +210,13 @@ def dns_plan(s):
     sent direct are looked up by the Chinese resolver, names sent through the proxy by the remote one. Built
     from route_plan itself, so a domain the owner moved to the other list is looked up where its traffic goes
     (the cn list's catch-all would otherwise ask a Chinese resolver about Google's .cn names)."""
-    return [(v, 'local' if to in ('direct', 'cn') else 'remote') for kind, v, to in route_plan(s)
+    return [(v, 'local' if to in ('direct', 'cn') else 'remote') for kind, v, to in _route_plan_tuple(s)
             if kind == 'suffix' and to in ('direct', 'cn', 'proxy')]
 
 
 def dns_files(s):
     """[(rule file name, 'local' | 'remote')] for the owner's lists that go out as rule files (see dns_plan)."""
-    return [(custom_name(v), 'local' if to == 'direct' else 'remote') for kind, v, to in route_plan(s)
+    return [(custom_name(v), 'local' if to == 'direct' else 'remote') for kind, v, to in _route_plan_tuple(s)
             if kind == 'custom' and to in ('direct', 'proxy')]
 
 
@@ -244,27 +254,18 @@ def broadly_covered(d, own, words, coverage=None):
             or any(w in d for key, _ in CUSTOM_TARGET for w in words[key]))
 
 
-def route_plan(s):
-    """Ordered (match, target) pairs shared by every client format.
-
-    match: ('set', name) | ('suffix', domain) | ('keyword', word) | ('cidr', address block) |
-           ('custom', setting key: its domains as a rule file) | ('custom-ip', setting key: its address blocks as a
-           rule file) | ('final', None). Address blocks only match connections made to an address (no lookup).
-    target: 'proxy' | 'direct' | 'reject' | 'ai' | 'cn' | 'final'
-    """
+@functools.lru_cache(maxsize=8)
+def _route_plan_cached(block_ads, ai_group, lists):
+    split = _split_custom(lists)
+    own, words, nets = split['domain'], split['keyword'], split['ip']
     plan = [('set', 'private', 'direct'), ('set', 'private-ip', 'direct')]
     seen = set()
-    own, words, nets = custom_lists(s), custom_lists(s, 'keyword'), custom_lists(s, 'ip')
-    # A broad entry of the owner's (a whole top-level domain like "cn", a parent domain, a keyword) does not
-    # swallow the built-in exceptions under it: services.googleapis.cn still goes through the proxy when the
-    # direct list says "cn" (#426). An entry that names the exception itself, or a name under it, still wins.
-    split = _custom_split(s)['domain']
-    coverage = _coverage(tuple(split[key] for key, _ in CUSTOM_TARGET))
-    for d, to in safety_exceptions(s):
+    coverage = _coverage(tuple(own[key] for key, _ in CUSTOM_TARGET))
+    ex_s = {'block_ads': block_ads, 'ai_group': ai_group}
+    for d, to in safety_exceptions(ex_s):
         if broadly_covered(d, own, words, coverage):
             seen.add(d)
             plan.append(('suffix', d, to))
-    # The owner's own lists come first: block, then direct, then proxy (a domain in two lists: first wins).
     for key, to in CUSTOM_TARGET:
         seen.update(own[key])
         if len(own[key]) > CUSTOM_INLINE_MAX:
@@ -276,7 +277,7 @@ def route_plan(s):
             plan.append(('custom-ip', key, to))
         else:
             plan += [('cidr', n, to) for n in nets[key]]
-    if s.get('block_ads', True):          # exceptions only matter when the ad list is in use
+    if block_ads:
         for d in AD_EXCEPTIONS_PROXY:
             if d not in seen:
                 seen.add(d)
@@ -285,37 +286,59 @@ def route_plan(s):
         if d not in seen:
             seen.add(d)
             plan.append(('suffix', d, 'proxy'))
-    for d in BANK_DIRECT:                 # banks: before the ad, AI and proxy lists
+    for d in BANK_DIRECT:
         if d not in seen:
             seen.add(d)
             plan.append(('suffix', d, 'direct'))
-    if s.get('block_ads', True):          # next to the banks: both are looked up by the Chinese resolver
+    if block_ads:
         for d in AD_EXCEPTIONS_DIRECT:
             if d not in seen:
                 seen.add(d)
                 plan.append(('suffix', d, 'cn'))
-    if s.get('ai_group', True):
+    if ai_group:
         for d in AI_SUFFIX + AI_HELPER_SUFFIX:
             if d not in seen:
                 seen.add(d)
                 plan.append(('suffix', d, 'ai'))
         plan += [('cidr', n, 'ai') for n in AI_CIDR]
-    if s.get('block_ads', True):
+    if block_ads:
         plan.append(('set', 'ads', 'reject'))
-    if s.get('ai_group', True):
+    if ai_group:
         plan.append(('set', 'ai', 'ai'))
     for d in CN_DIRECT_SUFFIX + OFFICE_CLOUD_DIRECT:
-        if d not in seen:                 # the owner's own lists win over the built-in direct list
+        if d not in seen:
             seen.add(d)
             plan.append(('suffix', d, 'cn'))
     plan += [('set', 'cn-download', 'cn'), ('set', 'steam-cn', 'cn'), ('set', 'apple-cn', 'cn'),
              ('set', 'microsoft-cn', 'cn'), ('set', 'telegram', 'proxy'), ('set', 'telegram-ip', 'proxy'),
              ('set', 'proxy', 'proxy'), ('set', 'cn', 'cn'), ('set', 'cn-ip', 'cn'), ('final', None, 'final')]
-    return plan
+    return tuple(plan)
+
+
+def _route_plan_tuple(s):
+    lists = tuple(tuple(s.get(key) or ()) for key, _ in CUSTOM_TARGET)
+    block_ads = bool(s.get('block_ads', True))
+    ai_group = bool(s.get('ai_group', True))
+    try:
+        return _route_plan_cached(block_ads, ai_group, lists)
+    except TypeError:
+        clean = tuple(tuple(d for d in x if isinstance(d, str)) for x in lists)
+        return _route_plan_cached(block_ads, ai_group, clean)
+
+
+def route_plan(s):
+    """Ordered (match, target) pairs shared by every client format.
+
+    match: ('set', name) | ('suffix', domain) | ('keyword', word) | ('cidr', address block) |
+           ('custom', setting key: its domains as a rule file) | ('custom-ip', setting key: its address blocks as a
+           rule file) | ('final', None). Address blocks only match connections made to an address (no lookup).
+    target: 'proxy' | 'direct' | 'reject' | 'ai' | 'cn' | 'final'
+    """
+    return list(_route_plan_tuple(s))
 
 
 def used_sets(s):
-    return [m[1] for m in route_plan(s) if m[0] == 'set']
+    return [m[1] for m in _route_plan_tuple(s) if m[0] == 'set']
 
 
 FORMATS = ('clash', 'singbox', 'shadowrocket')
@@ -411,8 +434,16 @@ def branch(fmt):
     return 'sing' if fmt == 'singbox' else 'meta'
 
 
+_PLAIN_ASCII_RE = re.compile(r'\A(?!\.)[A-Za-z0-9._-]+\Z')
+REFRESH_WORKERS = 6
+
+
 def _plain_domain(v):
-    return bool(v) and not v.startswith('.') and all(c.isalnum() or c in '.-_' for c in v)
+    if not v:
+        return False
+    if v.isascii():
+        return _PLAIN_ASCII_RE.match(v) is not None
+    return not v.startswith('.') and all(c.isalnum() or c in '.-_' for c in v)
 
 
 def to_shadowrocket(data, kind):
@@ -522,25 +553,31 @@ def _fetch(url, timeout=60):
         raise OSError(str(e) or type(e).__name__) from e
 
 
+def _refresh_one(name, fmt, log_lock, log):
+    dst = local_file(name, fmt)
+    try:
+        data = fetch_converted(name, fmt)
+    except OSError as e:
+        with log_lock:
+            log('rules: %s.%s download failed: %s' % (name, ext(fmt), e))
+        return 0
+    old = os.path.getsize(dst) if os.path.exists(dst) else 0
+    if len(data) < 16 or (old and len(data) < old * 0.5):
+        with log_lock:
+            log('rules: %s.%s looks wrong (%d bytes, had %d), keeping the old copy' % (name, ext(fmt), len(data), old))
+        return 0
+    paths.write_atomic(dst, data, 0o644)
+    return 1
+
+
 def refresh(log=print):
-    """Download every rule set. A bad or suspiciously small download keeps the old file."""
+    """Download every rule set concurrently. A bad or suspiciously small download keeps the old file."""
     os.makedirs(paths.RULES, exist_ok=True)
-    ok = 0
-    for name in SETS:
-        for fmt in FORMATS:
-            dst = local_file(name, fmt)
-            try:
-                data = fetch_converted(name, fmt)
-            except OSError as e:
-                log('rules: %s.%s download failed: %s' % (name, ext(fmt), e))
-                continue
-            old = os.path.getsize(dst) if os.path.exists(dst) else 0
-            if len(data) < 16 or (old and len(data) < old * 0.5):
-                log('rules: %s.%s looks wrong (%d bytes, had %d), keeping the old copy' % (name, ext(fmt), len(data), old))
-                continue
-            paths.write_atomic(dst, data, 0o644)
-            ok += 1
-    return ok
+    tasks = [(name, fmt) for name in SETS for fmt in FORMATS]
+    log_lock = threading.Lock()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=REFRESH_WORKERS) as pool:
+        futs = [pool.submit(_refresh_one, name, fmt, log_lock, log) for name, fmt in tasks]
+        return sum(f.result() for f in futs)
 
 
 def mirror_status():

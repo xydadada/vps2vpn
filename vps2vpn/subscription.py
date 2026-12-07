@@ -5,6 +5,7 @@ import base64
 import collections
 import hashlib
 import json
+import os
 import re
 import threading
 import time
@@ -22,13 +23,35 @@ def names(s):
     return GROUP_NAMES.get(s.get('language'), GROUP_NAMES['zh'])
 
 
+_CERT_INFO_CACHE = {}
+_CERT_INFO_LOCK = threading.Lock()
+_CERT_INFO_MAX = 16
+
+
+def _read_cert_info(cert_path, sni):
+    """Stat-validated cache of a certificate file's PEM text and SHA-256 fingerprint."""
+    st = os.stat(cert_path)
+    key = (cert_path, sni, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    with _CERT_INFO_LOCK:
+        cached = _CERT_INFO_CACHE.get(key)
+    if cached is not None:
+        return dict(cached)
+    with open(cert_path, encoding='utf-8') as f:
+        pem = f.read()
+    info = {'sni': sni, 'pin': certs.fingerprint(cert_path), 'pem': pem}
+    with _CERT_INFO_LOCK:
+        if len(_CERT_INFO_CACHE) >= _CERT_INFO_MAX:
+            _CERT_INFO_CACHE.clear()
+        _CERT_INFO_CACHE[key] = info
+    return dict(info)
+
+
 def tls_info(s):
     """What clients need to trust Hysteria's certificate."""
     old = legacycompat.cert()
     if old:                 # the old panel's certificate, pinned as the old panel's subscriptions did
         try:
-            with open(old['crt'], encoding='utf-8') as f:
-                return {'sni': old['sni'], 'pin': certs.fingerprint(old['crt']), 'pem': f.read()}
+            return _read_cert_info(old['crt'], old['sni'])
         except (OSError, ValueError):
             pass
     host = s.get('domain') or s['public_host']
@@ -36,20 +59,22 @@ def tls_info(s):
         return {'sni': host, 'pin': '', 'pem': ''}
     cert, _ = certs.current(host)
     try:
-        with open(cert, encoding='utf-8') as f:
-            pem = f.read()
-        return {'sni': host, 'pin': certs.fingerprint(cert), 'pem': pem}
+        return _read_cert_info(cert, host)
     except OSError:
         return {'sni': host, 'pin': '', 'pem': ''}
 
 
 _FLAG_RE = re.compile('[\U0001F1E6-\U0001F1FF]{2}')
+_CC_RE = re.compile(r'[A-Z]{2}')
+_UNSAFE_LINE_RE = re.compile(r'[\x00-\x1f\x7f\u0085\u2028\u2029]+')
+_SR_OBFS_RE = re.compile(r'[A-Za-z0-9._~@%+=^-]{1,64}')
+_PIN_HEX_RE = re.compile(r'[0-9a-f]{64}')
 
 
 def flag(country):
     """'SG' -> the Singapore flag emoji; '' for anything that is not a two-letter country code."""
     cc = country.upper() if isinstance(country, str) else ''
-    if not re.fullmatch(r'[A-Z]{2}', cc) or cc in ('XX', 'T1', 'EU', 'AP', 'ZZ'):
+    if not _CC_RE.fullmatch(cc) or cc in ('XX', 'T1', 'EU', 'AP', 'ZZ'):
         return ''
     return ''.join(chr(0x1F1E6 + ord(c) - ord('A')) for c in cc)
 
@@ -121,11 +146,14 @@ def nodes(s, u, _tls=None):
     # a server the owner marked "maintenance" (and announces: client_node_status) is left out of "Auto"
     from . import nodestatus
     marked = nodestatus.on(s)
-    for n in out:
-        n['ai_score'] = aicheck.score(aicheck.latest())
-        n['rate'] = main_rate
-        n['server_id'] = db.MAIN_SERVER
-        n['maintenance'] = marked and nodestatus.of(s, db.MAIN_SERVER)['state'] == 'maintenance'
+    if out:
+        main_ai_score = aicheck.score(aicheck.latest())
+        main_maint = marked and nodestatus.of(s, db.MAIN_SERVER)['state'] == 'maintenance'
+        for n in out:
+            n['ai_score'] = main_ai_score
+            n['rate'] = main_rate
+            n['server_id'] = db.MAIN_SERVER
+            n['maintenance'] = main_maint
     seen_labels = {_sr_label(main_label)}
     for x in s.get('servers') or []:
         info, lid = x.get('info'), (x.get('idmap') or {}).get(str(u['id']))
@@ -728,7 +756,7 @@ def config_version(s, u, base_url):
 def clash_yaml(s, u, base_url):
     """JSON is valid YAML 1.2, and every Clash/mihomo build reads it as a YAML profile."""
     # a comment line: a line break in the name (older panels let a rename through) would end it and add YAML
-    name = re.sub(r'[\x00-\x1f\x7f\u0085  ]+', ' ', str(u['name']))
+    name = _UNSAFE_LINE_RE.sub(' ', str(u['name']))
     return '# vps2vpn %s - %s\n' % (name, time.strftime('%Y-%m-%d %H:%M')) + \
         json.dumps(clash(s, u, base_url), ensure_ascii=False, indent=1)
 
@@ -921,7 +949,7 @@ def _sr_pin(fp):
 def _sr_label(text):
     # Text names can come from a joined node's join code. Unlike JSON/YAML,
     # Shadowrocket's INI-like syntax treats raw newlines as new records.
-    safe = re.sub(r'[\x00-\x1f\x7f\u0085\u2028\u2029]+', ' ', str(text))
+    safe = _UNSAFE_LINE_RE.sub(' ', str(text))
     return safe.replace(',', ' ').replace('=', '-').strip()
 
 
@@ -942,7 +970,7 @@ def shadowrocket_proxy(n):
         # the node instead left a Hysteria-only server with no node at all; if an app build ignored the field,
         # the node only fails its group's URL test and Reality/TUIC take over (#283). The panel only stores
         # [A-Za-z0-9._~@%+=^-]; anything else (an old backup, a joined server) is not written into the line.
-        if obfs and not re.fullmatch(r'[A-Za-z0-9._~@%+=^-]{1,64}', obfs):
+        if obfs and not _SR_OBFS_RE.fullmatch(obfs):
             return None
         common = [('udp', '1'), ('peer', n['sni']), ('alpn', 'h3')]
         if n.get('pin'):
@@ -958,7 +986,7 @@ def shadowrocket_proxy(n):
     else:
         return None
     # Credentials bypass _sr_safe for comma escaping; never emit record separators.
-    if any(re.search(r'[\x00-\x1f\x7f\u0085\u2028\u2029]', str(v)) for _, v in params):
+    if any(_UNSAFE_LINE_RE.search(str(v)) for _, v in params):
         return None
     return '%s = %s, %s' % (_sr_name(n), head, ', '.join('%s=%s' % (k, _sr_safe(v) if k not in ('auth', 'password', 'obfsParam')
                                                                        else str(v).replace(',', '%2C'))
@@ -1160,7 +1188,7 @@ def import_links(sub_url, name, pin=''):
     qn = urllib.parse.quote(name, safe='')
     b64 = base64.b64encode(sub_url.encode()).decode()
     own = 'vps2vpn://install-config?url=%s&name=%s' % (urllib.parse.quote(sub_url + '?format=clash', safe=''), qn)
-    if pin and re.fullmatch(r'[0-9a-f]{64}', pin) and sub_url.startswith('http://'):
+    if pin and _PIN_HEX_RE.fullmatch(pin) and sub_url.startswith('http://'):
         own += '&pin=%s&https_url=%s' % (pin, urllib.parse.quote('https://' + sub_url[7:] + '?format=clash', safe=''))
     return {
         # our own client (Windows): opens it and imports in one click
