@@ -21,7 +21,7 @@ class BrandLogo(ta.AdminWeb):
         self.assertEqual(json.loads(self.req('GET', '/mem/api/hello')[1])['brand_logo'], PNG)
         # but not the 5 s overview poll
         self.assertNotIn('brand_logo', json.loads(self.req('GET', '/adm/api/state')[1])['settings'])
-        # back to the V seal
+        # back to the seal (the first character of the name)
         self.assertEqual(self.req('POST', '/adm/api/settings', {'brand_logo': ''})[0], 200)
         self.assertEqual(db.settings()['brand_logo'], '')
 

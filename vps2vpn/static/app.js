@@ -367,7 +367,7 @@ const legend = () => h('div', {class: 'legend'}, h('span', {style: '--c:var(--do
 const numOrNull = v => (v === '' ? null : Number(v));
 // the owner's name and logo (Settings > Basics); the V seal until a logo is uploaded
 const brandName = () => (S.data && S.data.settings && S.data.settings.node_name) || S.brand.name || 'vps2vpn';
-const seal = () => S.brand.logo ? h('span', {class: 'seal logo'}, h('img', {src: S.brand.logo, alt: ''})) : h('span', {class: 'seal'}, 'V');
+const seal = () => S.brand.logo ? h('span', {class: 'seal logo'}, h('img', {src: S.brand.logo, alt: ''})) : h('span', {class: 'seal'}, sealText(brandName()));
 const brand = () => { document.title = brandName(); return h('div', {class: 'brand'}, seal(), h('div', null, h('b', null, brandName()), h('small', null, t('brand_sub')))); };
 const AVA = ['#e5432a', '#3f5fe6', '#0b9e86', '#d4860f', '#8b5cf6', '#db2777', '#0891b2'];
 // the note an invited sign-up gets (members.py); before 0.2.50 it was always English
