@@ -199,7 +199,7 @@ App 认错了格式？在订阅链接后面加 `?format=clash`、`?format=singbo
 
 **升级**：最简单的是在面板里点。有新版本时总览页会提示（连了 Telegram 也会发消息），到「体检与维护」→「版本与升级」点「一键升级」（有子服务器时叫「一键升级全部服务器」），只点一次：主服务器先升，再一台一台升子服务器，每台升完检查代理是否都起来了，不正常就那台自动退回原版本并停下，不会再去升别的服务器；结束后 Telegram 发一条结果。主服务器大约 1–2 分钟，页面自己刷新，之后在同一处看每台的进度。也可以在 Telegram 里发 `/upgrade`，或在主服务器上运行 `sudo vps2vpn upgrade --all`。勾上「自动升级」的话，有新版本时会在每天最空闲的那个小时自动升级全部服务器（按最近一天的流量算出来，不是写死的时间；同一个版本失败过就不再自动重试，等你处理）。
 
-面板升级和下面的命令做的是同一件事：下载最新正式版、核对 SHA256 和签名、先备份再装，新版本起不来就自动退回旧版本。面板升级还多一步：装好后 2 分钟内，升级前在跑的代理（Reality / Hysteria 2 / TUIC）必须都重新跑起来，否则自动把升级前的快照（程序和数据）放回去。
+面板升级和下面的命令做的是同一件事：下载最新正式版、核对 SHA256 和签名、先备份再装，新版本起不来就自动退回旧版本。面板升级还多一步：装好后 2 分钟内，升级前在跑的代理（Reality / Hysteria 2 / TUIC）必须都重新跑起来，否则自动把升级前的快照（程序、数据，以及这次换掉的代理内核）放回去。
 
 不想用面板的话，在服务器上（root）重新运行安装命令也行，用户和设置都保留：
 
@@ -556,7 +556,7 @@ Force a format with `?format=clash|singbox|shadowrocket|links`. Apps refresh eve
 
 ### Upgrade and roll back
 
-Easiest: in the panel. A new release shows on the overview (and on Telegram); Health & upkeep → Version & upgrades → Upgrade, about 1–2 minutes, or send `/upgrade` to the bot, or run `vps2vpn upgrade`. With "Automatic upgrades" on, new releases install themselves in the day's quietest hour, measured from the last day's traffic (a version that failed once is not retried by itself). It does the same as the installer below. Or re-run the one-line installer as root. It installs the latest tagged release, checks its SHA256, never downgrades silently (`V2V_ALLOW_DOWNGRADE=1` to force), snapshots the database and code to `/var/lib/vps2vpn/upgrade-snapshots/` (last 3 kept) and puts the old version back if the new one fails to start. Roll back: `bash /var/lib/vps2vpn/upgrade-snapshots/<snapshot>/restore.sh` (the database goes back too). Moving servers: download a backup in the panel and restore it on the new one (both ask for the admin password again: on the new server, its own; to keep everyone's subscription links, use a domain and install the new server with the old panel port, `V2V_PANEL_PORT=<port>`; see docs/move-main-server.md); daily backups are in `/var/lib/vps2vpn/backups` (14 days) and, with Telegram, sent to you.
+Easiest: in the panel. A new release shows on the overview (and on Telegram); Health & upkeep → Version & upgrades → Upgrade, about 1–2 minutes, or send `/upgrade` to the bot, or run `vps2vpn upgrade`. With "Automatic upgrades" on, new releases install themselves in the day's quietest hour, measured from the last day's traffic (a version that failed once is not retried by itself). It does the same as the installer below. Or re-run the one-line installer as root. It installs the latest tagged release, checks its SHA256, never downgrades silently (`V2V_ALLOW_DOWNGRADE=1` to force), snapshots the database, the code and the proxy cores it is about to replace to `/var/lib/vps2vpn/upgrade-snapshots/` (last 3 kept) and puts the old version back if the new one fails to start. Roll back: `bash /var/lib/vps2vpn/upgrade-snapshots/<snapshot>/restore.sh` (the database and replaced cores go back too). Moving servers: download a backup in the panel and restore it on the new one (both ask for the admin password again: on the new server, its own; to keep everyone's subscription links, use a domain and install the new server with the old panel port, `V2V_PANEL_PORT=<port>`; see docs/move-main-server.md); daily backups are in `/var/lib/vps2vpn/backups` (14 days) and, with Telegram, sent to you.
 
 ### Several servers
 
