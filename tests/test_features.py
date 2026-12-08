@@ -139,6 +139,24 @@ class TrustAndRouting(tu.Base):
         for x in servers:
             self.assertEqual(x['unexpectedIPs'], ['geoip:private'])
 
+    def test_xray_serves_expired_answers_while_it_looks_again(self):
+        # #427: a lookup Xray waits for added ~0.15 s to the first byte; an expired name is answered from the
+        # cache (already filtered by unexpectedIPs) and refreshed in the background, for at most an hour.
+        dns = cores.xray_config(db.settings(), [])['dns']
+        self.assertIs(dns['serveStale'], True)
+        self.assertEqual(dns['serveExpiredTTL'], 3600)
+        self.assertNotIn('disableCache', dns)
+
+    def test_quic_windows_by_memory(self):
+        # #428: the windows bound one client's upload; doubled from 900 MB on, 512 MB machines unchanged.
+        self.assertEqual(cores._quic_windows(512), (4 << 20, 10 << 20))
+        self.assertEqual(cores._quic_windows(909), (16 << 20, 40 << 20))
+        self.assertEqual(cores._quic_windows(2048), (32 << 20, 80 << 20))
+        with mock.patch.object(system, 'mem_total_mb', return_value=1000):
+            q = cores.hysteria_config(db.settings(), [])['quic']
+        self.assertEqual((q['initStreamReceiveWindow'], q['maxStreamReceiveWindow']), (8 << 20, 16 << 20))
+        self.assertEqual((q['initConnReceiveWindow'], q['maxConnReceiveWindow']), (20 << 20, 40 << 20))
+
 
 class MemberNumericBounds(tu.Base):
     def test_oversized_json_numbers_are_refused_without_writes(self):

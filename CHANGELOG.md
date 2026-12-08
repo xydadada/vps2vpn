@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Faster Hysteria 2 uploads, faster first request to a new site** (#427, #428). Measured in the protocol lab on a 1 GB server: Hysteria 2's receive windows (what one client can upload) are doubled on machines from 900 MB (16/40 MiB; 32/80 MiB from 1.8 GB; 512 MB machines unchanged): one upload went from 197 to 307 Mbit/s at 150 ms and from 103 to 198 at 250 ms. Xray now answers an expired name from its cache and looks it up again in the background (at most one hour stale); a lookup it had to wait for added ~0.15 s to the first byte. Answers were already filtered for private addresses when cached.
+  **Hysteria 2 上传更快，第一次打开新网站更快**（#427、#428）。在 1 GB 测试服务器的实验室里实测：900 MB 以上的机器 Hysteria 2 接收窗口（决定一个用户能上传多快）加倍（16/40 MiB；1.8 GB 以上 32/80 MiB；512 MB 机器不变），单路上传 150 毫秒时从 197 到 307 Mbit/s，250 毫秒时从 103 到 198。Xray 遇到过期的域名先用缓存回答、后台再查（最多过期一小时）；以前要等这次查询，首字节多约 0.15 秒。缓存里的答案存进去时就已经滤掉了内网地址。
 - `vps2vpn version` (and `vps2vpn --version`) prints the installed version.
   `vps2vpn version`（或 `vps2vpn --version`）显示装的是哪个版本。
 - **Members set their own routing** (#468). The member center gets a "My routing" card: each of TCP first, Block ads, the AI group, the short server list, flags and moving "Auto" to higher-rate servers can follow the admin (the default) or be on / off for that member only, and members keep their own block / direct / proxy lists (up to 100 entries each). Order: the admin's block list > the member's block > direct > proxy > the admin's lists > built-in rules; the BitTorrent block stays the admin's alone. Only that member's subscription and `config_version` change; the vps2vpn app picks it up at once. Admins can close it (Members → "Members may set their own routing", on by default); a member's choices are kept in backups and moves.
