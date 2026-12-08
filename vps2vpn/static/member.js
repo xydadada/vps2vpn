@@ -491,9 +491,11 @@ function routingPanel() {
   const owner = memberOwner();
   const r = M.me.routing;
   const rows = Object.entries(r.switches).map(([k, v]) => {
-    const opts = [[null, t('rt_follow') + (L === 'zh' ? '（' : ' (') + t(v.admin ? 'rt_on' : 'rt_off') + (L === 'zh' ? '）' : ')')], [true, t('rt_on')], [false, t('rt_off')]];
+    const followLabel = () => t('rt_follow') + (L === 'zh' ? '（' : ' (') + t(v.admin ? 'rt_on' : 'rt_off') + (L === 'zh' ? '）' : ')');
+    const opts = [[null, followLabel()], [true, t('rt_on')], [false, t('rt_off')]];
     const btns = opts.map(([val, label]) => h('button', {type: 'button', 'aria-pressed': String(v.mine === val)}, label));
     const seg = h('div', {class: 'seg', role: 'group', 'aria-label': t('rt_' + k)}, ...btns);
+    if (typeof LiquidPill !== 'undefined') LiquidPill.mount(seg, 'button[aria-pressed=true]');
     btns.forEach((b, i) => { b.onclick = async () => {
       const val = opts[i][0];
       if (v.mine === val || !owner()) return;
@@ -502,9 +504,11 @@ function routingPanel() {
         const j = await api('routing', {switches: {[k]: val}}, owner);
         if (!owner()) return;
         v.mine = j.routing.switches[k].mine; v.admin = j.routing.switches[k].admin;
+        btns[0].textContent = followLabel();
         toast(t('rt_saved'));
       } catch (e) { err(e); }
       btns.forEach((x, n) => { x.disabled = false; x.setAttribute('aria-pressed', String(v.mine === opts[n][0])); });
+      if (typeof LiquidPill !== 'undefined') LiquidPill.syncAll();
     }; });
     return h('div', {class: 'm-rt-row'}, h('span', null, t('rt_' + k)), seg);
   });

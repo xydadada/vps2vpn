@@ -154,9 +154,21 @@ def kernel(s):
             qdisc = f.read().strip()
         if qdisc:
             fq_ok = qdisc == 'fq'
-            out.append(_check('fq', fq_ok, 'default_qdisc = %s' % qdisc,
-                              'turn on "Automatic network tuning" in Settings',
-                              'fq_on' if fq_ok else 'fq_off', qdisc=qdisc))
+            live = system.live_qdisc() if fq_ok else None
+            live_bad = ''
+            if live and not live.get('shaper'):
+                if live['root'] in system._STOCK_QDISCS:
+                    live_bad = live['root']
+                elif live['root'] == 'mq':
+                    live_bad = next((k for _, k in live['leaves'] if k in system._STOCK_QDISCS), '')
+            if fq_ok and live_bad:
+                out.append(_check('fq', False, 'default_qdisc = fq, but %s still uses %s' % (live['dev'], live_bad),
+                                  'turn on "Automatic network tuning" in Settings (or click Fix)',
+                                  'fq_live_off', dev=live['dev'], qdisc=live_bad))
+            else:
+                out.append(_check('fq', fq_ok, 'default_qdisc = %s' % qdisc,
+                                  'turn on "Automatic network tuning" in Settings',
+                                  'fq_on' if fq_ok else 'fq_off', qdisc=qdisc))
     except OSError:
         pass
     try:
@@ -605,6 +617,7 @@ ZH_DETAIL = {
     'bbr_off': '没有使用 BBR',
     'fq_on': '已开启 fq（配合 BBR 控速）',
     'fq_off': '当前为 {qdisc}（BBR 需要 fq 队列）',
+    'fq_live_off': '默认队列已是 fq，但网卡 {dev} 仍在用 {qdisc}（点击自动修复立即切换，无需重启）',
     'rmem': '接收缓冲区上限 {mb} MB',
     'rmem_wmem': '接收缓冲区 {rmb} MB，发送缓冲区仅 {wmb} MB',
     'ntp_yes': '已与时间服务器同步',

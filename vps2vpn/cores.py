@@ -138,8 +138,9 @@ def xray_config(s, users):
     # A limited account leaves through an outbound of its own whose connections carry its mark (see shaper).
     # The rule's ruleTag lets the panel take it out of the running core again (`xray api rmrules`).
     rules += [{'user': ['u%d' % uid], 'outboundTag': 'lim%d' % uid, 'ruleTag': 'lim%d' % uid} for uid in sorted(held)]
+    out_sockopt = {'domainStrategy': 'UseIP', 'tcpKeepAliveIdle': 60, 'tcpKeepAliveInterval': 15, 'tcpUserTimeout': 30000}
     limited_out = [{'protocol': 'freedom', 'tag': 'lim%d' % uid,
-                    'streamSettings': {'sockopt': {'domainStrategy': 'UseIP', 'mark': shaper.mark(uid)}}}
+                    'streamSettings': {'sockopt': dict(out_sockopt, mark=shaper.mark(uid))}}
                    for uid in sorted(held)]
     return {
         'log': {'loglevel': 'warning', 'access': 'none'},
@@ -168,6 +169,7 @@ def xray_config(s, users):
             'settings': {'clients': clients, 'decryption': 'none'},
             'streamSettings': {
                 'network': 'raw', 'security': 'reality',
+                'sockopt': {'tcpFastOpen': True, 'tcpKeepAliveIdle': 60, 'tcpKeepAliveInterval': 15, 'tcpUserTimeout': 30000},
                 'realitySettings': {
                     'show': False, 'target': '%s:443' % s['reality_target'], 'xver': 0,
                     'serverNames': [s['reality_target']],
@@ -175,7 +177,7 @@ def xray_config(s, users):
             'sniffing': {'enabled': True, 'destOverride': ['http', 'tls', 'quic']},
         }],
         'outbounds': [
-            {'protocol': 'freedom', 'tag': 'direct', 'streamSettings': {'sockopt': {'domainStrategy': 'UseIP'}}},
+            {'protocol': 'freedom', 'tag': 'direct', 'streamSettings': {'sockopt': dict(out_sockopt)}},
             {'protocol': 'blackhole', 'tag': 'block'},
         ] + limited_out,
         # IPIfNonMatch resolves domain destinations before evaluating geoip:private, blocking DNS-based SSRF.

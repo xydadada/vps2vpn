@@ -132,9 +132,10 @@ def script(dev, limits):
     """tc -batch text for {uid: mbps} (both directions); '' when there is nothing to limit."""
     lines = []
     for d in (dev, IFB):
+        default_qdisc = 'fq' if d == dev else 'fq_codel'
         lines += ['qdisc add dev %s root handle %s: htb default 1' % (d, _ROOT),
                   'class add dev %s parent %s: classid %s:1 htb rate 100gbit quantum 200000' % (d, _ROOT, _ROOT),
-                  'qdisc add dev %s parent %s:1 fq_codel' % (d, _ROOT)]
+                  'qdisc add dev %s parent %s:1 %s' % (d, _ROOT, default_qdisc)]
         for i, uid in enumerate(sorted(limits), 16):
             rate = _kbit(limits[uid])
             minor = '%x' % i

@@ -159,13 +159,17 @@ def sysctl_text(mem_mb=None):
         'net.ipv4.tcp_congestion_control': 'bbr',
         'net.core.rmem_max': cap, 'net.core.wmem_max': cap,
         'net.core.rmem_default': default_buf, 'net.core.wmem_default': default_buf,
+        'net.core.optmem_max': 65536,           # ancillary cmsg buffer for QUIC GSO/GRO + ECN
         'net.ipv4.tcp_rmem': '4096 131072 %d' % cap,
         'net.ipv4.tcp_wmem': '4096 65536 %d' % cap,
+        'net.ipv4.udp_rmem_min': 16384, 'net.ipv4.udp_wmem_min': 16384,
         # Total TCP memory: at most ~1/4 of RAM under pressure.
         'net.ipv4.tcp_mem': '%d %d %d' % (pages // 16, pages // 8, pages // 4),
         'net.ipv4.udp_mem': '%d %d %d' % (pages // 16, pages // 8, pages // 4),
         'net.ipv4.tcp_notsent_lowat': 131072,   # less queueing delay inside the server
         'net.ipv4.tcp_slow_start_after_idle': 0,
+        'net.ipv4.tcp_window_scaling': 1,
+        'net.ipv4.tcp_sack': 1,
         'net.ipv4.tcp_mtu_probing': 1,          # survive paths that drop large packets
         'net.ipv4.tcp_fastopen': 3,
         'net.ipv4.tcp_fin_timeout': 15,
@@ -199,6 +203,7 @@ def tune_network(enabled=True):
         pass
     paths.write_atomic(paths.SYSCTL_FILE, sysctl_text(), 0o644)
     r = run(['sysctl', '-p', paths.SYSCTL_FILE])
+    apply_live_fq()
     return 'ok' if r.returncode == 0 else 'partial: ' + (r.stderr or '')[-200:]
 
 
@@ -208,6 +213,87 @@ def bbr_active():
             return f.read().strip() == 'bbr'
     except OSError:
         return None
+
+
+_STOCK_QDISCS = frozenset({'pfifo_fast', 'fq_codel', 'sfq'})
+_QDISC_ROOT_RE = re.compile(r'^qdisc\s+(\S+)\s+([0-9a-fA-F]+:)\s+root\b')
+_QDISC_CHILD_RE = re.compile(r'^qdisc\s+(\S+)\s+[0-9a-fA-F]+:\s+parent\s+(\S+)\b')
+
+
+def default_dev():
+    for target in ('1.1.1.1', '2606:4700:4700::1111'):
+        r = run(['ip', '-o', 'route', 'get', target], timeout=5)
+        if r.returncode == 0:
+            m = re.search(r'\bdev\s+(\S+)', r.stdout)
+            if m:
+                return m.group(1)
+    return ''
+
+
+def parse_live_qdisc(text):
+    root, handle, leaves = '', '', []
+    for raw in (text or '').splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if not root:
+            mr = _QDISC_ROOT_RE.match(line)
+            if mr:
+                root, handle = mr.group(1), mr.group(2)
+                continue
+        mc = _QDISC_CHILD_RE.match(line)
+        if mc:
+            leaves.append((mc.group(2), mc.group(1)))
+    if not root:
+        return None
+    return {
+        'root': root,
+        'handle': handle,
+        'shaper': (root == 'htb' and handle.lower() == '1a5:'),
+        'leaves': leaves,
+    }
+
+
+def live_qdisc(dev=None):
+    if not paths.LIVE:
+        return None
+    d = dev or default_dev()
+    if not d or not shutil.which('tc'):
+        return None
+    r = run(['tc', 'qdisc', 'show', 'dev', d], timeout=5)
+    if r.returncode != 0:
+        return None
+    info = parse_live_qdisc(r.stdout)
+    if info is not None:
+        info['dev'] = d
+    return info
+
+
+def apply_live_fq(dev=None):
+    """Switch the active default NIC from a stock qdisc to fq immediately so BBR pacing works without rebooting."""
+    if not paths.LIVE:
+        return 'skipped'
+    info = live_qdisc(dev)
+    if not info:
+        return 'skipped'
+    if info['shaper']:
+        return 'shaper'
+    d = info['dev']
+    if info['root'] == 'fq':
+        return 'ok'
+    if info['root'] in _STOCK_QDISCS:
+        r = run(['tc', 'qdisc', 'replace', 'dev', d, 'root', 'fq'], timeout=5)
+        return 'ok' if r.returncode == 0 else 'failed'
+    if info['root'] == 'mq':
+        targets = [parent for parent, kind in info['leaves'] if kind in _STOCK_QDISCS]
+        if not targets:
+            return 'ok' if any(kind == 'fq' for _, kind in info['leaves']) else 'kept'
+        ok = True
+        for parent in targets:
+            if run(['tc', 'qdisc', 'replace', 'dev', d, 'parent', parent, 'fq'], timeout=5).returncode != 0:
+                ok = False
+        return 'ok' if ok else 'partial'
+    return 'kept'
 
 
 # --- UDP port hopping for Hysteria 2 ----------------------------------------------
