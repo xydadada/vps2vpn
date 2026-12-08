@@ -11,7 +11,7 @@ import threading
 import time
 import urllib.parse
 
-from . import certs, clock, db, legacycompat, rules, system
+from . import certs, clock, db, legacycompat, prefs, rules, system
 
 GROUP_NAMES = {
     'zh': {'proxy': '节点选择', 'auto': '自动选择', 'ai': 'AI服务', 'cn': '国内服务', 'final': '漏网之鱼'},
@@ -722,12 +722,22 @@ def _panel_pin(s, _tls=None):
     return {'x-vps2vpn-pin': pin} if pin else {}
 
 
-def for_account(s, u):
-    """The settings this account's subscription is built from: a paused one gets no proxies (only the usage
-    header and the entry that says why)."""
+def _paused(s, u):
+    """A paused account gets no proxies (only the usage header and the entry that says why)."""
     if u['enabled']:
         return s
     return dict(s, reality_enabled=False, hy2_enabled=False, tuic_enabled=False, servers=[])
+
+
+def with_prefs(s, u):
+    """The admin's settings with this member's own routing choices on top (prefs.apply, #468)."""
+    return prefs.apply(s, u)
+
+
+def for_account(s, u):
+    """The settings this account's subscription is built from: the admin's, the member's own routing choices
+    on top (#468), and no proxies while the account is paused."""
+    return with_prefs(_paused(s, u), u)
 
 
 _CFG_VER_MAX = 256
@@ -818,9 +828,13 @@ def config_version(s, u, base_url):
     it refreshes the subscription) updates at once after a change instead of at the next refresh. Built from
     the Clash form, which holds everything the other formats do. The AI group's order follows the daily AI
     check, so it can also change once a day with nothing else changed."""
-    sa = for_account(s, u)
+    # The key is built from the admin's settings, not the member's copy of them: the member's choices are in
+    # the account's row (the key holds it whole), and every account's key then shares one frozen settings
+    # object instead of each holding its own (_shared_settings).
+    base = _paused(s, u)
+    sa = with_prefs(base, u)
     tls = tls_info(sa)
-    key = _cfg_version_key(sa, u, base_url, tls)
+    key = _cfg_version_key(base, u, base_url, tls)
     try:
         with _cfg_ver_lock:
             cached = _cfg_ver_cache.get(key)

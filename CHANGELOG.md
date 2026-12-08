@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Members set their own routing** (#468). The member center gets a "My routing" card: each of TCP first, Block ads, the AI group, the short server list, flags and moving "Auto" to higher-rate servers can follow the admin (the default) or be on / off for that member only, and members keep their own block / direct / proxy lists (up to 100 entries each). Order: the admin's block list > the member's block > direct > proxy > the admin's lists > built-in rules; the BitTorrent block stays the admin's alone. Only that member's subscription and `config_version` change; the vps2vpn app picks it up at once. Admins can close it (Members → "Members may set their own routing", on by default); a member's choices are kept in backups and moves.
+  **会员自己设置分流**（#468）。会员中心多了「我的分流」：TCP 优先、屏蔽广告、AI 服务分组、精简节点列表、国旗、高倍率自动切换，每项可以「跟随管理员」（默认）或只对自己开 / 关；还可以有自己的屏蔽 / 直连 / 走代理列表（每类最多 100 条）。优先级：管理员的屏蔽列表 > 会员屏蔽 > 直连 > 走代理 > 管理员的列表 > 内置规则；禁止 BT 只有管理员能改。只改这个会员自己的订阅和 `config_version`，vps2vpn 客户端马上更新。管理员可以关掉（「会员」→「允许会员自己设置分流」，默认开）；会员的选择随备份和搬服务器一起走。
 - **A rollback also puts the old proxy cores back.** The snapshot taken before an upgrade now also keeps the Xray, Hysteria or sing-box program the upgrade replaces (only those whose version changes) and the three core units; `restore.sh`, and so the automatic rollback after an upgrade whose proxy does not come back, puts them back and restarts those cores. Before, only the panel code and the database went back, so a new core that would not run stayed.
   **回退时代理内核也一起退回。** 升级前的快照现在还保存这次要换掉的 Xray、Hysteria 或 sing-box 程序（只存版本有变的）和三个内核的服务文件；`restore.sh`（以及升级后代理没起来时的自动回退）会把它们放回去并重启这些内核。以前只退回面板程序和数据库，新内核起不来的话还是起不来。
 
