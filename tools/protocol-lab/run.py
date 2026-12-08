@@ -1105,7 +1105,7 @@ def summarize_tune(load, out):
             xs = [x for x in r if (x['rtt'], x['loss'], x['arm'], x['dir'], x['streams'], x['tls']) == key]; m = [x['mbps'] for x in xs]
             cg = [x['cpu_s_per_gb'] for x in xs if x['cpu_s_per_gb'] is not None]
             out.append('| %s/%s%% | %s | %s | %s | %s | %.0f | %.0f | %s | %s |' % (key[0], key[1], key[2], key[3], key[4], 'y' if key[5] else 'n',
-                       statistics.mean(m), min(m), max(x['server_rss_peak_mb'] for x in xs), cg and round(statistics.mean(cg), 1)))
+                       statistics.mean(m), min(m), max(x['server_rss_peak_mb'] for x in xs), round(statistics.mean(cg), 1) if cg else '-'))
         out += ['', 'sysinfo: ' + json.dumps([{k: v for k, v in x.items() if k not in ('ts', 'kind')} for x in load('e428') if x.get('kind') == 'sysinfo'][-1:]), '']
     r = [x for x in load('e428w') if 'wmem_max_mb' in x]
     if r:
