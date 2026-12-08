@@ -213,8 +213,24 @@ no_ipv4() {  # -> 0 if this machine has no IPv4 default route (an IPv6-only VPS)
   ! awk 'NR > 1 && $2 == "00000000" {f = 1} END {exit !f}' "$ROUTE4"
 }
 
+download() {  # url dest -> curl's exit code
+  # curl --retry covers timeouts and HTTP 408/429/5xx only. GitHub's download CDN also resets a connection
+  # now and then (curl exit 56, seen failing a CI install): try twice more after a pause. An HTTP error
+  # (exit 22, e.g. a release asset that does not exist) is an answer, and an IPv6-only server will not
+  # reach GitHub on a second try either: those return at once.
+  local attempt rc=0
+  for attempt in 1 2 3; do
+    rm -f "$2"
+    curl -fL --retry 3 --connect-timeout 15 -sS -o "$2" "$1" && return 0
+    rc=$?
+    { [ "$rc" = 22 ] || [ "$attempt" = 3 ] || no_ipv4; } && break
+    sleep $((attempt * 5))
+  done
+  return "$rc"
+}
+
 fetch() {  # url dest
-  curl -fL --retry 3 --connect-timeout 15 -sS -o "$2" "$1" && return 0
+  download "$1" "$2" && return 0
   if no_ipv4; then
     die "download failed: $1
   This server has no IPv4, and GitHub cannot be reached over IPv6 alone. Give it IPv4 for outgoing
@@ -226,8 +242,7 @@ fetch() {  # url dest
 }
 
 try_fetch() {  # url dest -> non-zero instead of dying (a file that may not exist, e.g. a release asset)
-  rm -f "$2"
-  curl -fL --retry 3 --connect-timeout 15 -sS -o "$2" "$1" 2>/dev/null
+  download "$1" "$2" 2>/dev/null
 }
 
 warn() { echo "${c_bad}warning:${c_0} $*" >&2; }
