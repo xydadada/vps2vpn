@@ -452,6 +452,7 @@ EOF
 
 snapshot_cores() {  # dir -> copies of the core programs this run will replace (their pinned version differs) and
                     # of the three core units, so restore.sh can put an upgrade that broke a core fully back
+                    # (root-only copies: restore.sh sets the real modes when it puts them back)
   local out="$1" f want have
   (umask 077 && mkdir -p "$out") || return 1
   for f in xray hysteria sing-box; do
@@ -459,16 +460,16 @@ snapshot_cores() {  # dir -> copies of the core programs this run will replace (
     have=""
     [ -f "$LIB/.$f-version" ] && have=$(cat "$LIB/.$f-version")
     [ -x "$LIB/$f" ] && [ "$have" != "$want" ] || continue      # kept as is by this run: nothing to save
-    cp -p "$LIB/$f" "$out/$f" || return 1
-    if [ -f "$LIB/.$f-version" ]; then cp -p "$LIB/.$f-version" "$out/.$f-version" || return 1; fi
+    install -m 0600 "$LIB/$f" "$out/$f" || return 1
+    if [ -f "$LIB/.$f-version" ]; then install -m 0600 "$LIB/.$f-version" "$out/.$f-version" || return 1; fi
     if [ "$f" = xray ]; then
       for want in geoip.dat geosite.dat; do
-        if [ -f "$LIB/$want" ]; then cp -p "$LIB/$want" "$out/$want" || return 1; fi
+        if [ -f "$LIB/$want" ]; then install -m 0600 "$LIB/$want" "$out/$want" || return 1; fi
       done
     fi
   done
   for f in xray hysteria tuic; do
-    if [ -f "$UNITS/vps2vpn-$f.service" ]; then cp -p "$UNITS/vps2vpn-$f.service" "$out/vps2vpn-$f.service" || return 1; fi
+    if [ -f "$UNITS/vps2vpn-$f.service" ]; then install -m 0600 "$UNITS/vps2vpn-$f.service" "$out/vps2vpn-$f.service" || return 1; fi
   done
   if [ -z "$(ls -A "$out")" ]; then rmdir "$out"; fi
   return 0

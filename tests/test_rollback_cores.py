@@ -92,6 +92,9 @@ class SnapshotKeepsCores(unittest.TestCase):
         cores = sorted(os.listdir(os.path.join(snap, 'cores')))
         self.assertEqual(cores, ['.xray-version', 'geoip.dat', 'geosite.dat', 'vps2vpn-hysteria.service',
                                  'vps2vpn-tuic.service', 'vps2vpn-xray.service', 'xray'])
+        if os.name != 'nt':      # the acceptance check wants nothing world-readable under the snapshots
+            for f in cores:
+                self.assertEqual(os.stat(os.path.join(snap, 'cores', f)).st_mode & 0o077, 0, f)
 
         # the upgrade installs a new xray and rewrites the xray unit
         self.write(os.path.join(self.lib, 'xray'), 'new xray', 0o755)
