@@ -15,6 +15,7 @@ The client is the app's pinned mihomo (./mihomo) inside netns labc; requests go 
   python3 run.py e224f [--quick]        # #224 follow-up: fresh vs shifted connection, server PMTUD on/off (~25 min)
   python3 run.py e427|e427f|e428|e428w [--quick]  # 2026-12-07: #427 latency / failover, #428 throughput / TCP buffers
   python3 run.py tune [--quick]   # e427 e427f e428 e428w, then summarize (~2 h, --quick ~45 min)
+  python3 run.py e478 [--quick]   # 2026-12-08: #478 Hysteria 2 download collapse at 250 ms (~40 min, --quick ~15)
   python3 run.py summarize        # results/*.jsonl -> results/summary.md
 """
 import http.client, json, os, random, re, signal, socket, ssl, statistics, struct, subprocess, sys, threading, time, urllib.request
@@ -124,9 +125,11 @@ def xray(port, handshake=4, buffer=64, tfo=False):
     wait_port(CORE_IP, port); return p
 
 
-def hysteria(port, pmtud=None, win_scale=None):
+def hysteria(port, pmtud=None, win_scale=None, congestion=None, bbr_debug=False):
     c = json.load(open(os.path.join(ETC, 'hysteria.json')))
     c.pop('trafficStats', None); c['listen'] = '%s:%d' % (CORE_IP, port)
+    if congestion:             # e478: server congestion control {'type': 'bbr'|'reno', 'bbrProfile': ...}
+        c['congestion'] = congestion
     if win_scale:              # e428: server receive windows (they bound upload) times win_scale
         q = c.setdefault('quic', {})
         for k in ('initStreamReceiveWindow', 'maxStreamReceiveWindow', 'initConnReceiveWindow', 'maxConnReceiveWindow'):
@@ -135,7 +138,10 @@ def hysteria(port, pmtud=None, win_scale=None):
     if pmtud is not None:      # e224f: Path MTU discovery on (production) / off
         c.setdefault('quic', {})['disablePathMTUDiscovery'] = not pmtud
     path = os.path.join(RUN, 'hy2-%d.json' % port); json.dump(c, open(path, 'w'))
-    p = Proc('hy2-%d' % port, [os.path.join(BIN, 'hysteria'), 'server', '-c', path], env={'HYSTERIA_LOG_LEVEL': 'info'})
+    env = {'HYSTERIA_LOG_LEVEL': 'info'}
+    if bbr_debug:              # e478: BBR prints its phase changes (STARTUP / DRAIN / PROBE_BW / PROBE_RTT) to the log
+        env['HYSTERIA_BBR_DEBUG'] = '1'
+    p = Proc('hy2-%d' % port, [os.path.join(BIN, 'hysteria'), 'server', '-c', path], env=env)
     wait_port(CORE_IP, port, udp=True); time.sleep(0.5); return p
 
 
@@ -1072,6 +1078,140 @@ def e428w():
     netem(0, 0); stop_all()
 
 
+def hy2_client(name, core_port, http_port):
+    """The official Hysteria client (same binary as the server) in netns labc, as an HTTP proxy on CTL:http_port, with
+    the same receive windows as the app's subscription (16/40 MiB). Tells a server-side problem from a mihomo one."""
+    px = PROXIES['hysteria2']
+    cfg = {'server': '%s:%d' % (CORE_IP, core_port), 'auth': px['password'],
+           'tls': {'insecure': True, **({'sni': px['sni']} if px.get('sni') else {})},
+           'quic': {'initStreamReceiveWindow': 16 << 20, 'maxStreamReceiveWindow': 16 << 20,
+                    'initConnReceiveWindow': 40 << 20, 'maxConnReceiveWindow': 40 << 20},
+           'http': {'listen': '%s:%d' % (CTL, http_port)}}
+    if px.get('obfs'):
+        cfg['obfs'] = {'type': 'salamander', 'salamander': {'password': px['obfs-password']}}
+    path = os.path.join(RUN, 'hy2c-%s.json' % name); json.dump(cfg, open(path, 'w'))
+    p = Proc('hy2c-' + name, [os.path.join(BIN, 'hysteria'), 'client', '-c', path], env={'HYSTERIA_LOG_LEVEL': 'info'}, netns=True)
+    wait_port(CTL, http_port); return p
+
+
+def download_series(port, seconds=16, warm=3):
+    """One download: (steady Mbit/s over [warm, seconds], Mbit/s per second, error or None)."""
+    marks = []; err = None; t0 = time.monotonic()
+    try:
+        s = socket.create_connection((CTL, port), 5); s.settimeout(10)
+        s.sendall(('GET http://%s:%d/down HTTP/1.1\r\nHost: %s:%d\r\nConnection: close\r\n\r\n' % (TARGET + TARGET)).encode())
+        buf = bytearray(1 << 20)
+        while time.monotonic() - t0 < seconds:
+            n = s.recv_into(buf)
+            if not n:
+                break
+            marks.append((time.monotonic() - t0, n))
+        s.close()
+    except OSError as e:
+        err = type(e).__name__
+    per = [0] * seconds
+    for t, n in marks:
+        if int(t) < seconds:
+            per[int(t)] += n
+    steady = sum(n for t, n in marks if t >= warm) * 8 / 1e6 / (seconds - warm)
+    return round(steady, 1), [round(b * 8 / 1e6, 1) for b in per], err
+
+
+UDP_KEYS = ('UdpRcvbufErrors', 'UdpSndbufErrors', 'UdpInErrors', 'UdpInDatagrams', 'UdpOutDatagrams')
+
+
+def udp_counters():
+    """UDP socket counters on the server side (host) and the client side (netns labc)."""
+    return {'host': nstat(False, UDP_KEYS), 'client': nstat(True, UDP_KEYS)}
+
+
+def counters_delta(a, b):
+    return {side: {k: b[side].get(k, 0) - a[side].get(k, 0) for k in UDP_KEYS if b[side].get(k, 0) - a[side].get(k, 0)}
+            for side in a}
+
+
+def log_tail(name, start):
+    """Lines a lab process logged since byte offset `start` (BBR debug lines only, at most 40), and the new offset."""
+    path = os.path.join(LOGS, name + '.log')
+    try:
+        with open(path, errors='replace') as f:
+            f.seek(start); text = f.read(); end = f.tell()
+    except OSError:
+        return [], start
+    lines = [l.strip() for l in text.splitlines() if 'BBRSender' in l]
+    return lines[:20] + (['...'] + lines[-20:] if len(lines) > 40 else lines[20:40]), end
+
+
+def e478():
+    """#478: Hysteria 2 downloads that collapse to a few Mbit/s at 250 ms. Per arm and network profile, a NEW client
+    connection each rep, two downloads on it (d1, d2), Mbit/s per second, UDP buffer drops on both ends, server CPU and
+    the server's BBR phase log.
+      m-fresh    the app's mihomo, connection opened at the profile's RTT (what real users get)
+      m-carry    mihomo, connection opened at RTT 0, then the RTT raised (what e428's long-lived lab connection saw)
+      m-afterup  mihomo, a 10 s upload first, then the download on the same connection
+      h-fresh    the official Hysteria client (server or client problem?)
+      cons / aggr / reno   m-fresh against a server with BBR profile conservative / aggressive, or Reno"""
+    w = writer('e478'); w(**sysinfo())
+    std = hysteria(24781, bbr_debug=True)
+    cores = {'std': (std, 24781), 'cons': (hysteria(24782, congestion={'type': 'bbr', 'bbrProfile': 'conservative'}), 24782),
+             'aggr': (hysteria(24783, congestion={'type': 'bbr', 'bbrProfile': 'aggressive'}), 24783),
+             'reno': (hysteria(24784, congestion={'type': 'reno'}), 24784)}
+    arms = {'m-fresh': 'std', 'm-carry': 'std', 'm-afterup': 'std', 'h-fresh': 'std', 'cons': 'cons', 'aggr': 'aggr', 'reno': 'reno'}
+    mport = {a: 7781 + 2 * i for i, a in enumerate(arms)}
+    profiles = [(250, 0), (250, 1), (150, 1)]
+    reps = 1 if QUICK else 3; secs = 16
+    for rtt, loss in profiles:
+        jobs = [(a, r) for a in arms for r in range(reps)]; random.shuffle(jobs)
+        for arm, rep in jobs:
+            core, cport = cores[arms[arm]]; port = mport[arm]
+            netem(0, 0) if arm == 'm-carry' else netem(rtt, loss)
+            time.sleep(0.5)
+            try:
+                cli = hy2_client(arm, cport, port) if arm == 'h-fresh' else mihomo('478-' + arm, 'hysteria2', cport, port)
+            except Exception as e:
+                w(rtt=rtt, loss=loss, arm=arm, rep=rep, err='client start: %r' % e); log('e478', arm, 'client start failed', e)
+                continue
+            ok, t, err = http_get(port, timeout=15)
+            if arm == 'm-carry':
+                netem(rtt, loss); time.sleep(1)
+            if arm == 'm-afterup':
+                up, uerr = transfer(port, 10, 1, 3, up=True)
+            off = os.path.getsize(os.path.join(LOGS, 'hy2-24781.log')) if os.path.exists(os.path.join(LOGS, 'hy2-24781.log')) else 0
+            for d in (('d1',) if arm == 'm-afterup' else ('d1', 'd2')):
+                c0 = udp_counters(); cpu0 = proc_stat(core.pid).get('cpu_ticks', 0); ccpu0 = proc_stat(cli.p.pid).get('cpu_ticks', 0)
+                mbps, per, derr = download_series(port, secs)
+                c1 = udp_counters()
+                bbr, off = log_tail('hy2-24781', off) if arms[arm] == 'std' else ([], off)
+                rec = dict(rtt=rtt, loss=loss, arm=arm, rep=rep, dl=d, mbps=mbps, per_s=per, err=derr, first_req_ok=ok,
+                           first_req_s=round(t, 2), udp=counters_delta(c0, c1),
+                           server_cpu_s=round((proc_stat(core.pid).get('cpu_ticks', 0) - cpu0) / os.sysconf('SC_CLK_TCK'), 2),
+                           client_cpu_s=round((proc_stat(cli.p.pid).get('cpu_ticks', 0) - ccpu0) / os.sysconf('SC_CLK_TCK'), 2),
+                           bbr=bbr)
+                if arm == 'm-afterup':
+                    rec['up_mbps'] = round(up, 1)
+                w(**rec); log('e478', {k: v for k, v in rec.items() if k != 'bbr'})
+                time.sleep(0.5)
+            cli.kill(); PROCS.remove(cli); time.sleep(0.5)
+    w(**sysinfo()); w(kind='buffer_warnings', logs={f: sum(1 for l in open(os.path.join(LOGS, f), errors='replace') if 'buffer size' in l)
+                                                     for f in os.listdir(LOGS) if f.startswith(('mihomo-478', 'hy2c-', 'hy2-2478'))})
+    netem(0, 0); stop_all()
+
+
+def summarize_478(load, out):
+    r = [x for x in load('e478') if 'mbps' in x]
+    if not r:
+        return
+    out += ['## e478 Hysteria 2 download, new connection each rep (Mbit/s, steady 3-16 s)', '',
+            '| RTT/loss | arm | dl | n | mean | min | max | < 20 Mbit/s | client UDP rcvbuf drops | server CPU s |', '|---|---|---|---|---|---|---|---|---|---|']
+    for key in sorted({(x['rtt'], x['loss'], x['arm'], x['dl']) for x in r}):
+        xs = [x for x in r if (x['rtt'], x['loss'], x['arm'], x['dl']) == key]; m = [x['mbps'] for x in xs]
+        drops = sum(x['udp'].get('client', {}).get('UdpRcvbufErrors', 0) for x in xs)
+        out.append('| %s/%s%% | %s | %s | %d | %.0f | %.0f | %.0f | %d | %d | %.1f |' % (key + (len(xs), statistics.mean(m), min(m), max(m),
+                   sum(1 for v in m if v < 20), drops, statistics.mean(x['server_cpu_s'] for x in xs))))
+    out += ['', 'slow runs (< 20 Mbit/s), per second:'] + ['- %s/%s%% %s rep %s %s: %s' % (x['rtt'], x['loss'], x['arm'], x['rep'], x['dl'], x['per_s'])
+                                                           for x in r if x['mbps'] < 20] + ['']
+
+
 def summarize_tune(load, out):
     r = [x for x in load('e427') if 'arm' in x and 'kind' not in x]
     if r:
@@ -1228,6 +1368,7 @@ def summarize():
         out += ['| %s | %s | %s | %s | %s | %s |' % (x['profile'], x['round'], x['now'], x['mbps'], x['probe_p50'] and round(x['probe_p50'] * 1000), x['probe_fail'])
                 for x in load('e173') if x.get('kind') == 'fallback'] + ['']
     summarize_tune(load, out)
+    summarize_478(load, out)
     open(os.path.join(RES, 'summary.md'), 'w').write('\n'.join(out)); print('\n'.join(out))
 
 
