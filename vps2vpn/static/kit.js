@@ -226,8 +226,8 @@ class LiveChart{
   const dt=this.lastT?Math.min(.1,(t-this.lastT)/1000):0;this.lastT=t;/* Y axis follows the traffic in view: up fast when it jumps, back down gently once the peak scrolls out. */
   this.ymax=this.ymax==null?target:this.ymax+(target-this.ymax)*Math.min(1,dt*(target>this.ymax?8:2.5));
   const Y=v=>pt+plotH*(1-Math.max(0,v)/this.ymax),VofY=y=>Math.max(0,(1-(y-pt)/plotH)*this.ymax);
-  if(this.o.axis){const step=niceStep(this.ymax,3);ctx.font='10.5px '+Palette.mono;ctx.textBaseline='bottom';
-   for(let v=step;v<this.ymax*.98;v+=step){const y=Math.round(Y(v))+.5;ctx.strokeStyle=alpha(P.line||'#888',.75);ctx.setLineDash([3,5]);ctx.beginPath();ctx.moveTo(pl,y);ctx.lineTo(w-pr,y);ctx.stroke();ctx.setLineDash([]);ctx.fillStyle=P.muted;ctx.fillText(fmt.mbps(v)+' Mbps',pl+2,y-3);}
+  const yl=[];if(this.o.axis){const step=niceStep(this.ymax,3);ctx.font='10.5px '+Palette.mono;ctx.textBaseline='bottom';
+   for(let v=step;v<this.ymax*.98;v+=step){const y=Math.round(Y(v))+.5;ctx.strokeStyle=alpha(P.line||'#888',.75);ctx.setLineDash([3,5]);ctx.beginPath();ctx.moveTo(pl,y);ctx.lineTo(w-pr,y);ctx.stroke();ctx.setLineDash([]);yl.push([fmt.mbps(v)+' Mbps',pl+2,y-3]);}
    ctx.strokeStyle=alpha(P.line||'#888',.95);ctx.beginPath();ctx.moveTo(pl,h-pb+.5);ctx.lineTo(w-pr,h-pb+.5);ctx.stroke();
    ctx.fillStyle=P.muted;ctx.textBaseline='top';const mins=Math.round(this.o.span/60),ticks=mins>=3&&mins%3===0?3:2;
    for(let i=0;i<=ticks;i++){const px=pl+plotW*i/ticks,ago=Math.round(this.o.span*(1-i/ticks)/60*10)/10;
@@ -242,7 +242,7 @@ class LiveChart{
      ctx.beginPath();traceMonotone(ctx,pts,true,m);ctx.lineTo(pts[pts.length-1][0],h-pb);ctx.lineTo(pts[0][0],h-pb);ctx.closePath();ctx.fillStyle=g;ctx.fill();}
     ctx.beginPath();traceMonotone(ctx,pts,true,m);ctx.strokeStyle=col;ctx.lineWidth=s===this.o.series[0]?2.2:1.75;ctx.stroke();}
    curves.set(s.key,list);}
-  ctx.restore();
+  ctx.restore();ctx.font='10.5px '+Palette.mono;axisLabels(ctx,P,yl);
   const primary=this.o.series[0],pList=curves.get(primary.key)||[];
   if(this.o.head&&pList.length){const col=P[primary.color]||primary.color,lastSeg=pList[pList.length-1],pLast=lastSeg.pts[lastSeg.pts.length-1];
    const hx=Math.min(X(right),pLast[0]);if(hx>=pl&&hx<=w-pr){const hy=evalMonotoneX(lastSeg.pts,lastSeg.m,hx);
@@ -307,8 +307,8 @@ class DayBars{
  draw(k){const P=Palette.v,{ctx,w,h}=setupCanvas(this.cv),[pt,pr,pb,pl]=this.o.pad;ctx.clearRect(0,0,w,h);let rows=this.data;if(this.days){const byDay=new Map();for(const r of this.data)byDay.set(r.day,r);rows=this.days.map(d=>byDay.get(d)||{day:d,upload:0,download:0});}
   if(!rows.length){ctx.fillStyle=P.muted;ctx.font='12px sans-serif';ctx.textAlign='center';ctx.fillText(KT.no_usage,w/2,h/2);ctx.textAlign='left';return;}
   const max=Math.max(1,...rows.map(r=>r.upload+r.download))*1.1,n=rows.length,slot=(w-pl-pr)/n,bw=Math.max(2,Math.min(26,slot*.62));
-  const step=niceStep(max,3);ctx.font='10px '+Palette.mono;ctx.textBaseline='bottom';ctx.textAlign='left';
-  for(let v=step;v<max*.96;v+=step){const gy=Math.round(h-pb-(h-pt-pb)*v/max)+.5;ctx.strokeStyle=alpha(P.line||'#888',.8);ctx.setLineDash([3,5]);ctx.beginPath();ctx.moveTo(pl,gy);ctx.lineTo(w-pr,gy);ctx.stroke();ctx.setLineDash([]);ctx.fillStyle=P.muted;ctx.fillText(fmt.bytes(v),pl+2,gy-2);}
+  const step=niceStep(max,3),yl=[];ctx.font='10px '+Palette.mono;ctx.textBaseline='bottom';ctx.textAlign='left';
+  for(let v=step;v<max*.96;v+=step){const gy=Math.round(h-pb-(h-pt-pb)*v/max)+.5;ctx.strokeStyle=alpha(P.line||'#888',.8);ctx.setLineDash([3,5]);ctx.beginPath();ctx.moveTo(pl,gy);ctx.lineTo(w-pr,gy);ctx.stroke();ctx.setLineDash([]);yl.push([fmt.bytes(v),pl+2,gy-2]);}
   ctx.strokeStyle=P.line;ctx.beginPath();ctx.moveTo(pl,h-pb+.5);ctx.lineTo(w-pr,h-pb+.5);ctx.stroke();
   let hi=-1;if(this.hover!=null)hi=Math.max(0,Math.min(n-1,Math.floor((this.hover-pl)/slot)));
   if(hi>=0){ctx.fillStyle=alpha(P.text||'#888',.055);rr(ctx,pl+slot*hi+1,pt,Math.max(2,slot-2),h-pt-pb,6);}
@@ -316,6 +316,7 @@ class DayBars{
   const gu=ctx.createLinearGradient(0,pt,0,h-pb);gu.addColorStop(0,P.up);gu.addColorStop(1,alpha(P.up,.76));
   rows.forEach((r,i)=>{const x=pl+slot*i+(slot-bw)/2,H=h-pt-pb,dh=H*r.download/max*k,uh=H*r.upload/max*k,y0=h-pb;const dim=hi>=0&&hi!==i;
    ctx.globalAlpha=dim?.35:1;ctx.fillStyle=gd;rr(ctx,x,y0-dh,bw,dh,uh>1?0:3);ctx.fillStyle=gu;rr(ctx,x,y0-dh-uh,bw,uh,3);ctx.globalAlpha=1;});
+  axisLabels(ctx,P,yl);
   ctx.fillStyle=P.muted;ctx.font='10.5px '+Palette.mono;ctx.textBaseline='top';const every=Math.ceil(n/(w/52));rows.forEach((r,i)=>{if(i!==n-1&&(i%every||n-1-i<every))return;ctx.textAlign='center';const lb=r.day.slice(5).replace('-','/'),tw=ctx.measureText(lb).width/2;ctx.fillText(lb,Math.min(w-tw,Math.max(tw,pl+slot*(i+.5))),h-pb+5);});ctx.textAlign='left';
   if(hi>=0){const r=rows[hi],cx=pl+slot*(hi+.5),topY=Math.max(pt+24,h-pb-(h-pt-pb)*(r.upload+r.download)/max);
    if(typeof setTipRows==='function'&&this.tip.replaceChildren){setTipRows(this.tip,r.day+' · '+KT.total+' '+fmt.bytes(r.upload+r.download),[
@@ -323,6 +324,8 @@ class DayBars{
      {c:P.up||'#d4860f',l:KT===KT_ZH?'上行':'Up',v:fmt.bytes(r.upload)}]);
    }else{this.tip.textContent=r.day+(KT===KT_ZH?'　':' · ')+KT.total+' '+fmt.bytes(r.upload+r.download)+'\n↓ '+fmt.bytes(r.download)+'  ↑ '+fmt.bytes(r.upload);}
    placeTip(this.tip,cx,topY,w,h);}}}
+/* Y-axis values drawn last, with a halo in the card colour, so bars and lines never cover them. */
+function axisLabels(ctx,P,list){if(!list.length)return;ctx.save();ctx.textAlign='left';ctx.textBaseline='bottom';ctx.lineJoin='round';ctx.lineWidth=4;ctx.strokeStyle=alpha(P.panel||P.bg||'#ffffff',.9);for(const [s,x,y] of list)ctx.strokeText(s,x,y);ctx.fillStyle=P.muted;for(const [s,x,y] of list)ctx.fillText(s,x,y);ctx.restore();}
 function rr(ctx,x,y,w,h,r){if(h<=0)return;r=Math.min(r,h,w/2);ctx.beginPath();ctx.moveTo(x,y+h);ctx.lineTo(x,y+r);ctx.quadraticCurveTo(x,y,x+r,y);ctx.lineTo(x+w-r,y);ctx.quadraticCurveTo(x+w,y,x+w,y+r);ctx.lineTo(x+w,y+h);ctx.closePath();ctx.fill();}
 
 /* Progress ring (canvas), animates between values. */

@@ -52,7 +52,7 @@ const fakeCtx = {
   fill: noop, quadraticCurveTo: noop, bezierCurveTo: noop,
   measureText: s => ({width: s.length * 6}),
   setLineDash: d => lineDashCalls.push(d),
-  fillText: (txt, x, y) => fillTexts.push(txt),
+  fillText: (txt, x, y) => fillTexts.push(txt), strokeText: noop,
   createLinearGradient: () => ({addColorStop: noop})
 };
 function mkEl(tag) {
@@ -229,7 +229,7 @@ const fakeCtx = {
   setTransform: noop, clearRect: () => { waveDraws++; }, save: noop, restore: noop, rect: noop, clip: noop,
   beginPath: noop, closePath: noop, moveTo: noop, lineTo: noop, arc: noop, stroke: noop,
   fill: noop, quadraticCurveTo: noop, bezierCurveTo: noop,
-  measureText: s => ({width: s.length * 6}), setLineDash: noop, fillText: noop,
+  measureText: s => ({width: s.length * 6}), setLineDash: noop, fillText: noop, strokeText: noop,
   createLinearGradient: () => ({addColorStop: noop}),
   createRadialGradient: () => ({addColorStop: noop})
 };

@@ -794,10 +794,10 @@ class HistChart {
     const Y = v => pt + plotH * (1 - Math.min(max, Math.max(0, v)) / max);
     const VofY = y => Math.max(0, Math.min(max, (1 - (y - pt) / plotH) * max));
     ctx.font = '10.5px ' + Palette.mono; ctx.textBaseline = 'bottom';
-    const step = niceStep(max, 3);
+    const step = niceStep(max, 3), yl = [];
     for (let v = step; v < max * .999; v += step) {
       const y = Math.round(Y(v)) + .5; ctx.strokeStyle = alpha(P.line || '#888', .75); ctx.setLineDash([3, 5]); ctx.beginPath(); ctx.moveTo(pl, y); ctx.lineTo(w - pr, y); ctx.stroke(); ctx.setLineDash([]);
-      ctx.fillStyle = P.muted; ctx.fillText(this.o.unit(v), pl + 2, y - 3);
+      yl.push([this.o.unit(v), pl + 2, y - 3]);
     }
     ctx.strokeStyle = alpha(P.line || '#888', .95); ctx.beginPath(); ctx.moveTo(pl, H - pb + .5); ctx.lineTo(w - pr, H - pb + .5); ctx.stroke();
     ctx.fillStyle = P.muted; ctx.textBaseline = 'top'; ctx.textAlign = 'center';
@@ -831,6 +831,7 @@ class HistChart {
       curves.set(s.key, list);
     }
     ctx.restore();
+    ctx.font = '10.5px ' + Palette.mono; axisLabels(ctx, P, yl);
     if (this.hover != null && vis.length) {
       const rawX = Math.max(pl, Math.min(w - pr, this.hover));
       const allSegs = curves.get(this.o.series[0].key) || [];
@@ -2187,7 +2188,7 @@ function drawSystem() {
   if (!current()) return;
   const redraw = () => { if (current()) return drawSystem(); };
   const d = S.data, tg = d.settings.tg_ready;
-  const docBox = h('div', null, h('div', {class: 'empty-state'}, h('span', {class: 'es-ic'}, icon('pulse')), h('p', null, t('doctor_tip')))),
+  const docBox = h('div', {class: 'doc-box'}, h('div', {class: 'empty-state'}, h('span', {class: 'es-ic'}, icon('pulse')), h('p', null, t('doctor_tip')))),
     docBtn = h('button', {class: 'btn primary'}, icon('pulse'), t('doctor_run'));
   docBtn.onclick = () => runDoctor(docBtn, docBox);
   const tgTok = h('input', {type: 'password', placeholder: '123456789:AA…', autocomplete: 'off'});
