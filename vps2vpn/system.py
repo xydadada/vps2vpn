@@ -231,7 +231,7 @@ def default_dev():
 
 
 def parse_live_qdisc(text):
-    root, handle, leaves = '', '', []
+    root, handle, raw_children = '', '', []
     for raw in (text or '').splitlines():
         line = raw.strip()
         if not line:
@@ -243,13 +243,25 @@ def parse_live_qdisc(text):
                 continue
         mc = _QDISC_CHILD_RE.match(line)
         if mc:
-            leaves.append((mc.group(2), mc.group(1)))
+            raw_children.append((mc.group(2), mc.group(1)))
     if not root:
         return None
+    h_low = handle.lower()
+    leaves = []
+    for parent, kind in raw_children:
+        p_low = parent.lower()
+        if kind in ('ingress', 'clsact') or p_low.startswith('ffff:'):
+            continue
+        if h_low == '0:':
+            if not (p_low.startswith(':') or p_low.startswith('0:')):
+                continue
+        elif not p_low.startswith(h_low):
+            continue
+        leaves.append((parent, kind))
     return {
         'root': root,
         'handle': handle,
-        'shaper': (root == 'htb' and handle.lower() == '1a5:'),
+        'shaper': (root == 'htb' and h_low == '1a5:'),
         'leaves': leaves,
     }
 
@@ -289,16 +301,24 @@ def apply_live_fq(dev=None):
         if not targets:
             return 'ok' if any(kind == 'fq' for _, kind in info['leaves']) else 'kept'
         has_custom_leaf = any(kind not in _STOCK_QDISCS and kind != 'fq' for _, kind in info['leaves'])
-        if info['handle'] == '0:' and not has_custom_leaf:
-            r = run(['tc', 'qdisc', 'replace', 'dev', d, 'root', 'mq'], timeout=5)
-            if r.returncode == 0:
-                after = live_qdisc(d)
-                if not after or not any(kind in _STOCK_QDISCS for _, kind in after['leaves']):
-                    return 'ok'
-                targets = [parent for parent, kind in after['leaves'] if kind in _STOCK_QDISCS]
-            else:
-                r2 = run(['tc', 'qdisc', 'replace', 'dev', d, 'root', 'fq'], timeout=5)
-                return 'ok' if r2.returncode == 0 else 'failed'
+        if not has_custom_leaf:
+            if info['handle'] == '0:':
+                r = run(['tc', 'qdisc', 'replace', 'dev', d, 'root', 'mq'], timeout=5)
+                if r.returncode == 0:
+                    after = live_qdisc(d)
+                    if not after or not any(kind in _STOCK_QDISCS for _, kind in after['leaves']):
+                        return 'ok'
+            r_fq = run(['tc', 'qdisc', 'replace', 'dev', d, 'root', 'fq'], timeout=5)
+            if r_fq.returncode != 0:
+                return 'failed'
+            run(['tc', 'qdisc', 'replace', 'dev', d, 'root', 'mq'], timeout=5)
+            after = live_qdisc(d)
+            if not after or after['root'] == 'fq' or not any(kind in _STOCK_QDISCS for _, kind in after['leaves']):
+                return 'ok'
+            targets = [parent for parent, kind in after['leaves']
+                       if kind in _STOCK_QDISCS and not parent.startswith(':')]
+            if not targets:
+                return 'failed'
         elif info['handle'] == '0:':
             return 'kept'
         ok = True

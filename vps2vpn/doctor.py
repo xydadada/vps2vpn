@@ -162,7 +162,9 @@ def kernel(s):
                 elif live['root'] == 'mq':
                     live_bad = next((k for _, k in live['leaves'] if k in system._STOCK_QDISCS), '')
             if fq_ok and live_bad:
-                out.append(_check('fq', False, 'default_qdisc = fq, but %s still uses %s' % (live['dev'], live_bad),
+                out.append(_check('fq', False,
+                                  'default_qdisc = fq, but %s still uses %s (%s %s)' % (
+                                      live['dev'], live_bad, live['root'], live['handle']),
                                   'turn on "Automatic network tuning" in Settings (or click Fix)',
                                   'fq_live_off', dev=live['dev'], qdisc=live_bad))
             else:

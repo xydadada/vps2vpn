@@ -56,6 +56,8 @@ class NetworkTuningAndFixesTest(unittest.TestCase):
             'qdisc mq 8001: root\n'
             'qdisc fq_codel 8002: parent 8001:1 limit 10240p\n'
             'qdisc fq 8003: parent 8001:2 limit 10000p\n'
+            'qdisc clsact ffff: parent ffff:fff1\n'
+            'qdisc ingress ffff: parent ffff:fff1\n'
         )
         self.assertEqual(
             mq,
@@ -75,35 +77,45 @@ class NetworkTuningAndFixesTest(unittest.TestCase):
             ('fq_codel', ['qdisc fq_codel 0: root refcnt 2\n'], {},
              [['tc', 'qdisc', 'replace', 'dev', 'eth0', 'root', 'fq']], 'ok'),
             ('already_fq', ['qdisc fq 0: root refcnt 2\n'], {}, [], 'ok'),
-            ('mq_implicit_rebuilds_to_fq',
-             ['qdisc mq 0: root\nqdisc fq_codel 0: parent :1\nqdisc fq 0: parent :2\n',
-              'qdisc mq 8001: root\nqdisc fq 8002: parent 8001:1\nqdisc fq 8003: parent 8001:2\n'],
+            ('mq_implicit_with_clsact_rebuilds_to_fq',
+             ['qdisc mq 0: root\nqdisc fq_codel 0: parent :1\nqdisc fq 0: parent :2\nqdisc clsact ffff: parent ffff:fff1\n',
+              'qdisc mq 8001: root\nqdisc fq 8002: parent 8001:1\nqdisc fq 8003: parent 8001:2\nqdisc clsact ffff: parent ffff:fff1\n'],
              {},
              [['tc', 'qdisc', 'replace', 'dev', 'eth0', 'root', 'mq']],
              'ok'),
-            ('mq_implicit_then_replaces_nonzero_leaves',
-             ['qdisc mq 0: root\nqdisc fq_codel 0: parent :1\nqdisc sfq 0: parent :2\n',
-              'qdisc mq 8001: root\nqdisc fq_codel 8002: parent 8001:1\nqdisc sfq 8003: parent 8001:2\n'],
+            ('mq_implicit_noop_swaps_fq_then_mq',
+             ['qdisc mq 0: root\nqdisc fq_codel 0: parent :1\n',
+              'qdisc mq 8001: root\nqdisc fq_codel 8002: parent 8001:1\n',
+              'qdisc mq 8003: root\nqdisc fq 8004: parent 8003:1\n'],
              {},
              [['tc', 'qdisc', 'replace', 'dev', 'eth0', 'root', 'mq'],
-              ['tc', 'qdisc', 'replace', 'dev', 'eth0', 'parent', '8001:1', 'fq'],
-              ['tc', 'qdisc', 'replace', 'dev', 'eth0', 'parent', '8001:2', 'fq']],
+              ['tc', 'qdisc', 'replace', 'dev', 'eth0', 'root', 'fq'],
+              ['tc', 'qdisc', 'replace', 'dev', 'eth0', 'root', 'mq']],
              'ok'),
             ('mq_implicit_root_mq_fail_falls_back_to_root_fq',
-             ['qdisc mq 0: root\nqdisc fq_codel 0: parent :1\n'],
+             ['qdisc mq 0: root\nqdisc fq_codel 0: parent :1\n',
+              'qdisc fq 0: root\n'],
              {('root', 'mq'): 2},
              [['tc', 'qdisc', 'replace', 'dev', 'eth0', 'root', 'mq'],
-              ['tc', 'qdisc', 'replace', 'dev', 'eth0', 'root', 'fq']],
+              ['tc', 'qdisc', 'replace', 'dev', 'eth0', 'root', 'fq'],
+              ['tc', 'qdisc', 'replace', 'dev', 'eth0', 'root', 'mq']],
              'ok'),
             ('mq_implicit_with_custom_leaf_kept',
              ['qdisc mq 0: root\nqdisc fq_codel 0: parent :1\nqdisc cake 0: parent :2\n'],
              {},
              [],
              'kept'),
-            ('mq_explicit_mixed',
+            ('mq_nonzero_stock_only_swaps_fq_then_mq',
+             ['qdisc mq 8001: root\nqdisc fq_codel 8002: parent 8001:1\nqdisc fq 8003: parent 8001:2\n',
+              'qdisc mq 8004: root\nqdisc fq 8005: parent 8004:1\nqdisc fq 8006: parent 8004:2\n'],
+             {},
+             [['tc', 'qdisc', 'replace', 'dev', 'eth0', 'root', 'fq'],
+              ['tc', 'qdisc', 'replace', 'dev', 'eth0', 'root', 'mq']],
+             'ok'),
+            ('mq_explicit_with_custom_leaf_preserves_custom',
              ['qdisc mq 8001: root\n'
               'qdisc fq_codel 8002: parent 8001:1\n'
-              'qdisc fq 8003: parent 8001:2\n'
+              'qdisc cake 8003: parent 8001:2\n'
               'qdisc sfq 8004: parent 8001:3\n'],
              {},
              [['tc', 'qdisc', 'replace', 'dev', 'eth0', 'parent', '8001:1', 'fq'],
