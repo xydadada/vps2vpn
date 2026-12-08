@@ -158,6 +158,10 @@ def xray_config(s, users):
         'dns': {'servers': [{'address': a, 'unexpectedIPs': ['geoip:private']}
                             for a in ['https+local://%s/dns-query' % ip for ip, _ in doh_choice(s)[:2]]
                             + ['localhost']],
+                # A name whose answer has expired is served from the cache at once and looked up again in the
+                # background: a lookup Xray has to wait for added ~0.15 s to the first byte (lab, #427). Answers
+                # were filtered (unexpectedIPs) when they were cached, so this cannot bring back a private address.
+                'serveStale': True, 'serveExpiredTTL': 3600,
                 'queryStrategy': 'UseIP'},
         'inbounds': [{
             'tag': XRAY_INBOUND, 'listen': _listen_addr(), 'port': s['reality_port'], 'protocol': 'vless',
@@ -180,12 +184,16 @@ def xray_config(s, users):
 
 
 def _quic_windows(mem_mb=None):
-    """Scale QUIC receive windows with host RAM so small 512 MB VPSes do not OOM under bursts."""
+    """Scale QUIC receive windows with host RAM so small 512 MB VPSes do not OOM under bursts.
+
+    These windows bound what one client can upload. Lab, 2026-12-07 (#428, 1 GB server, one upload stream):
+    8/20 MiB gave 197 Mbit/s at 150 ms and 103 at 250 ms; 16/40 MiB gave 307 and 198, peak Hysteria RSS ~55 MB.
+    Machines from 900 MB on use that doubled size; 512 MB ones keep the small windows."""
     mem_mb = mem_mb or system.mem_total_mb()
     if mem_mb >= 1800:
-        return 16 << 20, 40 << 20
+        return 32 << 20, 80 << 20
     if mem_mb >= 900:
-        return 8 << 20, 20 << 20
+        return 16 << 20, 40 << 20
     return 4 << 20, 10 << 20
 
 

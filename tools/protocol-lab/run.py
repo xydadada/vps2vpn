@@ -13,9 +13,11 @@ The client is the app's pinned mihomo (./mihomo) inside netns labc; requests go 
   python3 run.py new [--quick]          # e224d then e173
   python3 run.py e173u [--quick]        # #173 fix: client core's UDP throttling check per profile (needs ./udpcheck-lab.test)
   python3 run.py e224f [--quick]        # #224 follow-up: fresh vs shifted connection, server PMTUD on/off (~25 min)
+  python3 run.py e427|e427f|e428|e428w [--quick]  # 2026-12-07: #427 latency / failover, #428 throughput / TCP buffers
+  python3 run.py tune [--quick]   # e427 e427f e428 e428w, then summarize (~2 h, --quick ~45 min)
   python3 run.py summarize        # results/*.jsonl -> results/summary.md
 """
-import http.client, json, os, random, re, signal, socket, statistics, struct, subprocess, sys, threading, time, urllib.request
+import http.client, json, os, random, re, signal, socket, ssl, statistics, struct, subprocess, sys, threading, time, urllib.request
 
 LAB = os.path.dirname(os.path.abspath(__file__))
 RES = os.path.join(LAB, 'results'); LOGS = os.path.join(LAB, 'logs'); RUN = os.path.join(LAB, 'run')
@@ -107,22 +109,29 @@ def wait_port(host, port, timeout=20, udp=False):
 
 
 # ---------------------------------------------------------------- lab cores
-def xray(port, handshake=4):
+def xray(port, handshake=4, buffer=64, tfo=False):
     c = json.load(open(os.path.join(ETC, 'xray.json')))
     c.pop('api', None); c.pop('stats', None)
-    c['policy'] = {'levels': {'0': {'handshake': handshake, 'connIdle': 300, 'bufferSize': 64}}, 'system': {}}
+    c['policy'] = {'levels': {'0': {'handshake': handshake, 'connIdle': 300, 'bufferSize': buffer}}, 'system': {}}
     c['log'] = {'loglevel': 'info', 'access': 'none'}
     c['inbounds'] = [i for i in c['inbounds'] if i.get('protocol') == 'vless'][:1]
     c['inbounds'][0].update(listen=CORE_IP, port=port)
+    if tfo:                    # e427: server-side TCP Fast Open on the Reality listener
+        c['inbounds'][0]['streamSettings'].setdefault('sockopt', {})['tcpFastOpen'] = True
     c['routing']['rules'] = [r for r in c['routing']['rules'] if r.get('outboundTag') != 'api' and 'inboundTag' not in r]
     path = os.path.join(RUN, 'xray-%d.json' % port); json.dump(c, open(path, 'w'))
     p = Proc('xray-%d' % port, [os.path.join(BIN, 'xray'), 'run', '-c', path], env={'XRAY_LOCATION_ASSET': BIN})
     wait_port(CORE_IP, port); return p
 
 
-def hysteria(port, pmtud=None):
+def hysteria(port, pmtud=None, win_scale=None):
     c = json.load(open(os.path.join(ETC, 'hysteria.json')))
     c.pop('trafficStats', None); c['listen'] = '%s:%d' % (CORE_IP, port)
+    if win_scale:              # e428: server receive windows (they bound upload) times win_scale
+        q = c.setdefault('quic', {})
+        for k in ('initStreamReceiveWindow', 'maxStreamReceiveWindow', 'initConnReceiveWindow', 'maxConnReceiveWindow'):
+            if k in q:
+                q[k] = int(q[k] * win_scale)
     if pmtud is not None:      # e224f: Path MTU discovery on (production) / off
         c.setdefault('quic', {})['disablePathMTUDiscovery'] = not pmtud
     path = os.path.join(RUN, 'hy2-%d.json' % port); json.dump(c, open(path, 'w'))
@@ -227,6 +236,69 @@ def download(port, seconds=15, streams=1, warm=3):
     [t.start() for t in th]; [t.join() for t in th]
     b = sum(n for t, n in marks if t - t0 >= warm)
     return b * 8 / 1e6 / max(seconds - warm, 1e-9), sum(n for _, n in marks), errs
+
+
+def _tunnel(port, tls, timeout=10):
+    """A CONNECT tunnel to the target through mihomo: plain HTTP on :18080, or TLS on :18443 (so Vision splices)."""
+    tp = 18443 if tls else 18080
+    s = socket.create_connection((CTL, port), 5); s.settimeout(timeout)
+    s.sendall(b'CONNECT 1.2.3.4:%d HTTP/1.1\r\nHost: 1.2.3.4:%d\r\n\r\n' % (tp, tp))
+    head = b''
+    while b'\r\n\r\n' not in head:
+        d = s.recv(4096)
+        if not d:
+            raise OSError('connect eof')
+        head += d
+    if b' 200' not in head.split(b'\r\n')[0]:
+        raise OSError('connect refused')
+    if tls:
+        ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
+        s = ctx.wrap_socket(s)
+    return s, '1.2.3.4:%d' % tp
+
+
+def transfer(port, seconds=12, streams=1, warm=3, up=False, tls=False):
+    """Goodput in Mbit/s over [warm, seconds]: download (client counts) or upload (the target counts, so buffering in
+    mihomo is not mistaken for progress)."""
+    if not up and not tls:
+        mbps, total, errs = download(port, seconds, streams, warm)
+        return mbps, errs
+    marks = []; lock = threading.Lock(); errs = []; tag = 'u%x' % random.getrandbits(40)
+
+    def one(i):
+        try:
+            s, host = _tunnel(port, tls)
+            t0 = time.monotonic()
+            if up:
+                s.sendall(('POST /up?id=%s-%d HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\n\r\n' % (tag, i, host, 1 << 40)).encode())
+                chunk = bytes(256 << 10)
+                while time.monotonic() - t0 < seconds:
+                    s.sendall(chunk)
+            else:
+                s.sendall(('GET /down HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' % host).encode())
+                buf = bytearray(1 << 20)
+                while time.monotonic() - t0 < seconds:
+                    n = s.recv_into(buf)
+                    if not n:
+                        break
+                    with lock:
+                        marks.append((time.monotonic(), n))
+            s.close()
+        except OSError as e:
+            errs.append(type(e).__name__)
+    t0 = time.monotonic()
+    th = [threading.Thread(target=one, args=(i,)) for i in range(streams)]
+    [t.start() for t in th]; [t.join() for t in th]
+    if up:
+        time.sleep(0.5)
+        try:
+            with urllib.request.urlopen('http://%s:%d/upstat?id=%s&warm=%s&seconds=%s' % (TARGET + (tag, warm, seconds)), timeout=5) as r:
+                b = json.load(r)['bytes']
+        except Exception as e:
+            errs.append('upstat ' + type(e).__name__); b = 0
+    else:
+        b = sum(n for t, n in marks if t - t0 >= warm)
+    return b * 8 / 1e6 / max(seconds - warm, 1e-9), errs
 
 
 class Socks5UDP:
@@ -816,6 +888,234 @@ def e173u():
     police(None); netem(0, 0); stop_all()
 
 
+# ---------------------------------------------------------------- 2026-12-07: #427 latency, #428 throughput
+def nstat(netns=False, keys=('TcpExtTCPFastOpenActive', 'TcpExtTCPFastOpenActiveFail', 'TcpExtTCPFastOpenPassive',
+                              'TcpExtTCPFastOpenPassiveFail', 'TcpExtTCPFastOpenCookieReqd')):
+    out = sh(*((['ip', 'netns', 'exec', 'labc'] if netns else []) + ['nstat', '-az'] + list(keys)), check=False)
+    return {l.split()[0]: int(l.split()[1]) for l in out.splitlines() if l.split() and l.split()[0] in keys}
+
+
+def sysinfo():
+    """Box facts for #428: CPU, memory, kernel, buffers, NIC offloads, quic-go buffer warnings in the lab logs."""
+    rd = lambda f: open(f).read().strip() if os.path.exists(f) else None
+    dev = (sh('ip', 'route', 'get', '1.1.1.1', check=False).split(' dev ') + [' ?'])[1].split()[0]
+    off = sh('ethtool', '-k', dev, check=False)
+    keep = ('tx-udp-segmentation', 'rx-udp-gro-forwarding', 'generic-receive-offload', 'generic-segmentation-offload',
+            'tcp-segmentation-offload', 'rx-gro-list', 'tx-udp_tnl-segmentation')
+    return dict(kind='sysinfo', nproc=os.cpu_count(), mem_mb=int(rd('/proc/meminfo').split()[1]) // 1024,
+                kernel=os.uname().release, dev=dev, driver=sh('ethtool', '-i', dev, check=False).split('\n')[0],
+                offloads={l.split(':')[0].strip(): l.split(':')[1].strip() for l in off.splitlines() if l.split(':')[0].strip() in keep},
+                sysctl={k: rd('/proc/sys/' + k.replace('.', '/')) for k in (
+                    'net.core.rmem_max', 'net.core.wmem_max', 'net.ipv4.tcp_rmem', 'net.ipv4.tcp_wmem', 'net.ipv4.udp_mem',
+                    'net.ipv4.tcp_mem', 'net.ipv4.tcp_fastopen', 'net.ipv4.tcp_notsent_lowat', 'net.core.default_qdisc',
+                    'net.ipv4.tcp_congestion_control', 'net.core.optmem_max')},
+                quic_buffer_warnings=sum(1 for f in os.listdir(LOGS) if f.startswith(('hy2-', 'tuic-'))
+                                         for line in open(os.path.join(LOGS, f), errors='replace') if 'buffer size' in line))
+
+
+def e427():
+    """#427: time to first byte per protocol, cold vs reused connection, Reality with and without TCP Fast Open,
+    and Xray's extra name lookup (IPIfNonMatch) for a cached / never-seen name. RTT 50/150/250 x loss 0/1/3 %."""
+    w = writer('e427'); w(**sysinfo())
+    xp, tp, hp, tq = 24601, 24602, 24603, 24604
+    xray(xp); xray(tp, tfo=True); hysteria(hp); tuic(tq)
+    ports = {'vless': 7901, 'vless-tfo': 7902, 'hysteria2': 7903, 'tuic': 7904}
+    mihomo('l-vless', 'vless', xp, 7901); mihomo('l-tfo', 'vless', tp, 7902, tfo=True)
+    mihomo('l-hy2', 'hysteria2', hp, 7903); mihomo('l-tuic', 'tuic', tq, 7904)
+    for p in ports.values():
+        http_get(p); http_get(p)      # first VLESS request after start waits ~5 s (#210); TFO needs one connection for its cookie
+    profiles = [(r, l) for r in (50, 150, 250) for l in (0, 1, 3)]
+    n = 10 if QUICK else 30
+    for rtt, loss in profiles:
+        netem(rtt, loss); time.sleep(1)
+        a0, p0 = nstat(True), nstat()
+        jobs = [k for k in ports for _ in range(n)]; random.shuffle(jobs)
+        for k in jobs:
+            ok, dt, err = http_get(ports[k], timeout=20)
+            w(rtt=rtt, loss=loss, arm=k, conn='reuse' if k in ('hysteria2', 'tuic') else 'new', ok=ok, t=round(dt, 4), err=err)
+            time.sleep(0.1)
+        a1, p1 = nstat(True), nstat()
+        w(kind='tfo', rtt=rtt, loss=loss, client={k: a1.get(k, 0) - a0.get(k, 0) for k in a1},
+          server={k: p1.get(k, 0) - p0.get(k, 0) for k in p1})
+        # QUIC cold start: a fresh client each time (what the first request after opening the app or a network change sees)
+        for k, cp in (('hysteria2', hp), ('tuic', tq)):
+            for _ in range(4 if QUICK else 8):
+                mp = mihomo('l-cold', k, cp, 7905)
+                ok, dt, err = http_get(7905, timeout=20)
+                w(rtt=rtt, loss=loss, arm=k, conn='new', ok=ok, t=round(dt, 4), err=err)
+                mp.kill(); PROCS.remove(mp)
+        log('e427 done', rtt, loss)
+    # name lookups: by IP (none), a name looked up a moment ago (cache), a name nobody asked before (wildcard DNS
+    # that answers 1.2.3.4, so the request still lands on the lab target)
+    netem(50, 0); time.sleep(1)
+    fixed = 'lab-fixed.1.2.3.4.nip.io'
+
+    def get_host(port, host):
+        t0 = time.monotonic()
+        try:
+            s = socket.create_connection((CTL, port), 5); s.settimeout(20)
+            s.sendall(('GET http://%s:18080/204 HTTP/1.1\r\nHost: %s:18080\r\nConnection: close\r\n\r\n' % (host, host)).encode())
+            first = s.recv(64); s.close()
+            return first.split(b' ')[1:2] == [b'204'], time.monotonic() - t0
+        except OSError:
+            return False, time.monotonic() - t0
+    get_host(ports['vless'], fixed)
+    jobs = [a for a in ('ip', 'cached', 'new-name') for _ in range(10 if QUICK else 30)]; random.shuffle(jobs)
+    for a in jobs:
+        host = {'ip': '1.2.3.4', 'cached': fixed, 'new-name': 'n%x.1.2.3.4.nip.io' % random.getrandbits(40)}[a]
+        ok, dt = get_host(ports['vless'], host)
+        w(kind='dns', arm=a, ok=ok, t=round(dt, 4))
+    netem(0, 0); w(**sysinfo()); stop_all()
+
+
+def e427f():
+    """#427: a line dies (packets to it dropped); how long until a url-test group over two Reality lines works again.
+    Arms: interval 300 s (what the subscription sets), 120 s, 60 s, and 300 s with max-failed-times 2. RTT 150 ms.
+    Also the bytes one health check costs through Reality (the subscription's checks go over the user's own line)."""
+    w = writer('e427f'); a, b = 24611, 24612; xray(a); xray(b)
+    netem(150, 0)
+    arms = [('300', 300, None), ('120', 120, None), ('60', 60, None), ('300-mft2', 300, 2)]
+    reps = 1 if QUICK else 3
+
+    def iface_bytes():
+        st = '/sys/class/net/vlab0/statistics/'
+        return int(open(st + 'rx_bytes').read()) + int(open(st + 'tx_bytes').read())
+    for rep in range(reps):
+        for name, interval, mft in arms:
+            g = {'name': 'G', 'type': 'url-test', 'proxies': ['A', 'B'], 'url': 'http://1.2.3.4:18080/204',
+                 'interval': interval, 'lazy': True, 'tolerance': 80, **({'max-failed-times': mft} if mft else {})}
+            mihomo_multi('f427', [('A', 'vless', a), ('B', 'vless', b)], 7911, g, 9111)
+            for _ in range(5):
+                http_get(7911); time.sleep(1)
+            if rep == 0 and name == '300':        # cost of one check: one idle request through Reality, both ways on the wire
+                b0 = iface_bytes(); http_get(7911); time.sleep(1); w(kind='probe_bytes', bytes=iface_bytes() - b0)
+            now = group_now(9111, 'G'); dead = a if now == 'A' else b
+            sh('iptables', '-I', 'INPUT', '1', '-i', 'vlab0', '-p', 'tcp', '--dport', str(dead), '-j', 'DROP')
+            t0 = time.monotonic(); fails = 0; streak = 0; back = None
+            while time.monotonic() - t0 < (120 if QUICK else 420):
+                ok, dt, _ = http_get(7911, timeout=5)
+                if ok:
+                    streak += 1
+                    if streak == 3:
+                        back = time.monotonic() - t0 - 2; break
+                else:
+                    fails += 1; streak = 0
+                time.sleep(1)
+            sh('iptables', '-D', 'INPUT', '-i', 'vlab0', '-p', 'tcp', '--dport', str(dead), '-j', 'DROP', check=False)
+            rec = dict(rep=rep, arm=name, was_on=now, now=group_now(9111, 'G'), recovered_s=back and round(back, 1), failed_requests=fails)
+            w(**rec); log('e427f', rec)
+            [p.kill() for p in PROCS if p.name == 'mihomo-f427']; PROCS[:] = [p for p in PROCS if p.name != 'mihomo-f427']
+    netem(0, 0); stop_all()
+
+
+def e428():
+    """#428: throughput (Mbit/s, steady state) per protocol, direction and stream count over RTT and loss; Xray
+    bufferSize 16 / 64 (now) / 512 KB (Xray's own default) on an HTTPS target (Vision splices); Hysteria 2 server receive
+    windows x0.5 / x1 (now) / x2 for upload; CPU seconds per GB and peak RSS of each core."""
+    w = writer('e428'); w(**sysinfo())
+    cores = {'x16': xray(24621, buffer=16), 'x64': xray(24622), 'x512': xray(24623, buffer=512),
+             'hy2': hysteria(24624), 'hy2-w05': hysteria(24625, win_scale=0.5), 'hy2-w2': hysteria(24626, win_scale=2),
+             'tuic': tuic(24627)}
+    mp = {'x16': ('vless', 24621), 'x64': ('vless', 24622), 'x512': ('vless', 24623), 'hy2': ('hysteria2', 24624),
+          'hy2-w05': ('hysteria2', 24625), 'hy2-w2': ('hysteria2', 24626), 'tuic': ('tuic', 24627)}
+    port = {}
+    for i, (k, (kind, cp)) in enumerate(mp.items()):
+        port[k] = 7921 + i; mihomo('b-' + k, kind, cp, port[k]); http_get(port[k])
+    profiles = [(50, 0), (150, 0), (250, 0), (150, 1), (250, 1)]
+    rounds = 1 if QUICK else 2; secs = 10 if QUICK else 13
+    jobs_all = ([(k, 'down', st, True) for k in ('x16', 'x64', 'x512') for st in (1, 4)]
+                + [('x64', 'up', 1, True), ('x64', 'down', 1, False)]
+                + [(k, d, st, False) for k in ('hy2', 'tuic') for d in ('down', 'up') for st in (1, 4)]
+                + [(k, 'up', 1, False) for k in ('hy2-w05', 'hy2-w2')])
+    for rtt, loss in profiles:
+        netem(rtt, loss); time.sleep(1)
+        jobs = jobs_all * rounds; random.shuffle(jobs)
+        for k, d, st, tls in jobs:
+            pid = cores[k].pid; peak = [0]; stop = threading.Event(); c0 = proc_stat(pid).get('cpu_ticks', 0)
+
+            def rss():
+                while not stop.is_set():
+                    peak[0] = max(peak[0], proc_stat(pid).get('VmRSS', 0)); time.sleep(0.5)
+            t = threading.Thread(target=rss); t.start()
+            mbps, errs = transfer(port[k], secs, st, 3, up=d == 'up', tls=tls)
+            stop.set(); t.join()
+            cpu = (proc_stat(pid).get('cpu_ticks', 0) - c0) / os.sysconf('SC_CLK_TCK')
+            gb = mbps * secs / 8 / 1000
+            rec = dict(rtt=rtt, loss=loss, arm=k, dir=d, streams=st, tls=tls, mbps=round(mbps, 1), errs=errs,
+                       server_rss_peak_mb=round(peak[0] / 1024), server_cpu_s=round(cpu, 2),
+                       cpu_s_per_gb=round(cpu / gb, 2) if gb > 0.01 else None)
+            w(**rec); log('e428', rec); time.sleep(0.5)
+    w(**sysinfo()); netem(0, 0); stop_all()
+
+
+def e428w():
+    """#428: server TCP send-buffer ceiling (net.ipv4.tcp_wmem max) 4 / 8 / 16 / 32 / 64 MB for one Reality download
+    over long routes. The client end is held at 16 MB (Windows' receive-window auto-tuning limit). The host value is put
+    back at the end, whatever happens."""
+    w = writer('e428w'); orig = open('/proc/sys/net/ipv4/tcp_wmem').read().split()
+    crm = sh('ip', 'netns', 'exec', 'labc', 'cat', '/proc/sys/net/ipv4/tcp_rmem').split()
+    xray(24631); mihomo('w-x', 'vless', 24631, 7931); http_get(7931)
+    try:
+        sh('ip', 'netns', 'exec', 'labc', 'sysctl', '-qw', 'net.ipv4.tcp_rmem=4096 131072 %d' % (16 << 20))
+        arms = [4, 8, 16, 32, 64]; rounds = 1 if QUICK else 3
+        for rtt, loss in ((150, 0), (250, 0), (250, 1)):
+            netem(rtt, loss); time.sleep(1)
+            jobs = arms * rounds; random.shuffle(jobs)
+            for mb in jobs:
+                sh('sysctl', '-qw', 'net.ipv4.tcp_wmem=%s %s %d' % (orig[0], orig[1], mb << 20))
+                mbps, errs = transfer(7931, 10 if QUICK else 13, 1, 3, tls=True)
+                rec = dict(rtt=rtt, loss=loss, wmem_max_mb=mb, mbps=round(mbps, 1), errs=errs); w(**rec); log('e428w', rec)
+    finally:
+        sh('sysctl', '-qw', 'net.ipv4.tcp_wmem=' + ' '.join(orig))
+        sh('ip', 'netns', 'exec', 'labc', 'sysctl', '-qw', 'net.ipv4.tcp_rmem=' + ' '.join(crm), check=False)
+        w(kind='restored', tcp_wmem=open('/proc/sys/net/ipv4/tcp_wmem').read().strip())
+    netem(0, 0); stop_all()
+
+
+def summarize_tune(load, out):
+    r = [x for x in load('e427') if 'arm' in x and 'kind' not in x]
+    if r:
+        out += ['## e427 time to first byte, seconds (new = new connection to the server, reuse = stream on an open QUIC connection)', '',
+                '| RTT/loss | arm | conn | n | ok % | p50 | p95 |', '|---|---|---|---|---|---|---|']
+        for key in sorted({(x['rtt'], x['loss'], x['arm'], x['conn']) for x in r}):
+            xs = [x for x in r if (x['rtt'], x['loss'], x['arm'], x['conn']) == key]; ts = [x['t'] for x in xs if x['ok']]
+            out.append('| %s/%s%% | %s | %s | %d | %.0f | %.3f | %.3f |' % (key[0], key[1], key[2], key[3], len(xs), 100 * len(ts) / len(xs),
+                       pct(ts, 50) or 0, pct(ts, 95) or 0))
+        out += [''] + ['TFO counters %s/%s%%: client %s server %s' % (x['rtt'], x['loss'], x['client'], x['server'])
+                       for x in load('e427') if x.get('kind') == 'tfo'] + ['']
+        d = [x for x in load('e427') if x.get('kind') == 'dns']
+        if d:
+            out += ['| Xray name lookup (RTT 50) | n | ok % | p50 | p95 |', '|---|---|---|---|---|']
+            for a in ('ip', 'cached', 'new-name'):
+                xs = [x for x in d if x['arm'] == a]; ts = [x['t'] for x in xs if x['ok']]
+                if xs:
+                    out.append('| %s | %d | %.0f | %.3f | %.3f |' % (a, len(xs), 100 * len(ts) / len(xs), pct(ts, 50) or 0, pct(ts, 95) or 0))
+            out.append('')
+        out += ['sysinfo: ' + json.dumps({k: v for k, v in x.items() if k not in ('ts', 'kind')}) for x in load('e427') if x.get('kind') == 'sysinfo'][-1:] + ['']
+    r = load('e427f')
+    if r:
+        out += ['## e427f line failover (RTT 150 ms, url-test over two Reality lines)', '', '| arm | rep | recovered s | failed requests | on before -> after |', '|---|---|---|---|---|']
+        out += ['| %s | %s | %s | %s | %s -> %s |' % (x['arm'], x['rep'], x['recovered_s'], x['failed_requests'], x['was_on'], x['now'])
+                for x in r if 'arm' in x]
+        out += ['', 'one health check through Reality: %s bytes on the wire' % [x['bytes'] for x in r if x.get('kind') == 'probe_bytes'], '']
+    r = [x for x in load('e428') if 'arm' in x]
+    if r:
+        out += ['## e428 throughput, Mbit/s (mean of rounds)', '', '| RTT/loss | arm | dir | streams | tls | Mbit/s | min | RSS MB | CPU s/GB |', '|---|---|---|---|---|---|---|---|---|']
+        for key in sorted({(x['rtt'], x['loss'], x['arm'], x['dir'], x['streams'], x['tls']) for x in r}):
+            xs = [x for x in r if (x['rtt'], x['loss'], x['arm'], x['dir'], x['streams'], x['tls']) == key]; m = [x['mbps'] for x in xs]
+            cg = [x['cpu_s_per_gb'] for x in xs if x['cpu_s_per_gb'] is not None]
+            out.append('| %s/%s%% | %s | %s | %s | %s | %.0f | %.0f | %s | %s |' % (key[0], key[1], key[2], key[3], key[4], 'y' if key[5] else 'n',
+                       statistics.mean(m), min(m), max(x['server_rss_peak_mb'] for x in xs), round(statistics.mean(cg), 1) if cg else '-'))
+        out += ['', 'sysinfo: ' + json.dumps([{k: v for k, v in x.items() if k not in ('ts', 'kind')} for x in load('e428') if x.get('kind') == 'sysinfo'][-1:]), '']
+    r = [x for x in load('e428w') if 'wmem_max_mb' in x]
+    if r:
+        out += ['## e428w server tcp_wmem max vs one Reality download (client rmem 16 MB)', '', '| RTT/loss | wmem max MB | n | Mbit/s mean | min | max |', '|---|---|---|---|---|---|']
+        for key in sorted({(x['rtt'], x['loss'], x['wmem_max_mb']) for x in r}):
+            m = [x['mbps'] for x in r if (x['rtt'], x['loss'], x['wmem_max_mb']) == key]
+            out.append('| %s/%s%% | %s | %d | %.0f | %.0f | %.0f |' % (key + (len(m), statistics.mean(m), min(m), max(m))))
+        out += ['', 'restored: %s' % [x['tcp_wmem'] for x in load('e428w') if x.get('kind') == 'restored'], '']
+
+
 def check():
     xray(24499); hysteria(24498); tuic(24497)
     for k, cp, mp in (('vless', 24499, 7890), ('hysteria2', 24498, 7891), ('tuic', 24497, 7892)):
@@ -927,6 +1227,7 @@ def summarize():
         out += ['', '| profile | round | fallback group on | Mbit/s through it | probe p50 ms | probe fails |', '|---|---|---|---|---|---|']
         out += ['| %s | %s | %s | %s | %s | %s |' % (x['profile'], x['round'], x['now'], x['mbps'], x['probe_p50'] and round(x['probe_p50'] * 1000), x['probe_fail'])
                 for x in load('e173') if x.get('kind') == 'fallback'] + ['']
+    summarize_tune(load, out)
     open(os.path.join(RES, 'summary.md'), 'w').write('\n'.join(out)); print('\n'.join(out))
 
 
@@ -937,6 +1238,14 @@ if __name__ == '__main__':
             summarize()
         elif what == 'new':
             for f in (e224d, e173):
+                log('=== start', f.__name__)
+                try:
+                    f()
+                except Exception as e:
+                    log('!!! failed', f.__name__, repr(e)); stop_all()
+            summarize()
+        elif what == 'tune':
+            for f in (e427, e427f, e428, e428w):
                 log('=== start', f.__name__)
                 try:
                     f()
