@@ -1,9 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.2.61
 
 - Panel polish: all eight phone dock tabs fit a 390 px screen (Health was cut off); chart axis values sit above the bars and lines; the sign-in waves stay behind the words; invite and server-state forms are one column on a phone; the member center keeps the brand name visible on a phone; the empty one-click check fills its card.
   面板打磨：手机底栏 8 个标签在 390 px 屏幕上都放得下（「体检」原来被截掉）；图表的刻度数字不再被柱子和曲线盖住；登录页的波浪线退到文字后面；邀请码和服务器状态表单在手机上改成一列；会员中心手机顶栏不再把名字挤成「vps…」；体检页没检查时卡片不再留一大块空白。
+
+- Protocol lab (`tools/protocol-lab`, development only): QUIC clients are reopened after each simulated network change, so Hysteria 2 / TUIC runs no longer stall on a connection made before the change (#478, #481). Not part of the installed server.
+  协议实验室（`tools/protocol-lab`，只在开发时用）：每次改模拟网络后重新连接 QUIC 客户端，Hysteria 2 / TUIC 测试不再卡在改之前的旧连接上（#478、#481）。不影响装在服务器上的程序。
 
 ## 0.2.60
 
