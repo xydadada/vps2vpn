@@ -37,7 +37,8 @@ REF="${V2V_REF:-${V2V_BRANCH:-}}"   # development only: install this branch/tag/
 LIB=/usr/local/lib/vps2vpn
 ETC=/etc/vps2vpn
 VAR=/var/lib/vps2vpn
-SNAPS="$VAR/upgrade-snapshots"     # database + code saved before each upgrade (root only, last 3 kept)
+SNAPS="$VAR/upgrade-snapshots"     # database, code and replaced cores saved before each upgrade (root only, last 3 kept)
+UNITS=/etc/systemd/system
 SNAPSHOT=""                         # the one made by this run
 PY=python3                          # the Python 3.8+ the panel runs on (pick_python)
 
@@ -213,8 +214,24 @@ no_ipv4() {  # -> 0 if this machine has no IPv4 default route (an IPv6-only VPS)
   ! awk 'NR > 1 && $2 == "00000000" {f = 1} END {exit !f}' "$ROUTE4"
 }
 
+download() {  # url dest -> curl's exit code
+  # curl --retry covers timeouts and HTTP 408/429/5xx only. GitHub's download CDN also resets a connection
+  # now and then (curl exit 56, seen failing a CI install): try twice more after a pause. An HTTP error
+  # (exit 22, e.g. a release asset that does not exist) is an answer, and an IPv6-only server will not
+  # reach GitHub on a second try either: those return at once.
+  local attempt rc=0
+  for attempt in 1 2 3; do
+    rm -f "$2"
+    curl -fL --retry 3 --connect-timeout 15 -sS -o "$2" "$1" && return 0
+    rc=$?
+    { [ "$rc" = 22 ] || [ "$attempt" = 3 ] || no_ipv4; } && break
+    sleep $((attempt * 5))
+  done
+  return "$rc"
+}
+
 fetch() {  # url dest
-  curl -fL --retry 3 --connect-timeout 15 -sS -o "$2" "$1" && return 0
+  download "$1" "$2" && return 0
   if no_ipv4; then
     die "download failed: $1
   This server has no IPv4, and GitHub cannot be reached over IPv6 alone. Give it IPv4 for outgoing
@@ -226,8 +243,7 @@ fetch() {  # url dest
 }
 
 try_fetch() {  # url dest -> non-zero instead of dying (a file that may not exist, e.g. a release asset)
-  rm -f "$2"
-  curl -fL --retry 3 --connect-timeout 15 -sS -o "$2" "$1" 2>/dev/null
+  download "$1" "$2" 2>/dev/null
 }
 
 warn() { echo "${c_bad}warning:${c_0} $*" >&2; }
@@ -300,14 +316,15 @@ fetch_panel_code() {  # tmp -> panel code unpacked under tmp (tmp/vps2vpn)
   fi
 }
 
-snapshot_before_upgrade() {  # -> SNAPSHOT=dir holding a consistent copy of the database and the current code
+snapshot_before_upgrade() {  # -> SNAPSHOT=dir holding a consistent copy of the database, the current code and
+                             # the cores (programs and units) this run is about to replace
   local db="$VAR/vps2vpn.db"
   [ -d "$LIB/app/vps2vpn" ] || [ -f "$db" ] || return 0      # fresh install: nothing to keep
   local old stamp dir
   old=$(pkg_version "$LIB/app/vps2vpn/__init__.py")
   stamp=$(date -u +%Y%m%d-%H%M%S)
   dir="$SNAPS/$stamp-v${old:-unknown}"
-  say "saving the current database and code to $dir / 正在备份当前的数据库和程序"
+  say "saving the current database, code and cores to $dir / 正在备份当前的数据库、程序和内核"
   (umask 077 && mkdir -p "$dir") || die "could not create $dir (disk full?); nothing was changed"
   chmod 0700 "$SNAPS" "$dir"
   if [ -f "$db" ]; then
@@ -328,9 +345,11 @@ sys.exit(0 if ok == "ok" else "snapshot check failed: " + ok)' "$db" "$dir/vps2v
     (umask 077 && tar -czf "$dir/app.tar.gz" --exclude=__pycache__ -C "$LIB/app" vps2vpn) \
       || { rm -rf -- "$dir"; die "could not snapshot the panel code (disk full?); nothing was changed"; }
   fi
+  snapshot_cores "$dir/cores" || { rm -rf -- "$dir"; die "could not snapshot the cores (disk full?); nothing was changed"; }
   (umask 077 && cat > "$dir/restore.sh") <<EOF
 #!/bin/bash
-# Roll vps2vpn back to the snapshot taken $stamp UTC (version ${old:-unknown}): database and panel code.
+# Roll vps2vpn back to the snapshot taken $stamp UTC (version ${old:-unknown}): database, panel code and the
+# cores that upgrade replaced (their programs and systemd units).
 set -euo pipefail
 [ "\$(id -u)" = 0 ] || { echo "please run as root: sudo bash \$0" >&2; exit 1; }
 S=\$(cd "\$(dirname "\$0")" && pwd)
@@ -365,6 +384,15 @@ if [ -f "\$S/app.tar.gz" ]; then
   fi
   chown -R root:root "\$T/vps2vpn"
   find "\$T/vps2vpn" \\( -type d -exec chmod 0755 {} + \\) -o \\( -type f -exec chmod 0644 {} + \\)
+fi
+CORES=""     # the cores this snapshot puts back (program or unit), restarted at the end if they are switched on
+if [ -d "\$S/cores" ]; then
+  for f in xray hysteria sing-box; do
+    if [ -e "\$S/cores/\$f" ] && [ ! -s "\$S/cores/\$f" ]; then
+      echo "snapshot core \$f is damaged; restore cancelled without changing files / 备份的内核 \$f 已损坏，恢复已取消，文件未改动" >&2
+      exit 1
+    fi
+  done
 fi
 if ! systemctl stop vps2vpn; then
   echo "cannot stop the panel; restore cancelled without changing files / 面板未能停止，恢复已取消，文件未改动" >&2
@@ -401,7 +429,31 @@ if [ -f "$VAR/vps2vpn.db.restore" ]; then
   rm -f "$VAR/vps2vpn.db-wal" "$VAR/vps2vpn.db-shm"     # never replay the newer journal onto the old database
   mv -f "$VAR/vps2vpn.db.restore" "$VAR/vps2vpn.db"
 fi
+if [ -d "\$S/cores" ]; then
+  for f in xray hysteria sing-box; do
+    [ -f "\$S/cores/\$f" ] || continue
+    install -m 0755 "\$S/cores/\$f" "$LIB/\$f.new" && mv -f "$LIB/\$f.new" "$LIB/\$f"
+    if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
+      restorecon -F "$LIB/\$f" 2>/dev/null || true
+      chcon -t bin_t "$LIB/\$f" 2>/dev/null || true
+    fi
+    if [ -f "\$S/cores/.\$f-version" ]; then install -m 0644 "\$S/cores/.\$f-version" "$LIB/.\$f-version"; fi
+    case "\$f" in sing-box) CORES="\$CORES tuic" ;; *) CORES="\$CORES \$f" ;; esac
+  done
+  for f in geoip.dat geosite.dat; do
+    if [ -f "\$S/cores/\$f" ]; then install -m 0644 "\$S/cores/\$f" "$LIB/\$f"; fi
+  done
+  for c in xray hysteria tuic; do
+    [ -f "\$S/cores/vps2vpn-\$c.service" ] || continue
+    install -m 0644 "\$S/cores/vps2vpn-\$c.service" "$UNITS/vps2vpn-\$c.service"
+    case " \$CORES " in *" \$c "*) ;; *) CORES="\$CORES \$c" ;; esac
+  done
+  systemctl daemon-reload || true
+fi
 PYTHONPATH="$LIB/app" "$PY" -m vps2vpn apply --force >/dev/null 2>&1 || true
+for c in \$CORES; do      # the old program or unit only runs once the core restarts
+  if systemctl is-enabled --quiet "vps2vpn-\$c" 2>/dev/null; then systemctl restart "vps2vpn-\$c" || true; fi
+done
 systemctl start vps2vpn
 echo "vps2vpn is back to the snapshot of $stamp UTC (version ${old:-unknown})."
 EOF
@@ -411,6 +463,31 @@ EOF
   for ((i = 0; i + 3 < ${#all[@]}; i++)); do rm -rf -- "${all[$i]}"; done
   SNAPSHOT="$dir"
   say "to roll back this upgrade later / 以后想退回这次升级:  sudo bash $SNAPSHOT/restore.sh"
+}
+
+snapshot_cores() {  # dir -> copies of the core programs this run will replace (their pinned version differs) and
+                    # of the three core units, so restore.sh can put an upgrade that broke a core fully back
+                    # (root-only copies: restore.sh sets the real modes when it puts them back)
+  local out="$1" f want have
+  (umask 077 && mkdir -p "$out") || return 1
+  for f in xray hysteria sing-box; do
+    case "$f" in xray) want="$XRAY_VERSION" ;; hysteria) want="$HYSTERIA_VERSION" ;; *) want="$SINGBOX_VERSION" ;; esac
+    have=""
+    [ -f "$LIB/.$f-version" ] && have=$(cat "$LIB/.$f-version")
+    [ -x "$LIB/$f" ] && [ "$have" != "$want" ] || continue      # kept as is by this run: nothing to save
+    install -m 0600 "$LIB/$f" "$out/$f" || return 1
+    if [ -f "$LIB/.$f-version" ]; then install -m 0600 "$LIB/.$f-version" "$out/.$f-version" || return 1; fi
+    if [ "$f" = xray ]; then
+      for want in geoip.dat geosite.dat; do
+        if [ -f "$LIB/$want" ]; then install -m 0600 "$LIB/$want" "$out/$want" || return 1; fi
+      done
+    fi
+  done
+  for f in xray hysteria tuic; do
+    if [ -f "$UNITS/vps2vpn-$f.service" ]; then install -m 0600 "$UNITS/vps2vpn-$f.service" "$out/vps2vpn-$f.service" || return 1; fi
+  done
+  if [ -z "$(ls -A "$out")" ]; then rmdir "$out"; fi
+  return 0
 }
 
 PREV_VERSION=""; NEW_VERSION=""   # the panel version this run replaces (empty: none or unknown) and installs
@@ -525,7 +602,6 @@ install_app() {
   [ -n "$tmp" ] && [ -f "$tmp/vps2vpn/__init__.py" ] || die "internal error: panel code was not staged"
   PREV_VERSION=$(pkg_version "$LIB/app/vps2vpn/__init__.py")
   NEW_VERSION=$(pkg_version "$tmp/vps2vpn/__init__.py")
-  snapshot_before_upgrade
   mkdir -p "$LIB/app"
   chmod 0755 "$LIB" "$LIB/app"
   rm -rf "$LIB/app/vps2vpn.new"
@@ -1050,7 +1126,7 @@ do_install() {
   local port="" activation=""
   if [ -n "${V2V_PANEL_PORT:-}" ]; then check_panel_port "$V2V_PANEL_PORT"; port="--port $V2V_PANEL_PORT"; fi
   keep_going_if_cut_off
-  need_root; need_running_systemd; detect_arch; install_packages; prepare_system; stage_app; install_cores; install_app; install_units
+  need_root; need_running_systemd; detect_arch; install_packages; prepare_system; stage_app; snapshot_before_upgrade; install_cores; install_app; install_units
   local json setup_done
   local auto=""; [ "${V2V_AUTO:-}" = 1 ] && auto="--auto"
   local inputs_before; inputs_before=$(core_inputs) || inputs_before=""
@@ -1104,7 +1180,7 @@ do_install() {
   fi
   show_result "$json"
   if [ -n "$SNAPSHOT" ]; then
-    echo "  ${c_dim}Roll back this upgrade (database + code) / 回滚这次升级:${c_0}  sudo bash $SNAPSHOT/restore.sh" || true
+    echo "  ${c_dim}Roll back this upgrade (database, code and cores) / 回滚这次升级:${c_0}  sudo bash $SNAPSHOT/restore.sh" || true
   fi
 }
 

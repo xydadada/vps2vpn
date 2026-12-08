@@ -86,7 +86,7 @@ class FailedActivationRollsBack(unittest.TestCase):
     SCRIPT = '\n'.join([
         'export PATH="$STUBS:$PATH"', 'source "$INSTALL"', 'set -euo pipefail', 'LIB="$LIBDIR"',
         'PY="$STUBS/fakepy"', 'SNAPSHOT=""',
-        'for f in keep_going_if_cut_off need_root need_running_systemd detect_arch install_packages prepare_system stage_app install_cores '
+        'for f in keep_going_if_cut_off need_root need_running_systemd detect_arch install_packages prepare_system stage_app snapshot_before_upgrade install_cores '
         'install_app install_units '
         'show_result; do eval "$f() { :; }"; done',
         'sleep() { :; }', 'do_install', ''])
