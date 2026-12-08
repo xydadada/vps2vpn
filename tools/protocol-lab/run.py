@@ -162,7 +162,17 @@ def mihomo(name, kind, core_port, mixed_port, **override):
     d = os.path.join(RUN, 'mihomo-' + name); os.makedirs(d, exist_ok=True)
     path = os.path.join(d, 'config.yaml'); json.dump(cfg, open(path, 'w'))
     p = Proc('mihomo-' + name, [MIHOMO, '-d', d, '-f', path], netns=True)
-    open_mixed(mixed_port, mixed_port + 1000); return p
+    open_mixed(mixed_port, mixed_port + 1000); p.mixed = mixed_port; return p
+
+
+def requic(*clients):
+    """Restart these mihomo clients after netem changed the round trip, so their QUIC lines open a fresh
+    connection on the new path, as an app on that line would (#478). A QUIC connection keeps the BBR state of the
+    path it was opened on: one opened at ~0 ms (before netem) and then moved to 250 ms ran Hysteria 2 downloads
+    and TUIC uploads at 1-15 Mbit/s for ~50 s, while a connection opened at 250 ms ran 120-370 from the start.
+    Only the throughput experiments need this; e222 / e224 / e427f test a connection that outlives a change."""
+    for p in clients:
+        p.restart(); open_mixed(p.mixed, p.mixed + 1000); http_get(p.mixed)
 
 
 def open_mixed(mixed_port, controller):
@@ -513,7 +523,7 @@ def e205():
     profiles = [(50, 0), (150, 0), (300, 0), (50, 1), (150, 1), (300, 1)]
     rounds = 1 if QUICK else 3; secs = 10 if QUICK else 15
     for rtt, loss in profiles:
-        netem(rtt, loss); time.sleep(1)
+        netem(rtt, loss); time.sleep(1); requic(*[mp for _, mp in mh.values()])
         jobs = [(a, st) for a in arms for st in (1, 4) for _ in range(rounds)]; random.shuffle(jobs)
         for a, st in jobs:
             mport, mp = mh[a]; peak = [0]; stop = threading.Event()
@@ -921,13 +931,13 @@ def e427():
     xray(xp); xray(tp, tfo=True); hysteria(hp); tuic(tq)
     ports = {'vless': 7901, 'vless-tfo': 7902, 'hysteria2': 7903, 'tuic': 7904}
     mihomo('l-vless', 'vless', xp, 7901); mihomo('l-tfo', 'vless', tp, 7902, tfo=True)
-    mihomo('l-hy2', 'hysteria2', hp, 7903); mihomo('l-tuic', 'tuic', tq, 7904)
+    quic = [mihomo('l-hy2', 'hysteria2', hp, 7903), mihomo('l-tuic', 'tuic', tq, 7904)]
     for p in ports.values():
         http_get(p); http_get(p)      # first VLESS request after start waits ~5 s (#210); TFO needs one connection for its cookie
     profiles = [(r, l) for r in (50, 150, 250) for l in (0, 1, 3)]
     n = 10 if QUICK else 30
     for rtt, loss in profiles:
-        netem(rtt, loss); time.sleep(1)
+        netem(rtt, loss); time.sleep(1); requic(*quic)
         a0, p0 = nstat(True), nstat()
         jobs = [k for k in ports for _ in range(n)]; random.shuffle(jobs)
         for k in jobs:
@@ -1018,9 +1028,11 @@ def e428():
              'tuic': tuic(24627)}
     mp = {'x16': ('vless', 24621), 'x64': ('vless', 24622), 'x512': ('vless', 24623), 'hy2': ('hysteria2', 24624),
           'hy2-w05': ('hysteria2', 24625), 'hy2-w2': ('hysteria2', 24626), 'tuic': ('tuic', 24627)}
-    port = {}
+    port, quic = {}, []
     for i, (k, (kind, cp)) in enumerate(mp.items()):
-        port[k] = 7921 + i; mihomo('b-' + k, kind, cp, port[k]); http_get(port[k])
+        port[k] = 7921 + i; c = mihomo('b-' + k, kind, cp, port[k]); http_get(port[k])
+        if kind != 'vless':
+            quic.append(c)
     profiles = [(50, 0), (150, 0), (250, 0), (150, 1), (250, 1)]
     rounds = 1 if QUICK else 2; secs = 10 if QUICK else 13
     jobs_all = ([(k, 'down', st, True) for k in ('x16', 'x64', 'x512') for st in (1, 4)]
@@ -1028,7 +1040,7 @@ def e428():
                 + [(k, d, st, False) for k in ('hy2', 'tuic') for d in ('down', 'up') for st in (1, 4)]
                 + [(k, 'up', 1, False) for k in ('hy2-w05', 'hy2-w2')])
     for rtt, loss in profiles:
-        netem(rtt, loss); time.sleep(1)
+        netem(rtt, loss); time.sleep(1); requic(*quic)
         jobs = jobs_all * rounds; random.shuffle(jobs)
         for k, d, st, tls in jobs:
             pid = cores[k].pid; peak = [0]; stop = threading.Event(); c0 = proc_stat(pid).get('cpu_ticks', 0)

@@ -38,3 +38,9 @@ the lab runs its own copies of the cores on 10.200.0.1:244xx inside a private ne
   the server are dropped on the way down without any signal. `net.sh police PPS|off`: UDP-only policer both ways.
 - `run.py e224d` (~10 min) and `run.py e173` (~45 min, `--quick` ~15 min); `run.py new` runs both and summarizes.
   e224d uses `tcpdump` (IP headers of lab traffic only) when it is installed; nothing leaves the box.
+
+## 2026-12-08 (#478)
+- A QUIC connection keeps the BBR state of the path it was opened on. Throughput experiments (e205, e427, e428) now
+  restart their Hysteria 2 / TUIC clients after each netem change (`requic`), so every profile is measured on a
+  connection opened at that round trip. Before this, a connection opened at ~0 ms and moved to 250 ms ran at
+  1-15 Mbit/s for ~50 s, which is what #478 saw; it does not happen on a real line (opened at its own round trip).
