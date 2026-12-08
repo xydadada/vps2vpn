@@ -529,12 +529,17 @@ def cmd_backup(a):
     print(jobs.backup())
 
 
+def cmd_version(a):
+    print('vps2vpn %s' % VERSION)
+
+
 def cmd_sysctl(a):
     print(system.sysctl_text())
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog='vps2vpn', description='vps2vpn %s' % VERSION)
+    p.add_argument('--version', action='version', version='vps2vpn %s' % VERSION)
     sub = p.add_subparsers(dest='cmd', required=True)
     x = sub.add_parser('init', help='prepare a fresh install (used by install.sh)')
     x.add_argument('--port', type=int, default=0)
@@ -605,6 +610,7 @@ def main(argv=None):
     x.set_defaults(fn=cmd_server_via)
     sub.add_parser('backup', help='write a backup to /var/lib/vps2vpn/backups now').set_defaults(fn=cmd_backup)
     sub.add_parser('sysctl', help='print the kernel tuning this machine would get').set_defaults(fn=cmd_sysctl)
+    sub.add_parser('version', help='print the installed version').set_defaults(fn=cmd_version)
     a = p.parse_args(argv)
     a.fn(a)
 
