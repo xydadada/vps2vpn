@@ -45,6 +45,13 @@ const T = {
     rotate_q: '更换后旧链接立即失效，所有设备都需要重新导入。', rotated: '已更换，请重新导入到 App',
     rotate_q_link: '更换后，当前页面的网址也会失效，请务必保存好新链接。通过链接设置的登录密码也会一起作废，需要在新页面重新设置。',
     new_link: '新的订阅链接', new_link_tip: '旧链接已失效。请复制并保存新链接，然后在每台设备上重新导入。', copy_short: '复制', close: '关闭',
+    rt: '我的分流', rt_tip: '按自己的网络和习惯调整分流，只影响你自己的订阅。选「跟随管理员」时用管理员的设置。改完后，vps2vpn 客户端会自动更新；其他 App 在下次更新订阅时生效（也可以在 App 里手动更新）。',
+    rt_follow: '跟随管理员', rt_on: '开', rt_off: '关', rt_saved: '已保存，App 更新订阅后生效',
+    rt_tcp_first: 'TCP 优先：先用 Reality，再用 Hysteria 2 / TUIC（UDP 常被限速的网络，如部分校园网、公司网）', rt_block_ads: '屏蔽广告',
+    rt_ai_group: '单独的「AI 服务」分组（ChatGPT、Claude、Gemini 等）', rt_sub_compact: '有多台服务器时，「节点选择」只列出各台服务器（列表更短）',
+    rt_sub_flags: '服务器名前加国旗', rt_auto_all_rates: '低倍率服务器都无法连接时，「自动选择」也可以换到高倍率服务器（会多扣流量）',
+    rt_lists: '我自己的规则', rt_lists_tip: '一行一个：域名（含它的子域名，如 example.com）、keyword:关键词，或 IP 段（如 203.0.113.0/24）。每类最多 {n} 条。优先级：屏蔽 > 直连 > 走代理 > 管理员的规则。管理员禁止的 BT 下载和管理员的屏蔽列表，这里改不了。',
+    rt_block: '屏蔽（不能访问）', rt_direct: '直连（不走代理）', rt_proxy: '走代理', rt_save: '保存规则',
     wx: '在微信 / QQ 中无法打开 App。请点击右上角 ···，选择「在浏览器打开」；或点击「复制订阅链接」，再到 App 中导入。'
   },
   en: {
@@ -89,6 +96,13 @@ const T = {
     rotate_q: 'The old link stops working immediately and every device must re-import.', rotated: 'Done. Import the new link into your apps.',
     rotate_q_link: 'The address of this very page stops working too, so save the new link. A password set through a link is cleared as well; set it again on the new page.',
     new_link: 'Your new subscription link', new_link_tip: 'The old link no longer works. Copy and keep this one, and re-import it on every device.', copy_short: 'Copy', close: 'Close',
+    rt: 'My routing', rt_tip: 'Adjust routing to your own network and habits; only your own subscription changes. "Admin\u2019s choice" uses the admin\u2019s setting. The vps2vpn app picks a change up by itself; other apps at their next subscription update (or update it by hand in the app).',
+    rt_follow: 'Admin\u2019s choice', rt_on: 'On', rt_off: 'Off', rt_saved: 'Saved; it applies once the app updates the subscription',
+    rt_tcp_first: 'TCP first: Reality before Hysteria 2 / TUIC (for networks that slow UDP down, such as some campus or office networks)', rt_block_ads: 'Block ads',
+    rt_ai_group: 'Separate "AI" group (ChatGPT, Claude, Gemini…)', rt_sub_compact: 'With several servers, "Proxy" lists the servers only (a shorter list)',
+    rt_sub_flags: 'Country flag in front of server names', rt_auto_all_rates: '"Auto" may also move to a server with a higher rate when every cheaper one is down (uses more quota)',
+    rt_lists: 'My own rules', rt_lists_tip: 'One per line: a domain (and the names under it, e.g. example.com), keyword:word, or an address block (e.g. 203.0.113.0/24). Up to {n} per list. Order: block > direct > proxy > the admin\u2019s rules. The admin\u2019s BitTorrent block and block list still apply.',
+    rt_block: 'Block', rt_direct: 'Direct (no proxy)', rt_proxy: 'Through the proxy', rt_save: 'Save rules',
     wx: 'Apps cannot be opened from inside WeChat / QQ. Tap ··· at the top right and choose "Open in browser", or copy the subscription link into your app.'
   }
 };
@@ -316,6 +330,7 @@ async function renderHome() {
   if (M.hello.invites) blocks.push(invitesPanel());
   if (me.features && me.features.feedback) blocks.push(feedbackPanel());
   if (me.features && me.features.devices) blocks.push(devicesPanel());
+  if (me.routing) blocks.push(routingPanel());       // null: the admin keeps routing to themselves
   if (M.hello.member_url || M.hello.mode !== 'link') blocks.push(passwordPanel());   // no member centre: no login to use it on
   const colon = L === 'zh' ? '：' : ': ';
   document.body.replaceChildren(h('div', {class: 'm-wrap'}, top,
@@ -468,6 +483,50 @@ function invList() {
   const sep = L === 'zh' ? '：' : ': ', joiner = L === 'zh' ? '，' : ', ';
   const who = me.invitees.length ? h('div', {class: 'muted m-tip'}, t('invitees') + sep + me.invitees.map(x => x.name + ' (' + x.quota_gb + ' GB' + (x.active ? '' : ', ' + t('paused').toLowerCase()) + ')').join(joiner)) : null;
   return h('div', {class: 'stack'}, rows.length ? h('div', {class: 'tl'}, rows) : h('div', {class: 'muted m-tip'}, t('inv_none')), who);
+}
+
+// The member's own routing (#468): each switch follows the admin or is on / off for this account only (saved at
+// once), and three short lists of their own (saved with the button).
+function routingPanel() {
+  const owner = memberOwner();
+  const r = M.me.routing;
+  const rows = Object.entries(r.switches).map(([k, v]) => {
+    const opts = [[null, t('rt_follow') + (L === 'zh' ? '（' : ' (') + t(v.admin ? 'rt_on' : 'rt_off') + (L === 'zh' ? '）' : ')')], [true, t('rt_on')], [false, t('rt_off')]];
+    const btns = opts.map(([val, label]) => h('button', {type: 'button', 'aria-pressed': String(v.mine === val)}, label));
+    const seg = h('div', {class: 'seg', role: 'group', 'aria-label': t('rt_' + k)}, ...btns);
+    btns.forEach((b, i) => { b.onclick = async () => {
+      const val = opts[i][0];
+      if (v.mine === val || !owner()) return;
+      btns.forEach(x => { x.disabled = true; });
+      try {
+        const j = await api('routing', {switches: {[k]: val}}, owner);
+        if (!owner()) return;
+        v.mine = j.routing.switches[k].mine; v.admin = j.routing.switches[k].admin;
+        toast(t('rt_saved'));
+      } catch (e) { err(e); }
+      btns.forEach((x, n) => { x.disabled = false; x.setAttribute('aria-pressed', String(v.mine === opts[n][0])); });
+    }; });
+    return h('div', {class: 'm-rt-row'}, h('span', null, t('rt_' + k)), seg);
+  });
+  const ta = {};
+  for (const k of ['block', 'direct', 'proxy']) ta[k] = h('textarea', {rows: '3', class: 'mono', spellcheck: 'false', autocapitalize: 'off', placeholder: k === 'direct' ? 'example.com' : k === 'block' ? 'ads.example.com' : 'keyword:example'}, (r.lists[k] || []).join('\n'));
+  const save = h('button', {class: 'btn primary'}, icon('check'), t('rt_save'));
+  save.onclick = async () => {
+    if (!owner()) return;
+    save.disabled = true;
+    try {
+      const j = await api('routing', {lists: {block: ta.block.value, direct: ta.direct.value, proxy: ta.proxy.value}}, owner);
+      if (!owner()) return;
+      for (const k of Object.keys(ta)) ta[k].value = (j.routing.lists[k] || []).join('\n');   // as the server cleaned them
+      r.lists = j.routing.lists;
+      toast(t('rt_saved'));
+    } catch (e) { err(e); }
+    save.disabled = false;
+  };
+  return panel(t('rt'), null, null, h('div', {class: 'stack'},
+    h('p', {class: 'muted m-tip'}, t('rt_tip')), h('div', {class: 'm-rt'}, ...rows),
+    h('h4', {class: 'm-rt-h'}, t('rt_lists')), h('p', {class: 'muted m-tip'}, t('rt_lists_tip').replace('{n}', r.max)),
+    field(t('rt_block'), ta.block), field(t('rt_direct'), ta.direct), field(t('rt_proxy'), ta.proxy), h('div', null, save)));
 }
 
 function passwordPanel() {

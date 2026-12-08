@@ -246,34 +246,72 @@ def _coverage(domains):
 def broadly_covered(d, own, words, coverage=None):
     """True when an owner's entry covers d only as part of something larger (a parent domain or a keyword)
     and no entry names d or a name under it."""
-    entries, parents = coverage or _coverage(tuple(tuple(own[key]) for key, _ in CUSTOM_TARGET))
-    if d in entries or d in parents:
+    cov = coverage or _coverage(tuple(tuple(own[key]) for key, _ in CUSTOM_TARGET))
+    return _broadly(d, (cov,), [w for ws in words.values() for w in ws])
+
+
+def _broadly(d, coverages, words):
+    """broadly_covered over several lists' coverage at once (the owner's, a member's)."""
+    if any(d in entries or d in parents for entries, parents in coverages):
         return False
     parts = d.split('.')
-    return (any('.'.join(parts[i:]) in entries for i in range(1, len(parts)))
-            or any(w in d for key, _ in CUSTOM_TARGET for w in words[key]))
+    return (any('.'.join(parts[i:]) in entries for entries, _ in coverages for i in range(1, len(parts)))
+            or any(w in d for w in words))
 
 
-@functools.lru_cache(maxsize=8)
-def _route_plan_cached(block_ads, ai_group, lists):
+# A member's own lists (prefs.LISTS order) as route_plan places them: after the owner's block list (a hard rule a
+# member cannot get around) and before the owner's direct and proxy lists (#468).
+MEMBER_TARGET = (('member_block', 'reject'), ('member_direct', 'direct'), ('member_proxy', 'proxy'))
+
+
+@functools.lru_cache(maxsize=64)
+def _split_member(member, blocked):
+    """A member's three lists (block, direct, proxy) split by kind like _split_custom, each entry only in the first
+    of them that names it, and none the owner already blocks (`blocked`: the owner's block list as is)."""
+    seen, out = set(blocked), {'domain': {}, 'keyword': {}, 'ip': {}}
+    for (key, _), entries in zip(MEMBER_TARGET, member + ((),) * (len(MEMBER_TARGET) - len(member))):
+        split = {'domain': [], 'keyword': [], 'ip': []}
+        for d in entries:
+            if isinstance(d, str) and d not in seen:
+                seen.add(d)
+                kind = entry_kind(d)
+                split[kind].append(d[len(KEYWORD):] if kind == 'keyword' else d)
+        for kind, got in split.items():
+            out[kind][key] = tuple(got)
+    return out
+
+
+# one per member with rules of their own as well: 64 keeps the busy ones without rebuilding each request
+@functools.lru_cache(maxsize=64)
+def _route_plan_cached(block_ads, ai_group, lists, member=()):
     split = _split_custom(lists)
     own, words, nets = split['domain'], split['keyword'], split['ip']
+    coverages = [_coverage(tuple(own[key] for key, _ in CUSTOM_TARGET))]
+    order = list(CUSTOM_TARGET)
+    if any(member):
+        # The owner's lists keep their own split (and so their rule files' addresses): a member's entry that is
+        # in one of them as well only adds a rule that comes first.
+        msplit = _split_member(member, lists[0])
+        own, words, nets = dict(own, **msplit['domain']), dict(words, **msplit['keyword']), dict(nets, **msplit['ip'])
+        coverages.append(_coverage(tuple(msplit['domain'][key] for key, _ in MEMBER_TARGET)))
+        order = [CUSTOM_TARGET[0]] + list(MEMBER_TARGET) + list(CUSTOM_TARGET[1:])
     plan = [('set', 'private', 'direct'), ('set', 'private-ip', 'direct')]
     seen = set()
-    coverage = _coverage(tuple(own[key] for key, _ in CUSTOM_TARGET))
+    all_words = [w for key, _ in order for w in words[key]]
     ex_s = {'block_ads': block_ads, 'ai_group': ai_group}
     for d, to in safety_exceptions(ex_s):
-        if broadly_covered(d, own, words, coverage):
+        if _broadly(d, coverages, all_words):
             seen.add(d)
             plan.append(('suffix', d, to))
-    for key, to in CUSTOM_TARGET:
+    for key, to in order:
         seen.update(own[key])
-        if len(own[key]) > CUSTOM_INLINE_MAX:
+        # a member's list is short (prefs.LIST_MAX) and always inline: a rule file is served for the owner's only
+        if len(own[key]) > CUSTOM_INLINE_MAX and key.startswith('custom_'):
             plan.append(('custom', key, to))
         else:
             plan += [('suffix', d, to) for d in own[key]]
         plan += [('keyword', w, to) for w in words[key]]
-        if len(nets[key]) > CUSTOM_INLINE_MAX:
+        if len(nets[key]) > CUSTOM_INLINE_MAX and key.startswith('custom_'):
             plan.append(('custom-ip', key, to))
         else:
             plan += [('cidr', n, to) for n in nets[key]]
@@ -319,11 +357,13 @@ def _route_plan_tuple(s):
     lists = tuple(tuple(s.get(key) or ()) for key, _ in CUSTOM_TARGET)
     block_ads = bool(s.get('block_ads', True))
     ai_group = bool(s.get('ai_group', True))
+    member = s.get('member_rules') or ()           # prefs.apply: a member's own (block, direct, proxy)
     try:
-        return _route_plan_cached(block_ads, ai_group, lists)
+        return _route_plan_cached(block_ads, ai_group, lists, member)
     except TypeError:
         clean = tuple(tuple(d for d in x if isinstance(d, str)) for x in lists)
-        return _route_plan_cached(block_ads, ai_group, clean)
+        member = tuple(tuple(d for d in x if isinstance(d, str)) for x in member if isinstance(x, (list, tuple)))
+        return _route_plan_cached(block_ads, ai_group, clean, member)
 
 
 def route_plan(s):

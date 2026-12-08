@@ -34,7 +34,7 @@ import urllib.error
 import urllib.parse
 
 from . import (VERSION, abuse, aicheck, certs, clock, cluster, cores, db, devices, doctor, feedback, jobs, members,
-               monitor, nodestatus, notify, paths, qr, rules, secure, shaper, subscription, system, upgrade,
+               monitor, nodestatus, notify, paths, prefs, qr, rules, secure, shaper, subscription, system, upgrade,
                upgradeall, joining, moving, cloudfw)
 
 SETUP_TOKEN_FILE = paths.ETC + '/setup-token'
@@ -1117,7 +1117,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             target = self.query.get('t', 'sub')
             text = sub_url
             if target == 'links':
-                nodes = subscription.nodes(s, u) if u['enabled'] else []
+                nodes = subscription.nodes(subscription.with_prefs(s, u), u) if u['enabled'] else []
                 text = subscription.share_link(nodes[0]) if nodes else sub_url
             try:          # a cut-off link would scan "fine" and then not work: refuse instead
                 image = qr.svg(text, scale=5)
@@ -1751,6 +1751,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             row['quota_eff'] = members.effective_quota(u, now=now, index=invitees, shared=shared)
             row['shared_gb'] = shared
             row['has_login'] = bool(u['login_hash'])
+            row['own_routing'] = bool(u.get('prefs'))      # the member changed their own routing (#468)
             row['invited_by_name'] = names.get(u['invited_by'], '')
             row['online'] = (online or {}).get(u['id'])
             users.append(row)
@@ -2540,6 +2541,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except ValueError as e:
                 return self.json({'error': str(e)}, 400)
             return self.json({'ok': True})
+        if api == 'routing':
+            return self.member_routing(s, u, by_link, d)
         if api == 'invite-revoke' and s['member_invites']:
             try:
                 iid = number(d.get('id', 0), True)
@@ -2548,6 +2551,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.refused(lambda: members.revoke_invite(
                 iid, by_member=u['id'], auth_guard=self._member_write_guard(u, by_link)))
         return self.json({'error': 'unknown endpoint'}, 404)
+
+    def member_routing(self, s, u, by_link, d):
+        """POST {"switches": {key: true | false | null (follow the admin)}, "lists": {"block" | "direct" | "proxy":
+        text or [entries]}}: the member's own routing (#468). Only the keys sent change. Their subscription and
+        config_version follow at once (subscription.for_account); nobody else's change."""
+        if not prefs.allowed(s):
+            return self.json({'error': 'the admin has not opened routing to members', 'code': 'feature_off'}, 403)
+        sw, ls = d.get('switches'), d.get('lists')
+        if (sw is not None and not isinstance(sw, dict)) or (ls is not None and not isinstance(ls, dict)):
+            return self.json({'error': 'switches and lists must be objects'}, 400)
+        try:
+            lists = {}
+            for k, v in (ls or {}).items():
+                if k not in prefs.LISTS:
+                    raise ValueError('unknown list: %s' % str(k)[:40])
+                lists[k] = clean_own_list(v, prefs.LIST_MAX)
+        except ValueError as e:
+            return self.json({'error': str(e)}, 400)
+        with db.transaction():
+            if not self._member_auth_current(u, by_link):
+                return self.json({'error': 'account credentials changed; retry'}, 409)
+            cur = db.user(u['id'])
+            try:
+                p = prefs.merged(cur, sw, lists)
+            except ValueError as e:
+                return self.json({'error': str(e)}, 400)
+            db.update_user(u['id'], prefs=prefs.dump(p))
+            fresh = db.user(u['id'])
+        jobs.log('%s changed their own routing' % fresh['name'])
+        # api/me's config_version changes with it: the vps2vpn app picks the new subscription up on its next look
+        return self.json({'ok': True, 'routing': prefs.view(s, fresh)})
 
     def download(self, name):
         """Stream an app installer from paths.CLIENT (only names the update check would offer), or its
@@ -2776,7 +2810,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                          # ask for): an app tells a member who ran out to do that instead of "contact the admin"
                          'requests': bool(s['member_requests'] and u['quota_gb'])},
             # a paused account's subscription has no servers, so neither does this list
-            **({'nodes': nodestatus.for_member(s, u) if u['enabled'] else []} if nodestatus.on(s) else {}),
+            # the member's own choices change the names (flags) and the order (TCP first): as in the subscription
+            **({'nodes': nodestatus.for_member(subscription.with_prefs(s, u), u) if u['enabled'] else []}
+               if nodestatus.on(s) else {}),
+            'routing': prefs.view(s, u),     # None: the admin keeps routing to themselves (#468)
             **({'feedback_unread': feedback.unread(u['id']),
                 'feedback_replies': feedback.unread_replies(u['id'])} if feedback.on(s) else {}),
         }
@@ -2832,7 +2869,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         sub = '%s/s/%s' % (self.base_url(s), u['sub_token'])
         return self.json({'sub': sub, 'import': subscription.import_links(sub, s['node_name'] or 'vps2vpn',
                                                                          pin=subscription.link_pin(s, sub)),
-                          'nodes': [subscription.share_link(n) for n in subscription.nodes(s, u)]})
+                          'nodes': [subscription.share_link(n) for n in subscription.nodes(subscription.with_prefs(s, u), u)]})
 
     def api_restart(self, method, s):
         apply_async(force=True)
@@ -3131,12 +3168,45 @@ BRAND_LOGO_MAX = 87400 + 40
 BRAND_LOGO_RE = re.compile(r'data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}\Z')
 
 
+def clean_own_list(v, limit):
+    """An own routing list (the owner's, or a member's, #468) as entered: text with one entry per line (commas,
+    spaces and semicolons work too) or a JSON list. Each entry becomes a domain, "keyword:word" or an address
+    block; a duplicate is dropped. Raises ValueError with what is wrong."""
+    if isinstance(v, str):
+        items = re.split(r'[\s,;]+', v)
+    elif v is None or isinstance(v, list):
+        items = [str(i) for i in (v or [])]
+    else:
+        raise ValueError('expected a list')
+    clean = []
+    for item in items:
+        item = item.strip().lower()
+        net = _own_list_network(item)
+        if net:
+            item = net                      # an address block: 203.0.113.0/24, 2001:db8::/32
+        elif item.startswith(rules.KEYWORD):
+            if not re.fullmatch(r'[a-z0-9._-]{2,63}', item[len(rules.KEYWORD):]):
+                raise ValueError('not a keyword: %s' % item[:60])
+        else:
+            item = re.sub(r'^(https?://)?(\+\.|\*\.|\.)?', '', item).split('/')[0]
+        if not item:
+            continue
+        if not (net or item.startswith(rules.KEYWORD) or HOST_RE.match(item)
+                or re.fullmatch(r'[a-z0-9-]{1,63}', item)):
+            raise ValueError('not a domain: %s' % item[:60])
+        if item not in clean:
+            clean.append(item)
+    if len(clean) > limit:
+        raise ValueError('at most %d domains per list' % limit)
+    return clean
+
+
 def validate_settings(d, s):
     """Check and normalise settings from the panel. Returns a dict of changes or an error string."""
     out = {}
     bools = ('reality_enabled', 'hy2_enabled', 'tuic_enabled', 'hy2_hop', 'block_ads', 'block_bt', 'ai_group', 'block_quic',
              'tune_network', 'ipv6_nodes', 'tcp_first', 'sub_flags', 'sub_compact', 'auto_all_rates',
-             'member_enabled', 'member_invites', 'member_requests', 'monitor_enabled',
+             'member_enabled', 'member_invites', 'member_requests', 'member_routing', 'monitor_enabled',
              'abuse_guard', 'tg_backup', 'tg_bot', 'ip_limit_pause', 'client_auto_update', 'auto_upgrade',
              'client_traffic_rank', 'client_node_status', 'client_feedback', 'client_devices')
     for k in bools:
@@ -3147,30 +3217,11 @@ def validate_settings(d, s):
                 return '%s: expected true or false' % k
     for k in ('custom_direct', 'custom_proxy', 'custom_block'):
         if k in d:
-            v = d[k]
-            items = re.split(r'[\s,;]+', v) if isinstance(v, str) else [str(i) for i in (v or [])]
-            clean = []
-            for item in items:
-                item = item.strip().lower()
-                net = _own_list_network(item)
-                if net:
-                    item = net                      # an address block: 203.0.113.0/24, 2001:db8::/32
-                elif item.startswith(rules.KEYWORD):
-                    if not re.fullmatch(r'[a-z0-9._-]{2,63}', item[len(rules.KEYWORD):]):
-                        return 'not a keyword: %s' % item[:60]
-                else:
-                    item = re.sub(r'^(https?://)?(\+\.|\*\.|\.)?', '', item).split('/')[0]
-                if not item:
-                    continue
-                if not (net or item.startswith(rules.KEYWORD) or HOST_RE.match(item)
-                        or re.fullmatch(r'[a-z0-9-]{1,63}', item)):
-                    return 'not a domain: %s' % item[:60]
-                if item not in clean:
-                    clean.append(item)
-            # room for a whole imported rule set (an old panel's template is ~9000 lines over three lists)
-            if len(clean) > CUSTOM_LIST_MAX:
-                return 'at most %d domains per list' % CUSTOM_LIST_MAX
-            out[k] = clean
+            try:
+                # room for a whole imported rule set (an old panel's template is ~9000 lines over three lists)
+                out[k] = clean_own_list(d[k], CUSTOM_LIST_MAX)
+            except ValueError as e:
+                return str(e)
     if 'traffic_rate' in d:
         try:
             rate = number(d['traffic_rate'], empty=None)

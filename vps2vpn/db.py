@@ -111,7 +111,8 @@ MIGRATIONS = {
               ('extra_gb', 'REAL NOT NULL DEFAULT 0'),               # approved top-up for the current period only
               # 1: the member-centre password was set through the subscription link (anyone holding the link can do
               # that), so a new link asked for through the link ends it too (0.2.53)
-              ('login_by_link', 'INTEGER NOT NULL DEFAULT 0')],
+              ('login_by_link', 'INTEGER NOT NULL DEFAULT 0'),
+              ('prefs', "TEXT NOT NULL DEFAULT ''")],                # the member's own routing choices (prefs.py)
     'invites': [('servers', "TEXT NOT NULL DEFAULT ''"),           # what accounts made with the code get
                 ('speed_mbps', 'REAL NOT NULL DEFAULT 0'),
                 ('throttle_mbps', 'REAL NOT NULL DEFAULT 0')],
@@ -258,6 +259,7 @@ DEFAULTS = {
     'member_enabled': True,
     'member_invites': True,     # members may share part of their quota through invite codes
     'member_requests': True,    # members may ask the admin for more quota
+    'member_routing': True,     # members may change their own routing switches and lists (prefs.py, #468)
     'member_notice': '',        # short message from the admin shown at the top of every member page
     'sub_update_hours': 12,     # Profile-Update-Interval: how often apps refresh the subscription (1-168 h)
     'support_url': '',          # http(s):// or tg:// link apps show as "support" (Support-Url header); empty = none
@@ -630,7 +632,7 @@ def update_user(uid, **kv):
     for k, v in kv.items():
         if k not in USER_FIELDS + ('disabled_reason', 'used_up', 'used_down', 'last_reset', 'last_seen', 'login_hash',
                                    'invited_by', 'invite_deduct', 'remote_id', 'uuid', 'hy2_pass', 'paused_until', 'extra_gb',
-                                   'throttled', 'login_by_link'):
+                                   'throttled', 'login_by_link', 'prefs'):
             raise KeyError(k)
         sets.append(k + '=?')
         args.append(v)
@@ -1064,14 +1066,15 @@ def export_all(limit=BACKUP_MAX):
 
 
 IMPORT_DEFAULTS = {'enabled': 1, 'note': '', 'disabled_reason': '', 'last_reset': '', 'login_hash': '', 'sub_ua': '',
-                   'servers': '', 'extra_gb': 0}
+                   'servers': '', 'extra_gb': 0, 'prefs': ''}
 _IMPORT_INT = ('expire_at', 'reset_day', 'used_up', 'used_down', 'enabled', 'last_seen', 'created_at', 'invited_by',
                'remote_id', 'max_ips', 'paused_until', 'expire_after_days', 'sub_fetched_at', 'throttled', 'login_by_link')
 _IMPORT_FLAGS = ('enabled', 'throttled', 'login_by_link')       # 0/1 columns: a JSON true/false is taken as 1/0
 _IMPORT_REAL = ('quota_gb', 'invite_deduct', 'speed_mbps', 'throttle_mbps', 'extra_gb')
 _IMPORT_TEXT = ('name', 'uuid', 'hy2_pass', 'sub_token', 'disabled_reason', 'note', 'last_reset', 'login_hash',
-                'sub_ua', 'servers')
+                'sub_ua', 'servers', 'prefs')
 _SQLITE_MAX = (1 << 63) - 1
+PREFS_MAX = 32 << 10        # prefs.STORED_MAX: a member's routing choices (what they hold is checked when read)
 # Account ids go into the low 24 bits of the speed-limit mark (shaper.mark). One larger restored id would also
 # push every account created after it past that, since new ids follow the largest one.
 USER_ID_MAX = 0xffffff
@@ -1228,6 +1231,8 @@ def _check_import_user(u, i):
         raise ValueError('user %d: invalid throttled' % i)
     if u.get('login_by_link', 0) not in (0, 1):
         raise ValueError('user %d: invalid login_by_link' % i)
+    if len(u.get('prefs') or '') > PREFS_MAX:
+        raise ValueError('user %d: prefs too long' % i)
     if u.get('login_hash') and not _usable_password_hash(u['login_hash']):
         raise ValueError('user %d: invalid login_hash' % i)    # its password would never match again (#332)
     _check_import_limits(u, 'user %d' % i)
@@ -1408,7 +1413,7 @@ def import_all(data):
             'used_down', 'enabled', 'disabled_reason', 'note', 'last_seen', 'last_reset', 'created_at',
             'login_hash', 'invited_by', 'invite_deduct', 'remote_id', 'max_ips', 'paused_until', 'expire_after_days',
             'sub_fetched_at', 'sub_ua', 'servers', 'speed_mbps', 'throttle_mbps', 'throttled', 'extra_gb',
-            'login_by_link')
+            'login_by_link', 'prefs')
     table_cols = {'invites': INVITE_COLS, 'requests': REQUEST_COLS}
     with transaction() as c:
         c.execute('DELETE FROM settings')
