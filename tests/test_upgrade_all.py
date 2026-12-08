@@ -188,6 +188,21 @@ class Run(tu.Base):
             run = self.step()
         self.assertFalse(run['ok'])
 
+    def test_command_line_start_is_not_ended_before_it_runs(self):
+        # `vps2vpn upgrade --all` runs in its own process: the panel's scheduler can step the run after it is saved
+        # and before upgrade.start has recorded the upgrade as running (backup, download)
+        upgrade.save(last={'to': NEXT, 'ok': False, 'at': 1, 'error': 'an older try'})
+        with mock.patch.object(upgrade, 'start', return_value=(True, 'started')):   # records nothing yet
+            self.assertEqual(upgradeall.start(tu.db.settings(), quiet), (True, 'started'))
+        run = self.step()
+        self.assertFalse(run.get('ended'), run)
+        self.assertEqual(run['phase'], 'main')
+        # never started at all (the shell was closed): given up after a while, nothing else touched
+        run = self.step(now=time.time() + upgradeall.MAIN_START + 1)
+        self.assertTrue(run['ended'])
+        self.assertIn('main:', run['error'])
+        self.assertTrue(all(not x.get('upgrade_to') for x in tu.db.settings()['servers']))
+
     def test_main_start_refused(self):
         with mock.patch.object(upgrade, 'start', return_value=(False, 'no_systemd_run')):
             self.assertEqual(upgradeall.start(tu.db.settings(), quiet), (False, 'no_systemd_run'))
