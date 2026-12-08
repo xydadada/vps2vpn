@@ -393,6 +393,7 @@ const check = (label, input) => h('label', {class: 'check'}, input, h('span', nu
 const panel = (title, sub, right, ...body) => h('div', {class: 'panel'},
   h('div', {class: 'panel-h'}, h('h3', null, title), sub ? h('span', {class: 'sub'}, sub) : null, right ? h('div', {class: 'right'}, right) : null),
   h('div', {class: 'panel-b'}, ...body));
+const growPanel = p => { p.classList.add('fill'); return p; };   // the panel's chart takes the row's full height
 const tip = text => h('p', {class: 'muted m-tip', style: 'margin:0 0 12px'}, text);
 const chip = (kind, text) => h('span', {class: 'chip ' + kind}, text);
 const legend = () => h('div', {class: 'legend'}, h('span', {style: '--c:var(--down)'}, t('down')), h('span', {style: '--c:var(--up)'}, t('up_')));
@@ -741,10 +742,10 @@ function drawHome() {
       kpi('', 'gauge', t('month'), 'kMonth', 'GB'),
       kpi('', 'server', t('server'), 'kMem', '% ' + t('mem'))),
     h('div', {class: 'grid g-2-1'},
-      panel(t('live_chart'), t('live_sub'), legend(), live),
+      growPanel(panel(t('live_chart'), t('live_sub'), legend(), live)),
       panel(t('services'), null, null, h('div', {id: 'svcList'}))),
     h('div', {class: 'grid g-2-1'},
-      panel(t('days_chart'), t('days_sub'), legend(), days),
+      growPanel(panel(t('days_chart'), t('days_sub'), legend(), days)),
       panel(t('top_now'), t('top_now_sub'), null, h('div', {id: 'topNow', class: 'top-list'}))),
     h('div', {class: 'grid g-2'},
       panel(t('sys24'), t('sys24_sub'), h('div', {class: 'legend'}, h('span', {style: '--c:var(--accent)'}, t('cpu')), h('span', {style: '--c:var(--us)'}, t('mem'))), sysBox),

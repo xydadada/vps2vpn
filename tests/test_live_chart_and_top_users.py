@@ -299,6 +299,17 @@ assert.equal(inst.st.y, 94);
         res = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=15)
         self.assertEqual(res.returncode, 0, res.stderr)
 
+    def test_mobile_dock_stays_fixed_and_top_bar_fits(self):
+        app = (STATIC / 'app.js').read_text(encoding='utf-8')
+        css = (STATIC / 'style.css').read_text(encoding='utf-8')
+        # .has-lg-pill must not turn the fixed mobile dock into an in-flow bar at the end of the page
+        self.assertNotIn('\n.has-lg-pill{position:relative}', css)
+        self.assertIn('.has-lg-pill:not(.tabbar){position:relative}', css)
+        # the extra GitHub button pushed "Add user" off a 390 px wide phone screen
+        self.assertIn('@media (max-width:860px){.top-gh{display:none}}', css)
+        # the 30-day chart and the live chart fill the row next to the taller panel beside them
+        self.assertIn('.panel.fill .chart{flex:1 1 auto}', css)
+        self.assertIn("growPanel(panel(t('days_chart')", app)
 
 
 # Turn off inherited AdminWeb tests so they do not run twice (see AGENTS.md).

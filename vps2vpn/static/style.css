@@ -594,7 +594,8 @@ dialog.modal[open]{animation:pop .28s var(--ease-bounce)}
 .tip{font-variant-numeric:tabular-nums;background:var(--glass-bg-strong);border:1px solid var(--glass-border-hi);box-shadow:var(--shadow-hover);backdrop-filter:blur(22px) saturate(1.85);-webkit-backdrop-filter:blur(22px) saturate(1.85)}
 
 /* Real spring-sliding Liquid Glass pill indicator (nav, segmented controls & mobile dock) */
-.has-lg-pill{position:relative}
+/* the mobile dock stays fixed: it is already the pill's containing block */
+.has-lg-pill:not(.tabbar){position:relative}
 .has-lg-pill>:not(.lg-pill){position:relative;z-index:1}
 .lg-pill{
  position:absolute;top:0;left:0;z-index:0;pointer-events:none;border-radius:11px;opacity:0;
@@ -771,6 +772,7 @@ input:not([type=checkbox]):not([type=radio]):focus,select:focus,textarea:focus{b
  .kpi::after,.node-card::after,.site::after,.btn.primary::after,.m-hero::after,.m-stats>div::after{display:none}
  .check input[type=checkbox],.check input[type=checkbox]::after,.c-sel input[type=checkbox]{transition:none!important}
 }
-
-
-
+/* the top bar has no room for the GitHub button on phones (the sidebar with its links is hidden there too) */
+@media (max-width:860px){.top-gh{display:none}}
+/* a chart beside a taller panel grows to its height instead of leaving a blank strip under it */
+.panel.fill{display:flex;flex-direction:column}.panel.fill>.panel-b{flex:1;display:flex;flex-direction:column}.panel.fill .chart{flex:1 1 auto}
