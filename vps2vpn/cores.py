@@ -833,6 +833,8 @@ _unsaved = {}
 # accounts, so bytes counted for one account id are never billed to whoever has that id afterwards.
 # Lock order: _apply_lock, then this, then the database and TUIC meter locks.
 _unsaved_lock = threading.Lock()
+_user_rates_lock = threading.Lock()
+_user_rates = {'at': 0.0, 'rates': {}}   # monotonic ts -> {uid: (up_Bps, down_Bps)}
 # Units still running pre-restore configs after a backup restore (#224): their counters belong
 # to pre-restore account IDs and are discarded until _apply restarts (or stops) each unit.
 _pre_restore = set()
@@ -842,6 +844,15 @@ _pre_restore_lock = threading.Lock()
 def is_pre_restore(unit):
     with _pre_restore_lock:
         return unit in _pre_restore
+
+
+def user_rates(max_age=90):
+    """Per-user recent throughput {uid: (up_Bps, down_Bps)} from the last traffic collection window."""
+    with _user_rates_lock:
+        at = _user_rates['at']
+        if not at or (time.monotonic() - at) > max_age:
+            return {}
+        return dict(_user_rates['rates'])
 
 
 def save_traffic(s=None):
@@ -868,6 +879,16 @@ def _save_traffic_held(s):
     """save_traffic's work; the caller holds _unsaved_lock."""
     known = db.user_ids()
     fresh = collect_traffic(s)
+    now_mono = time.monotonic()
+    with _user_rates_lock:
+        prev_at = _user_rates['at']
+        dt = (now_mono - prev_at) if prev_at and 1.0 <= (now_mono - prev_at) <= 120.0 else 20.0
+        _user_rates['at'] = now_mono
+        _user_rates['rates'] = {
+            uid: (int(up / dt), int(down / dt))
+            for uid, (up, down) in fresh.items()
+            if uid in known and (up or down)
+        }
     for uid, (up, down) in fresh.items():
         if up or down:
             up0, down0 = _unsaved.get(uid, (0, 0))
@@ -898,6 +919,9 @@ def replacing_accounts(s):
         except Exception as e:      # a core that cannot be read restarts with zero counters anyway
             print('could not reset traffic counters after restore: %s' % e, flush=True)
         _unsaved.clear()
+        with _user_rates_lock:
+            _user_rates['at'] = 0.0
+            _user_rates['rates'] = {}
         _tuic.forget_accounts()     # its own buffers (an unassigned remainder) outlive the reading above (#106)
         with _pre_restore_lock:
             _pre_restore.update(_ENABLED)

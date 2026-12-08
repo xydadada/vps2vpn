@@ -1420,8 +1420,23 @@ class Scheduler:
                 log('job error: ' + traceback.format_exc(limit=3))
 
     def tuic_sampler(self):
-        """TUIC per-user accounting needs frequent looks at open connections (see cores.TuicMeter)."""
+        """TUIC per-user accounting needs frequent looks at open connections (see cores.TuicMeter).
+        Also samples NIC rates every 5 s so the live traffic chart already has minutes of smooth
+        history the instant the admin opens the panel, even when nobody had the page open."""
+        last_net = 0.0
+        try:
+            system.sample_net_rate()
+            last_net = time.monotonic()
+        except Exception:
+            pass
         while not self.stop.wait(2):
+            now_mono = time.monotonic()
+            if now_mono - last_net >= 5.0:
+                last_net = now_mono
+                try:
+                    system.sample_net_rate()
+                except Exception:
+                    pass
             try:
                 s = db.settings()
                 if s['setup_done'] and s['tuic_enabled'] and not cores.is_pre_restore(cores.TUIC_UNIT):
