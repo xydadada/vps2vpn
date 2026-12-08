@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `vps2vpn upgrade --all` from a shell on the main server, when the main server itself needed the upgrade, ended the run at once ("main: upgrade did not finish") and upgraded no joined server: the panel's scheduler stepped the run before the command had recorded its own upgrade as running. It now waits for it (up to 10 minutes). The panel button and Telegram were not affected. Seen on the 0.2.61 production upgrade; running the same command again upgraded the joined servers.
+  主服务器上用命令行 `vps2vpn upgrade --all`、且主服务器自己也要升级时，这次「全部升级」一开始就被记成失败（「main: upgrade did not finish」），子服务器一台都没升：命令还没把自己的升级记成「进行中」，面板的定时检查就先判了。现在会等它（最多 10 分钟）。面板按钮和 Telegram 不受影响。0.2.61 升级正式服务器时遇到；再跑一次同一条命令后子服务器都升好了。
+
 ## 0.2.61
 
 - Panel polish: all eight phone dock tabs fit a 390 px screen (Health was cut off); chart axis values sit above the bars and lines; the sign-in waves stay behind the words; invite and server-state forms are one column on a phone; the member center keeps the brand name visible on a phone; the empty one-click check fills its card.

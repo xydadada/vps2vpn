@@ -20,6 +20,7 @@ from . import cluster, db, paths, upgrade
 NODE_ANSWER = 150              # a joined server that answered since the ask but never started: it refused
 NODE_MAX = 25 * 60             # a joined server not back on the new version after this: stopped
 STALE = 3 * 3600               # a run left half way (the panel was rolled back to a version without this code)
+MAIN_START = 10 * 60          # `upgrade --all` from a shell: its own upgrade may take this long to be recorded as running
 _lock = threading.Lock()
 
 
@@ -188,6 +189,12 @@ def step(log=print, notify_fn=None, now=None):
             if upgrade.running():
                 return run
             last = upgrade.load().get('last') or {}
+            this_try = last.get('to') == run['to'] and last.get('at', run['at']) >= run['at']
+            if upgrade.newer(run['to']) and not this_try and now - run['at'] < MAIN_START:
+                # Not running yet and no result: `vps2vpn upgrade --all` from a shell saves the run, then backs up and
+                # downloads before it records its upgrade as running, and this scheduler runs in the panel's process,
+                # which does not share that lock (0.2.61: the run ended at once and no joined server was upgraded).
+                return run
             # the main server did not get there (or its check afterwards failed and it is being put back):
             # nothing else is touched
             if upgrade.newer(run['to']) or (last.get('to') == run['to'] and not last.get('ok')):
