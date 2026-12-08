@@ -288,6 +288,19 @@ def apply_live_fq(dev=None):
         targets = [parent for parent, kind in info['leaves'] if kind in _STOCK_QDISCS]
         if not targets:
             return 'ok' if any(kind == 'fq' for _, kind in info['leaves']) else 'kept'
+        has_custom_leaf = any(kind not in _STOCK_QDISCS and kind != 'fq' for _, kind in info['leaves'])
+        if info['handle'] == '0:' and not has_custom_leaf:
+            r = run(['tc', 'qdisc', 'replace', 'dev', d, 'root', 'mq'], timeout=5)
+            if r.returncode == 0:
+                after = live_qdisc(d)
+                if not after or not any(kind in _STOCK_QDISCS for _, kind in after['leaves']):
+                    return 'ok'
+                targets = [parent for parent, kind in after['leaves'] if kind in _STOCK_QDISCS]
+            else:
+                r2 = run(['tc', 'qdisc', 'replace', 'dev', d, 'root', 'fq'], timeout=5)
+                return 'ok' if r2.returncode == 0 else 'failed'
+        elif info['handle'] == '0:':
+            return 'kept'
         ok = True
         for parent in targets:
             if run(['tc', 'qdisc', 'replace', 'dev', d, 'parent', parent, 'fq'], timeout=5).returncode != 0:

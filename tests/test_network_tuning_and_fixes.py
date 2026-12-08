@@ -70,33 +70,62 @@ class NetworkTuningAndFixesTest(unittest.TestCase):
 
     def test_apply_live_fq_replaces_stock_and_mq_leaves_only(self):
         cases = [
-            ('pfifo_fast', 'qdisc pfifo_fast 0: root refcnt 2\n',
+            ('pfifo_fast', ['qdisc pfifo_fast 0: root refcnt 2\n'], {},
              [['tc', 'qdisc', 'replace', 'dev', 'eth0', 'root', 'fq']], 'ok'),
-            ('fq_codel', 'qdisc fq_codel 0: root refcnt 2\n',
+            ('fq_codel', ['qdisc fq_codel 0: root refcnt 2\n'], {},
              [['tc', 'qdisc', 'replace', 'dev', 'eth0', 'root', 'fq']], 'ok'),
-            ('already_fq', 'qdisc fq 0: root refcnt 2\n', [], 'ok'),
-            ('mq_mixed',
-             'qdisc mq 0: root\n'
-             'qdisc fq_codel 10: parent :1\n'
-             'qdisc fq 20: parent :2\n'
-             'qdisc sfq 30: parent :3\n',
-             [['tc', 'qdisc', 'replace', 'dev', 'eth0', 'parent', ':1', 'fq'],
-              ['tc', 'qdisc', 'replace', 'dev', 'eth0', 'parent', ':3', 'fq']],
+            ('already_fq', ['qdisc fq 0: root refcnt 2\n'], {}, [], 'ok'),
+            ('mq_implicit_rebuilds_to_fq',
+             ['qdisc mq 0: root\nqdisc fq_codel 0: parent :1\nqdisc fq 0: parent :2\n',
+              'qdisc mq 8001: root\nqdisc fq 8002: parent 8001:1\nqdisc fq 8003: parent 8001:2\n'],
+             {},
+             [['tc', 'qdisc', 'replace', 'dev', 'eth0', 'root', 'mq']],
              'ok'),
-            ('shaper_htb', 'qdisc htb 1a5: root refcnt 2\nqdisc fq 10: parent 1a5:1\n', [], 'shaper'),
-            ('custom_cake', 'qdisc cake 8001: root refcnt 2\n', [], 'kept'),
-            ('noqueue', 'qdisc noqueue 0: root refcnt 2\n', [], 'kept'),
+            ('mq_implicit_then_replaces_nonzero_leaves',
+             ['qdisc mq 0: root\nqdisc fq_codel 0: parent :1\nqdisc sfq 0: parent :2\n',
+              'qdisc mq 8001: root\nqdisc fq_codel 8002: parent 8001:1\nqdisc sfq 8003: parent 8001:2\n'],
+             {},
+             [['tc', 'qdisc', 'replace', 'dev', 'eth0', 'root', 'mq'],
+              ['tc', 'qdisc', 'replace', 'dev', 'eth0', 'parent', '8001:1', 'fq'],
+              ['tc', 'qdisc', 'replace', 'dev', 'eth0', 'parent', '8001:2', 'fq']],
+             'ok'),
+            ('mq_implicit_root_mq_fail_falls_back_to_root_fq',
+             ['qdisc mq 0: root\nqdisc fq_codel 0: parent :1\n'],
+             {('root', 'mq'): 2},
+             [['tc', 'qdisc', 'replace', 'dev', 'eth0', 'root', 'mq'],
+              ['tc', 'qdisc', 'replace', 'dev', 'eth0', 'root', 'fq']],
+             'ok'),
+            ('mq_implicit_with_custom_leaf_kept',
+             ['qdisc mq 0: root\nqdisc fq_codel 0: parent :1\nqdisc cake 0: parent :2\n'],
+             {},
+             [],
+             'kept'),
+            ('mq_explicit_mixed',
+             ['qdisc mq 8001: root\n'
+              'qdisc fq_codel 8002: parent 8001:1\n'
+              'qdisc fq 8003: parent 8001:2\n'
+              'qdisc sfq 8004: parent 8001:3\n'],
+             {},
+             [['tc', 'qdisc', 'replace', 'dev', 'eth0', 'parent', '8001:1', 'fq'],
+              ['tc', 'qdisc', 'replace', 'dev', 'eth0', 'parent', '8001:3', 'fq']],
+             'ok'),
+            ('shaper_htb', ['qdisc htb 1a5: root refcnt 2\nqdisc fq 10: parent 1a5:1\n'], {}, [], 'shaper'),
+            ('custom_cake', ['qdisc cake 8001: root refcnt 2\n'], {}, [], 'kept'),
+            ('noqueue', ['qdisc noqueue 0: root refcnt 2\n'], {}, [], 'kept'),
         ]
-        for label, tc_out, want_cmds, want_res in cases:
+        for label, show_outputs, fail_map, want_cmds, want_res in cases:
             with self.subTest(label=label):
                 cmds = []
+                shows = iter(show_outputs)
 
                 def fake_run(cmd, **_kwargs):
                     if cmd[:3] == ['tc', 'qdisc', 'show']:
-                        return subprocess.CompletedProcess(cmd, 0, tc_out, '')
+                        out = next(shows)
+                        return subprocess.CompletedProcess(cmd, 0, out, '')
                     if cmd[:3] == ['tc', 'qdisc', 'replace']:
                         cmds.append(cmd)
-                        return subprocess.CompletedProcess(cmd, 0, '', '')
+                        rc = fail_map.get(tuple(cmd[5:7]), 0)
+                        return subprocess.CompletedProcess(cmd, rc, '', 'error' if rc else '')
                     return subprocess.CompletedProcess(cmd, 0, '', '')
 
                 with mock.patch.object(paths, 'LIVE', True), \
