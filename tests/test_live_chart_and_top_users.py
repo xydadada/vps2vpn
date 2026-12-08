@@ -110,7 +110,7 @@ const fakeCtx = {
   quadraticCurveTo: noop, bezierCurveTo: noop, setLineDash: noop,
   measureText: s => ({width: s.length * 6}),
   arc: (x, y, r) => arcs.push([x, y, r]),
-  fillText: (txt, x, y) => fillTexts.push(txt),
+  fillText: (txt, x, y) => fillTexts.push(txt), strokeText: noop,
   createLinearGradient: () => ({addColorStop: noop})
 };
 function mkEl(tag) {

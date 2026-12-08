@@ -270,7 +270,7 @@ async function renderHome() {
   const reason = {quota: 'r_quota', expired: 'r_expired', manual: 'r_manual', remote: 'r_remote', devices: 'r_devices'}[me.disabled_reason] || 'r_manual';
   const owner = memberOwner();
   const logoutBtn = M.hello.mode === 'login' ? (() => {
-    const b = h('button', {class: 'btn ghost'}, icon('out'), t('logout'));
+    const b = h('button', {class: 'btn ghost', title: t('logout'), 'aria-label': t('logout')}, icon('out'), h('span', {class: 'm-logout-t'}, t('logout')));
     b.onclick = async () => {
       if (!owner()) return;
       b.disabled = true;
