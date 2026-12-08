@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A rollback also puts the old proxy cores back.** The snapshot taken before an upgrade now also keeps the Xray, Hysteria or sing-box program the upgrade replaces (only those whose version changes) and the three core units; `restore.sh`, and so the automatic rollback after an upgrade whose proxy does not come back, puts them back and restarts those cores. Before, only the panel code and the database went back, so a new core that would not run stayed.
+  **回退时代理内核也一起退回。** 升级前的快照现在还保存这次要换掉的 Xray、Hysteria 或 sing-box 程序（只存版本有变的）和三个内核的服务文件；`restore.sh`（以及升级后代理没起来时的自动回退）会把它们放回去并重启这些内核。以前只退回面板程序和数据库，新内核起不来的话还是起不来。
+
 ## 0.2.59
 
 - Optional: the panel opens the cloud firewall itself (#463). On AWS Lightsail, an access key that may only change the firewall (Health & upkeep → Firewall ports) lets the panel open every port it needs, at once and after every port change. Rules are only added; the key stays on the server and is not in backups.

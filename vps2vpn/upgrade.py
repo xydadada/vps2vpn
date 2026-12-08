@@ -41,7 +41,7 @@ MAX_TARBALL = 32 << 20               # the source tarball is well under 1 MB; an
 MAX_RUN = 30 * 60                    # an installer still running after this long is reported as stuck
 TAG_RE = re.compile(r'v(\d+(?:\.\d+){1,3})')
 EXIT_RE = re.compile(r'^vps2vpn-upgrade-exit=(\d+)$', re.M)
-# install.sh prints where its snapshot (database + previous code) is: "... sudo bash <dir>/restore.sh"
+# install.sh prints where its snapshot (database, previous code and replaced cores) is: "... sudo bash <dir>/restore.sh"
 SNAP_RE = re.compile(r'sudo bash (/\S+/restore\.sh)')
 SNAPS = paths.VAR + '/upgrade-snapshots'
 ROLLBACK_LOG = paths.VAR + '/upgrade-rollback.log'
@@ -323,7 +323,7 @@ def snapshot_of(tail):
 
 
 def rollback(script, log=print):
-    """Put the snapshot back (database and code: install.sh's restore.sh) in a unit of its own: it stops and
+    """Put the snapshot back (database, code and the cores it replaced: install.sh's restore.sh) in a unit of its own: it stops and
     starts this panel. Returns True once it is started."""
     if not shutil.which('systemd-run'):
         return False
