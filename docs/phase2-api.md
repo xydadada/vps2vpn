@@ -427,7 +427,7 @@ X-V2V-Device: 3f2c9a1e-7b1d-4c3e-9a55-0d1e2f3a4b5c
 
 **0.2.45**：`api/me` 返回 `"config_version": "9c448735c373781f"`（16 位十六进制），这个账号的订阅（按 Clash 格式算）只要有变化它就变。客户端每次读 `api/me` 时和上次比，变了就立刻重新拉订阅。AI 分组的顺序跟着每天的 AI 体检，所以它最多也可能一天变一次。换 IP 的情况下旧地址上的 `api/me` 也连不上，这一条帮不上；备用地址没做（理由见 logic-review O-10）。
 
-**0.2.59（#468）**：会员可以在会员中心改自己的分流（开关和自己的规则列表），改完 `config_version` 跟着变，客户端照上面的规则重新拉订阅即可，不用另做什么。`api/me` 还多了 `"routing"`：`{"switches": {开关名: {"mine": true | false | null（跟随管理员）, "admin": 管理员的值}}, "lists": {"block" | "direct" | "proxy": [...]}, "max": 100}`，管理员关了这个功能时为 `null`。写入用 `POST api/routing`（同会员中心，要 `X-V2V: 1`），只改发来的键；客户端暂时不用做界面。
+**0.2.60（#468）**：会员可以在会员中心改自己的分流（开关和自己的规则列表），改完 `config_version` 跟着变，客户端照上面的规则重新拉订阅即可，不用另做什么。`api/me` 还多了 `"routing"`：`{"switches": {开关名: {"mine": true | false | null（跟随管理员）, "admin": 管理员的值}}, "lists": {"block" | "direct" | "proxy": [...]}, "max": 100}`，管理员关了这个功能时为 `null`。写入用 `POST api/routing`（同会员中心，要 `X-V2V: 1`），只改发来的键；客户端暂时不用做界面。
 
 原来的设想：
 

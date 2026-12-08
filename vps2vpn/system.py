@@ -1,4 +1,5 @@
 """Talking to the operating system: services, kernel tuning, port hopping, firewall, health."""
+import collections
 import ipaddress
 import json
 import math
@@ -1015,6 +1016,66 @@ def best_target():
 _last_net = {}
 _net_lock = threading.Lock()
 NET_RATE_WINDOW = 4.0         # seconds; the panel polls every 5 s
+_LIVE_RATES_KEEP = 120        # 10 min at 5 s resolution (~6 KB in RAM)
+_live_rates = collections.deque(maxlen=_LIVE_RATES_KEEP)
+
+
+def _record_live_rate_locked(ts, rx_rate, tx_rate):
+    ts = int(ts)
+    if _live_rates:
+        last = _live_rates[-1]
+        if abs(ts - last[0]) < 2:
+            last[0], last[1], last[2] = ts, rx_rate, tx_rate
+            return
+        if ts < last[0]:
+            _live_rates.clear()
+    _live_rates.append([ts, rx_rate, tx_rate])
+
+
+def _update_net_rates_locked(wall_now=None):
+    # Read and compare under one lock: a sample taken earlier must not be stored after a newer one.
+    ifaces = net_counters()
+    now = time.monotonic()      # a wall clock stepped back by NTP would freeze the rates
+    rx = sum(v[0] for v in ifaces.values())
+    tx = sum(v[1] for v in ifaces.values())
+    last = _last_net.get('ifaces')
+    if last is not None:
+        dt = now - _last_net['t']
+        # A rate over a second or two of bursty traffic swings wildly: the panel's poll, the
+        # scheduler and a second open tab each read here, and the live chart drew those swings as
+        # sharp peaks and dips. Until NET_RATE_WINDOW has passed, everyone gets the last rate.
+        if dt >= NET_RATE_WINDOW:
+            # Only interfaces seen both times, and only counters that went up: one going away or a
+            # new one with everything it carried since boot is not traffic of these few seconds.
+            drx = dtx = 0
+            for name, (r, t) in ifaces.items():
+                prev = last.get(name)
+                if prev:
+                    drx += max(0, r - prev[0])
+                    dtx += max(0, t - prev[1])
+            rx_rate, tx_rate = int(drx / dt), int(dtx / dt)
+            _last_net.update(t=now, ifaces=ifaces, rx_rate=rx_rate, tx_rate=tx_rate)
+            _record_live_rate_locked(wall_now if wall_now is not None else time.time(), rx_rate, tx_rate)
+        return ifaces, rx, tx, _last_net.get('rx_rate', 0), _last_net.get('tx_rate', 0), True
+    _last_net.update(t=now, ifaces=ifaces, rx_rate=0, tx_rate=0)
+    return ifaces, rx, tx, 0, 0, False
+
+
+def sample_net_rate(now=None):
+    """Cheap background NIC rate sample (/proc/net/dev only) for the live traffic ring buffer."""
+    try:
+        with _net_lock:
+            _, _, _, rx_rate, tx_rate, ready = _update_net_rates_locked(now)
+        return (rx_rate, tx_rate) if ready else None
+    except (OSError, ValueError, KeyError, AttributeError):
+        return None
+
+
+def live_rates(seconds=300, now=None):
+    """Recent 5-second [unix_ts, rx_Bps, tx_Bps] samples recorded continuously in the background."""
+    cutoff = int(now if now is not None else time.time()) - max(1, int(seconds))
+    with _net_lock:
+        return [list(p) for p in _live_rates if p[0] >= cutoff]
 
 
 def health():
@@ -1036,32 +1097,11 @@ def health():
         with open('/proc/uptime') as f:
             out['uptime'] = int(float(f.read().split()[0]))
         with _net_lock:
-            # Read and compare under one lock: a sample taken earlier must not be stored after a newer one.
-            ifaces = net_counters()
-            now = time.monotonic()      # a wall clock stepped back by NTP would freeze the rates
-            rx = sum(v[0] for v in ifaces.values())
-            tx = sum(v[1] for v in ifaces.values())
+            ifaces, rx, tx, rx_rate, tx_rate, ready = _update_net_rates_locked(out['time'])
             out['net_ifaces'] = ifaces
-            last = _last_net.get('ifaces')
-            if last is not None:
-                dt = now - _last_net['t']
-                # A rate over a second or two of bursty traffic swings wildly: the panel's poll, the
-                # scheduler and a second open tab each read here, and the live chart drew those swings as
-                # sharp peaks and dips. Until NET_RATE_WINDOW has passed, everyone gets the last rate.
-                if dt >= NET_RATE_WINDOW:
-                    # Only interfaces seen both times, and only counters that went up: one going away or a
-                    # new one with everything it carried since boot is not traffic of these few seconds.
-                    drx = dtx = 0
-                    for name, (r, t) in ifaces.items():
-                        prev = last.get(name)
-                        if prev:
-                            drx += max(0, r - prev[0])
-                            dtx += max(0, t - prev[1])
-                    _last_net.update(t=now, ifaces=ifaces, rx_rate=int(drx / dt), tx_rate=int(dtx / dt))
-                out['rx_rate'] = _last_net.get('rx_rate', 0)
-                out['tx_rate'] = _last_net.get('tx_rate', 0)
-            else:
-                _last_net.update(t=now, ifaces=ifaces, rx_rate=0, tx_rate=0)
+            if ready:
+                out['rx_rate'] = rx_rate
+                out['tx_rate'] = tx_rate
         out['rx_total'], out['tx_total'] = rx, tx
         st = os.statvfs('/')
         out['disk_total'] = st.f_blocks * st.f_frsize

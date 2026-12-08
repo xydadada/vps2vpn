@@ -169,6 +169,8 @@ const T = {
     q_remove: n => `移除「${n}」？`, q_forget: n => `不再等待「${n}」？`, q_reset_key: '更换加入码？', q_restore: '从备份恢复？',
     q_restart: '重启代理服务？', restart_tip: '使用中的连接会断开几秒，之后自动重新连接。', restart_ok: '重启',
     clear_filter: '清除筛选', reveal: '显示', hide_secret: '隐藏',
+    gh_repo: 'GitHub 项目主页', gh_server: '服务端', gh_client: '客户端',
+    top_now: '在线排行 · Top 5', top_now_sub: '按当前实时速率排行', no_active_now: '当前暂无在线用户', dev_n: n => `${n} 台设备`,
     brand_sub: '自建 VPN', console: '管理面板', live_pill: '实时'
   },
   en: {
@@ -339,6 +341,8 @@ const T = {
     q_remove: n => `Remove “${n}”?`, q_forget: n => `Stop waiting for “${n}”?`, q_reset_key: 'Change the join code?', q_restore: 'Restore from backup?',
     q_restart: 'Restart proxy services?', restart_tip: 'Connections in use drop for a few seconds, then reconnect by themselves.', restart_ok: 'Restart',
     clear_filter: 'Clear filters', reveal: 'Show', hide_secret: 'Hide',
+    gh_repo: 'GitHub repository', gh_server: 'Server', gh_client: 'Client',
+    top_now: 'Active now · Top 5', top_now_sub: 'Ranked by live speed', no_active_now: 'No one online right now', dev_n: n => n === 1 ? '1 device' : `${n} devices`,
     brand_sub: 'Self-hosted VPN', console: 'Admin console', live_pill: 'Live'
   }
 };
@@ -349,7 +353,7 @@ const tn = (k, n) => (n === 1 && T[L] && T[L][k + '_1']) || t(k);
 // protocol names as the rest of the panel writes them (the server reports its internal ids)
 const PROTO = {reality: 'VLESS + REALITY', vless: 'VLESS + REALITY', hy2: 'Hysteria 2', hysteria2: 'Hysteria 2', tuic: 'TUIC v5'};
 const protoNames = list => [...new Set((list || []).map(p => PROTO[p] || p))];
-const S = {view: 'home', data: null, days: [], daysToday: null, daysAt: 0, timer: null, charts: {}, q: '', f: 'all', sort: 'id', sel: new Set(), sys: [], sysAt: 0, viewSeq: 0, pageSeq: 0, drawerSeq: 0, refreshSeq: 0, loadSeq: 0, daysSeq: 0, sysSeq: 0, sessionSeq: 0, refreshing: false, visBound: false, brand: {name: '', logo: '', seal: ''}};
+const S = {view: 'home', data: null, days: [], daysToday: null, daysAt: 0, timer: null, charts: {}, q: '', f: 'all', sort: 'id', sel: new Set(), sys: [], sysAt: 0, livePts: [], viewSeq: 0, pageSeq: 0, drawerSeq: 0, refreshSeq: 0, loadSeq: 0, daysSeq: 0, sysSeq: 0, sessionSeq: 0, refreshing: false, visBound: false, brand: {name: '', logo: '', seal: ''}};
 const GB = 1073741824;
 
 function setLang(l) {
@@ -389,6 +393,7 @@ const check = (label, input) => h('label', {class: 'check'}, input, h('span', nu
 const panel = (title, sub, right, ...body) => h('div', {class: 'panel'},
   h('div', {class: 'panel-h'}, h('h3', null, title), sub ? h('span', {class: 'sub'}, sub) : null, right ? h('div', {class: 'right'}, right) : null),
   h('div', {class: 'panel-b'}, ...body));
+const growPanel = p => { p.classList.add('fill'); return p; };   // the panel's chart takes the row's full height
 const tip = text => h('p', {class: 'muted m-tip', style: 'margin:0 0 12px'}, text);
 const chip = (kind, text) => h('span', {class: 'chip ' + kind}, text);
 const legend = () => h('div', {class: 'legend'}, h('span', {style: '--c:var(--down)'}, t('down')), h('span', {style: '--c:var(--up)'}, t('up_')));
@@ -610,6 +615,10 @@ async function renderShell() {
     h('nav', {class: 'nav'}, h('div', {class: 'nav-label'}, t('nav_main')), nav(VIEWS[0]), nav(VIEWS[1]), nav(VIEWS[2]), nav(VIEWS[3]),
       h('div', {class: 'nav-label'}, t('nav_infra')), nav(VIEWS[4]), nav(VIEWS[5]), nav(VIEWS[6]), nav(VIEWS[7])),
     h('div', {class: 'side-foot'}, h('div', {class: 'seg', role: 'group'}, themeBtn('auto', 'auto', 'theme_auto'), themeBtn('light', 'sun', 'theme_light'), themeBtn('dark', 'moon', 'theme_dark')),
+      h('div', {class: 'gh-links'}, icon('github'),
+        h('a', {class: 'gh-link', href: 'https://github.com/xydadada/vps2vpn', target: '_blank', rel: 'noopener noreferrer', title: 'github.com/xydadada/vps2vpn'}, t('gh_server')),
+        h('span', {class: 'gh-sep', 'aria-hidden': 'true'}, '·'),
+        h('a', {class: 'gh-link', href: 'https://github.com/xydadada/vps2vpn-client', target: '_blank', rel: 'noopener noreferrer', title: 'github.com/xydadada/vps2vpn-client'}, t('gh_client'))),
       sideLogout, h('div', {class: 'ver'}, 'v' + S.data.version)));
   const mobTheme = h('button', {class: 'btn icon mob-only', title: t('theme_' + Theme.get())}, icon(Theme.get() === 'light' ? 'sun' : Theme.get() === 'dark' ? 'moon' : 'auto'));
   mobTheme.onclick = () => {
@@ -618,9 +627,10 @@ async function renderShell() {
   };
   const mobLogout = h('button', {class: 'btn icon mob-only', title: t('logout')}, icon('out'));
   mobLogout.onclick = () => doLogout(mobLogout);
+  const topGh = h('a', {class: 'btn icon top-gh', href: 'https://github.com/xydadada/vps2vpn', target: '_blank', rel: 'noopener noreferrer', title: t('gh_repo') + ' · xydadada/vps2vpn', 'aria-label': 'GitHub'}, icon('github'));
   const top = h('header', {class: 'top'}, h('div', null, h('div', {class: 'kicker', id: 'viewKicker'}), h('h1', {id: 'viewTitle'})),
     h('div', {class: 'top-actions'}, h('span', {id: 'livePill', class: 'live-pill'}, t('live_pill')), h('span', {class: 'sync', id: 'syncInfo'}, t('synced')),
-      mobTheme, mobLogout,
+      topGh, mobTheme, mobLogout,
       h('button', {class: 'btn', onclick: () => refresh(true)}, icon('refresh'), t('refresh')),
       h('button', {class: 'btn primary', id: 'newBtn', onclick: () => editUser(null)}, icon('plus'), t('add_user'))));
   const tabbar = h('nav', {class: 'tabbar'}, VIEWS.map(v => h('button', {'data-view': v[0], onclick: () => go(v[0])}, icon(v[1]), t('tab_' + v[0]), badge(v[0]))));
@@ -628,6 +638,11 @@ async function renderShell() {
   const scrim = h('div', {class: 'scrim', id: 'scrim', onclick: closeDrawer});
   document.body.replaceChildren(h('div', {class: 'app'}, side, h('main', {class: 'main'}, top, h('div', {id: 'view'}))), tabbar, scrim, drawer);
   Theme.mount();
+  if (typeof LiquidPill !== 'undefined') {
+    const navEl = side.querySelector('.nav');
+    if (navEl) LiquidPill.mount(navEl, '.nav-item[aria-current=page]');
+    LiquidPill.mount(tabbar, 'button[aria-current=page]');
+  }
   if (!S.escBound) {
     S.escBound = true;
     document.addEventListener('keydown', e => {
@@ -677,6 +692,7 @@ function go(v, how) {
   S.viewSeq++;
   for (const ch of Object.values(S.charts)) if (ch && ch.destroy) ch.destroy();
   for (const b of document.querySelectorAll('[data-view]')) b.setAttribute('aria-current', b.dataset.view === v ? 'page' : 'false');
+  if (typeof LiquidPill !== 'undefined') LiquidPill.syncAll();
   const vv = VIEWS.find(x => x[0] === v);
   $('viewTitle').textContent = t(vv[2]); $('viewKicker').textContent = t('k_' + v);
   S.charts = {};
@@ -726,18 +742,26 @@ function drawHome() {
       kpi('', 'gauge', t('month'), 'kMonth', 'GB'),
       kpi('', 'server', t('server'), 'kMem', '% ' + t('mem'))),
     h('div', {class: 'grid g-2-1'},
-      panel(t('live_chart'), t('live_sub'), legend(), live),
+      growPanel(panel(t('live_chart'), t('live_sub'), legend(), live)),
       panel(t('services'), null, null, h('div', {id: 'svcList'}))),
-    panel(t('days_chart'), t('days_sub'), legend(), days),
+    h('div', {class: 'grid g-2-1'},
+      growPanel(panel(t('days_chart'), t('days_sub'), legend(), days)),
+      panel(t('top_now'), t('top_now_sub'), null, h('div', {id: 'topNow', class: 'top-list'}))),
     h('div', {class: 'grid g-2'},
       panel(t('sys24'), t('sys24_sub'), h('div', {class: 'legend'}, h('span', {style: '--c:var(--accent)'}, t('cpu')), h('span', {style: '--c:var(--us)'}, t('mem'))), sysBox),
       panel(t('net24'), t('net24_sub'), legend(), netBox))));
   S.charts.live = new LiveChart(live, {span: 180, delay: 7.5});
+  if (S.livePts && S.livePts.length) {
+    const cut = Clock.now() - 240;
+    S.livePts = S.livePts.filter(p => p.t >= cut);
+    if (S.livePts.length) S.charts.live.push(S.livePts);
+  }
   S.charts.days = new DayBars(days);
   S.charts.sys = new HistChart(sysBox, {max: 100, unit: v => Math.round(v) + '%',
-    series: [{key: 'cpu', color: 'accent', label: t('cpu'), fill: true}, {key: 'mem', color: 'us', label: t('mem')}]});
-  S.charts.net = new HistChart(netBox, {min: 1, unit: v => fmt.mbps(v) + ' Mbps',
-    series: [{key: 'down', color: 'down', label: '↓', fill: true}, {key: 'up', color: 'up', label: '↑'}]});
+    series: [{key: 'cpu', color: 'accent', label: t('cpu'), fill: true, alpha: .26}, {key: 'mem', color: 'us', label: t('mem'), fill: true, alpha: .12}]});
+  S.charts.net = new HistChart(netBox, {min: 0.2, unit: v => fmt.mbps(v) + ' Mbps',
+    series: [{key: 'down', color: 'down', label: t('down'), fill: true, alpha: .26}, {key: 'up', color: 'up', label: t('up_'), fill: true, alpha: .12}]});
+  if (S.sys && S.sys.length) { S.charts.sys.set(S.sys); S.charts.net.set(S.sys); }
   loadSys(true);
   S.charts.tw = {down: new Tween($('kDown'), v => fmt.mbps(v)), online: new Tween($('kOnline'), v => v == null ? '—' : String(Math.round(v))),
     month: new Tween($('kMonth'), v => v == null ? '—' : (v / GB).toFixed(v >= 100 * GB ? 0 : 1)), mem: new Tween($('kMem'), v => v == null ? '—' : String(Math.round(v)))};
@@ -746,10 +770,13 @@ function drawHome() {
 /* 24-hour history: lines over a fixed time axis, gaps where the panel was not running */
 class HistChart {
   constructor(el, o) {
-    this.el = el; this.o = Object.assign({pad: [12, 8, 20, 8]}, o); this.cv = h('canvas'); this.tip = h('div', {class: 'tip hide'}); el.append(this.cv, this.tip);
+    this.el = el; this.o = Object.assign({pad: [12, 10, 20, 8]}, o); this.cv = h('canvas'); this.tip = h('div', {class: 'tip hide'}); el.append(this.cv, this.tip);
     this.pts = []; this.hover = null; this.dirty = true;
-    el.addEventListener('pointermove', e => { this.hover = e.offsetX; this.dirty = true; Ticker.start(); });
-    el.addEventListener('pointerleave', () => { this.hover = null; this.tip.classList.add('hide'); this.dirty = true; Ticker.start(); });
+    const onMove = e => { this.hover = pointerX(this.cv, e); this.dirty = true; Ticker.start(); };
+    const onLeave = () => { this.hover = null; this.tip.classList.add('hide'); this.dirty = true; Ticker.start(); };
+    el.addEventListener('pointermove', onMove);
+    el.addEventListener('pointerleave', onLeave);
+    el.addEventListener('pointercancel', onLeave);
     this.ro = new ResizeObserver(es => { if (es && es[0]) measureCanvas(this.cv, es[0].contentRect); else this.cv._sz = null; this.dirty = true; Ticker.start(); }); this.ro.observe(el); Ticker.add(this);
   }
   destroy() { if (this.ro) { this.ro.disconnect(); this.ro = null; } Ticker.remove(this); }
@@ -757,19 +784,22 @@ class HistChart {
   tick() { if (!this.dirty) return false; this.dirty = false; this.draw(); return false; }
   draw() {
     const P = Palette.v, {ctx, w, h: H} = setupCanvas(this.cv), [pt, pr, pb, pl] = this.o.pad, pts = this.pts;
+    const plotW = Math.max(1, w - pl - pr), plotH = Math.max(1, H - pt - pb);
     ctx.clearRect(0, 0, w, H);
     if (pts.length < 2) { ctx.fillStyle = P.muted; ctx.font = '12px sans-serif'; ctx.textAlign = 'center'; ctx.fillText(t('no_hist'), w / 2, H / 2); ctx.textAlign = 'left'; return; }
     const t1 = pts[pts.length - 1].t, t0 = Math.max(pts[0].t, t1 - 86400);
     let max = this.o.max;
     if (!max) { max = this.o.min || 1; for (const p of pts) for (const s of this.o.series) max = Math.max(max, p[s.key] || 0); max *= 1.15; }
-    const X = tt => pl + (w - pl - pr) * (tt - t0) / Math.max(1, t1 - t0), Y = v => pt + (H - pt - pb) * (1 - Math.min(max, Math.max(0, v)) / max);
+    const X = tt => pl + plotW * (tt - t0) / Math.max(1, t1 - t0);
+    const Y = v => pt + plotH * (1 - Math.min(max, Math.max(0, v)) / max);
+    const VofY = y => Math.max(0, Math.min(max, (1 - (y - pt) / plotH) * max));
     ctx.font = '10.5px ' + Palette.mono; ctx.textBaseline = 'bottom';
     const step = niceStep(max, 3);
     for (let v = step; v < max * .999; v += step) {
-      const y = Math.round(Y(v)) + .5; ctx.strokeStyle = alpha(P.line || '#888', .9); ctx.setLineDash([3, 5]); ctx.beginPath(); ctx.moveTo(pl, y); ctx.lineTo(w - pr, y); ctx.stroke(); ctx.setLineDash([]);
+      const y = Math.round(Y(v)) + .5; ctx.strokeStyle = alpha(P.line || '#888', .75); ctx.setLineDash([3, 5]); ctx.beginPath(); ctx.moveTo(pl, y); ctx.lineTo(w - pr, y); ctx.stroke(); ctx.setLineDash([]);
       ctx.fillStyle = P.muted; ctx.fillText(this.o.unit(v), pl + 2, y - 3);
     }
-    ctx.strokeStyle = P.line; ctx.beginPath(); ctx.moveTo(pl, H - pb + .5); ctx.lineTo(w - pr, H - pb + .5); ctx.stroke();
+    ctx.strokeStyle = alpha(P.line || '#888', .95); ctx.beginPath(); ctx.moveTo(pl, H - pb + .5); ctx.lineTo(w - pr, H - pb + .5); ctx.stroke();
     ctx.fillStyle = P.muted; ctx.textBaseline = 'top'; ctx.textAlign = 'center';
     const span = t1 - t0, every = span > 43200 ? 4 : span > 14400 ? 2 : span > 3600 ? 1 : 0;
     if (every) {
@@ -782,33 +812,97 @@ class HistChart {
     } else { ctx.textAlign = 'right'; ctx.fillText(new Date(t1 * 1000).toLocaleTimeString(KT.locale, {hour12: false, hour: '2-digit', minute: '2-digit'}), w - pr, H - pb + 5); }
     ctx.textAlign = 'left';
     const vis = pts.filter(p => p.t >= t0);
+    const curves = new Map();
+    ctx.save(); ctx.beginPath(); ctx.rect(pl, pt - 4, plotW, plotH + 6); ctx.clip(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     for (const s of [...this.o.series].reverse()) {
-      const col = P[s.color] || s.color, segs = [[]];
+      const col = P[s.color] || s.color, segs = [[]], list = [];
       vis.forEach((p, i) => { if (i && p.t - vis[i - 1].t > 900) segs.push([]); if (p[s.key] != null) segs[segs.length - 1].push([X(p.t), Y(p[s.key])]); });
       for (const seg of segs) {
         if (seg.length < 2) continue;
-        if (s.fill) { const g = ctx.createLinearGradient(0, pt, 0, H - pb); g.addColorStop(0, alpha(col, .28)); g.addColorStop(1, alpha(col, 0));
-          ctx.beginPath(); traceMonotone(ctx, seg, true); ctx.lineTo(seg[seg.length - 1][0], H - pb); ctx.lineTo(seg[0][0], H - pb); ctx.closePath(); ctx.fillStyle = g; ctx.fill(); }
-        ctx.beginPath(); traceMonotone(ctx, seg, true); ctx.strokeStyle = col; ctx.lineWidth = s.fill ? 1.8 : 1.5; ctx.lineJoin = 'round'; ctx.stroke();
+        const m = monotoneSlopes(seg);
+        list.push({pts: seg, m});
+        if (s.fill) {
+          const a0 = s.alpha != null ? s.alpha : .26, g = ctx.createLinearGradient(0, pt, 0, H - pb);
+          g.addColorStop(0, alpha(col, a0)); g.addColorStop(.7, alpha(col, a0 * .22)); g.addColorStop(1, alpha(col, 0));
+          ctx.beginPath(); traceMonotone(ctx, seg, true, m); ctx.lineTo(seg[seg.length - 1][0], H - pb); ctx.lineTo(seg[0][0], H - pb); ctx.closePath(); ctx.fillStyle = g; ctx.fill();
+        }
+        ctx.beginPath(); traceMonotone(ctx, seg, true, m); ctx.strokeStyle = col; ctx.lineWidth = s === this.o.series[0] ? 2 : 1.65; ctx.stroke();
       }
+      curves.set(s.key, list);
     }
-    if (this.hover != null) {
-      const tt = t0 + (this.hover - pl) / (w - pl - pr) * (t1 - t0); let best = null;
-      for (const p of vis) if (!best || Math.abs(p.t - tt) < Math.abs(best.t - tt)) best = p;
-      if (best) {
-        const x = X(best.t); ctx.strokeStyle = alpha(P.text, .35); ctx.beginPath(); ctx.moveTo(x + .5, pt); ctx.lineTo(x + .5, H - pb); ctx.stroke();
-        for (const s of this.o.series) if (best[s.key] != null) { ctx.fillStyle = P[s.color] || s.color; ctx.beginPath(); ctx.arc(x, Y(best[s.key]), 3.5, 0, 7); ctx.fill(); }
-        this.tip.textContent = new Date(best.t * 1000).toLocaleTimeString(KT.locale, {hour12: false, hour: '2-digit', minute: '2-digit'}) + (KT === KT_ZH ? '　' : '  ') +
-          this.o.series.map(s => s.label + ' ' + (best[s.key] == null ? '—' : this.o.unit(best[s.key]))).join('  ');
-        placeTip(this.tip, x, 44, w);
+    ctx.restore();
+    if (this.hover != null && vis.length) {
+      const rawX = Math.max(pl, Math.min(w - pr, this.hover));
+      const allSegs = curves.get(this.o.series[0].key) || [];
+      let hx = rawX, hit = false;
+      if (allSegs.length) {
+        for (const sg of allSegs) if (rawX >= sg.pts[0][0] && rawX <= sg.pts[sg.pts.length - 1][0]) { hit = true; break; }
+        if (!hit) {
+          let bestD = 1e9;
+          for (const sg of allSegs) {
+            const x0 = sg.pts[0][0], x1 = sg.pts[sg.pts.length - 1][0], cx = rawX < x0 ? x0 : x1, dd = Math.abs(rawX - cx);
+            if (dd < bestD) { bestD = dd; hx = cx; hit = true; }
+          }
+        }
       }
+      if (hit) {
+        const tt = t0 + (hx - pl) / plotW * (t1 - t0);
+        const cg = ctx.createLinearGradient(0, pt, 0, H - pb);
+        cg.addColorStop(0, alpha(P.text, .08)); cg.addColorStop(.5, alpha(P.text, .35)); cg.addColorStop(1, alpha(P.text, .12));
+        ctx.strokeStyle = cg; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(hx + .5, pt); ctx.lineTo(hx + .5, H - pb); ctx.stroke();
+        const rows = []; let topY = H - pb;
+        for (const s of this.o.series) {
+          const list = curves.get(s.key) || [], sg = list.find(q => hx >= q.pts[0][0] - .5 && hx <= q.pts[q.pts.length - 1][0] + .5);
+          const py = sg ? evalMonotoneX(sg.pts, sg.m, hx) : null;
+          const col = P[s.color] || s.color;
+          if (py != null) {
+            topY = Math.min(topY, py);
+            ctx.fillStyle = alpha(col, .24); ctx.beginPath(); ctx.arc(hx, py, 6.5, 0, 7); ctx.fill();
+            ctx.fillStyle = P.panel || P.bg || '#10161e'; ctx.beginPath(); ctx.arc(hx, py, 4.3, 0, 7); ctx.fill();
+            ctx.fillStyle = col; ctx.beginPath(); ctx.arc(hx, py, 2.8, 0, 7); ctx.fill();
+            rows.push({c: col, l: s.label, v: this.o.unit(VofY(py))});
+          } else {
+            rows.push({c: col, l: s.label, v: '—'});
+          }
+        }
+        const timeStr = new Date(tt * 1000).toLocaleTimeString(KT.locale, {hour12: false, hour: '2-digit', minute: '2-digit'});
+        if (typeof setTipRows === 'function' && this.tip.replaceChildren) setTipRows(this.tip, timeStr, rows);
+        else this.tip.textContent = timeStr + (KT === KT_ZH ? '　' : '  ') + rows.map(r => r.l + ' ' + r.v).join('  ');
+        placeTip(this.tip, hx, Math.max(pt + 24, topY), w, H);
+      } else {
+        this.tip.classList.add('hide');
+      }
+    } else {
+      this.tip.classList.add('hide');
     }
   }
 }
-// The live chart starts empty when the page opens: draw the last minutes from the history first.
+function mergeLivePts(points) {
+  if (!Array.isArray(S.livePts)) S.livePts = [];
+  let needSort = false;
+  for (const p of points || []) {
+    const t = +p.t;
+    if (!isFinite(t)) continue;
+    const n = S.livePts.length, tail = n ? S.livePts[n - 1] : null;
+    if (tail && t >= tail.t + 1) { S.livePts.push(p); continue; }
+    if (tail && Math.abs(tail.t - t) < 1) { S.livePts[n - 1] = p; continue; }
+    const i = S.livePts.findIndex(q => Math.abs(q.t - t) < 1);
+    if (i >= 0) S.livePts[i] = p;
+    else { S.livePts.push(p); needSort = true; }
+  }
+  if (needSort) S.livePts.sort((a, b) => a.t - b.t);
+  const cut = Clock.now() - 240;
+  while (S.livePts.length > 2 && S.livePts[1].t < cut) S.livePts.shift();
+}
+// Seed the live chart immediately from the server's continuous 5-second background ring buffer
+// (falling back to 1-minute sys-history samples only when the server just started).
 function seedLive() {
   const c = S.charts.live, now = Clock.now();
-  if (c && S.sysRecent) c.push(S.sysRecent.filter(p => p.t > now - 180));
+  const pts = (S.liveRecent && S.liveRecent.length ? S.liveRecent : S.sysRecent || []).filter(p => p.t > now - 240);
+  if (pts.length) {
+    mergeLivePts(pts);
+    if (c) c.push(S.livePts);
+  }
 }
 async function loadSys(force) {
   if (!force && Date.now() - S.sysAt < 60000) return;
@@ -818,7 +912,7 @@ async function loadSys(force) {
     if (seq !== S.sysSeq) return;
     // 5-minute averages: one point a minute is too jagged to read at a glance
     const B = new Map();
-    for (const [tt, cpu, mem, rx, tx] of r.points) {
+    for (const [tt, cpu, mem, rx, tx] of r.points || []) {
       const k = Math.floor(tt / 300) * 300, b = B.get(k) || {t: k + 150, n: {}, s: {}};
       for (const [key, v] of [['cpu', cpu], ['mem', mem], ['down', tx == null ? null : tx * 8 / 1e6], ['up', rx == null ? null : rx * 8 / 1e6]])
         if (v != null) { b.s[key] = (b.s[key] || 0) + v; b.n[key] = (b.n[key] || 0) + 1; }
@@ -827,7 +921,8 @@ async function loadSys(force) {
     S.sys = [...B.values()].sort((a, b) => a.t - b.t).map(b => {
       const p = {t: b.t}; for (const k of ['cpu', 'mem', 'down', 'up']) p[k] = b.n[k] ? b.s[k] / b.n[k] : null; return p;
     });
-    S.sysRecent = r.points.slice(-4).filter(q => q[4] != null).map(([tt, , , rx, tx]) => ({t: tt, down: tx * 8 / 1e6, up: rx * 8 / 1e6}));
+    S.liveRecent = Array.isArray(r.live) ? r.live.filter(q => q && q.length >= 3 && q[2] != null).map(([tt, rx, tx]) => ({t: tt, down: tx * 8 / 1e6, up: rx * 8 / 1e6})) : [];
+    S.sysRecent = (r.points || []).slice(-4).filter(q => q[4] != null).map(([tt, , , rx, tx]) => ({t: tt, down: tx * 8 / 1e6, up: rx * 8 / 1e6}));
     S.sysAt = Date.now();
   } catch (e) { return; }
   if (viewSeq === S.viewSeq && S.view === 'home' && S.charts.sys) { S.charts.sys.set(S.sys); S.charts.net.set(S.sys); seedLive(); }
@@ -846,7 +941,17 @@ function updateHome() {
     return true;
   };
   const now = hl.time || Clock.now();
-  if (hl.tx_rate != null) c.live.push([{t: now, down: hl.tx_rate * 8 / 1e6, up: hl.rx_rate * 8 / 1e6}]);
+  if (hl.tx_rate != null) {
+    const pt = {t: now, down: hl.tx_rate * 8 / 1e6, up: hl.rx_rate * 8 / 1e6};
+    if (Array.isArray(S.livePts)) {
+      const n = S.livePts.length, tail = n ? S.livePts[n - 1] : null;
+      if (tail && Math.abs(tail.t - pt.t) < 1) S.livePts[n - 1] = pt;
+      else S.livePts.push(pt);
+      const cut = now - 240;
+      while (S.livePts.length > 2 && S.livePts[1].t < cut) S.livePts.shift();
+    }
+    c.live.push([pt]);
+  }
   c.tw.down.set(hl.tx_rate != null ? hl.tx_rate * 8 / 1e6 : null);
   const upMbps = fmt.mbps(hl.rx_rate != null ? hl.rx_rate * 8 / 1e6 : null);
   setIfChanged($('kDownS'), lang + '|' + upMbps, () => [h('span', null, t('up_') + ' ', h('b', {class: 'num'}, upMbps), ' Mbps')]);
@@ -882,6 +987,38 @@ function updateHome() {
     h('span', null, t('uptime') + ' ', h('b', null, upTxt))]);
   const daysKey = JSON.stringify([rows, days30]);
   if (daysKey !== c.daysKey) { c.daysKey = daysKey; c.days.set(rows, days30); }
+  // Top 5 active users right now (live speed + online devices)
+  const devCount = u => {
+    const o = u.online;
+    if (!o) return 0;
+    return o.devices != null ? o.devices : (Array.isArray(o.ips) ? o.ips.length : (o ? 1 : 0));
+  };
+  const liveUsers = (d.users || []).filter(u => devCount(u) > 0 || (u.rate_down || 0) + (u.rate_up || 0) > 0)
+    .sort((a, b) => ((b.rate_down || 0) + (b.rate_up || 0)) - ((a.rate_down || 0) + (a.rate_up || 0))
+      || devCount(b) - devCount(a)
+      || ((b.used_down || 0) + (b.used_up || 0)) - ((a.used_down || 0) + (a.used_up || 0)))
+    .slice(0, 5);
+  const topSig = JSON.stringify([lang, liveUsers.map(u => [u.id, u.name, devCount(u), Math.round((u.rate_down || 0) / 1024), Math.round((u.rate_up || 0) / 1024), fmt.bytes((u.used_down || 0) + (u.used_up || 0))])]);
+  setIfChanged($('topNow'), topSig, () => {
+    if (!liveUsers.length) return [h('div', {class: 'empty', style: 'padding:28px 12px'}, t('no_active_now'))];
+    const maxSpd = Math.max(1, ...liveUsers.map(u => (u.rate_down || 0) + (u.rate_up || 0)));
+    return liveUsers.map((u, i) => {
+      const rd = (u.rate_down || 0) * 8 / 1e6, ru = (u.rate_up || 0) * 8 / 1e6, spd = (u.rate_down || 0) + (u.rate_up || 0);
+      const devs = devCount(u), pct = spd > 0 ? Math.max(6, Math.round(spd / maxSpd * 100)) : 8;
+      const usedStr = fmt.bytes((u.used_down || 0) + (u.used_up || 0));
+      const open = () => openUser(u.id);
+      const row = h('div', {class: 'top-row', tabindex: '0', role: 'button', onclick: open, onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } }},
+        h('span', {class: 'rank' + (i === 0 ? ' r1' : '')}, '#' + (i + 1)),
+        h('div', {style: 'min-width:0'},
+          h('div', {class: 'nm'}, devs > 0 ? h('span', {class: 'on-dot'}) : null, u.name || ('#' + u.id)),
+          h('div', {class: 'muted', style: 'font-size:11px;margin-top:1px'}, [devs > 0 ? t('dev_n')(devs) : '', usedStr].filter(Boolean).join(' · ')),
+          h('div', {class: 'bar'}, h('i', {style: 'width:' + pct + '%'}))),
+        h('div', {class: 'v'},
+          spd > 0 ? ('↓ ' + fmt.mbps(rd) + ' Mbps') : t('online'),
+          h('small', null, spd > 0 ? ('↑ ' + fmt.mbps(ru) + ' Mbps') : usedStr)));
+      return row;
+    });
+  });
   // services: rebuild DOM only when service status, ports, BBR, or cert summary actually changed
   const svcSig = JSON.stringify([lang, s.reality_enabled, d.services.xray, s.reality_port, s.reality_target,
     s.hy2_enabled, d.services.hysteria, s.hy2_port, s.hy2_hop, s.hy2_hop_range,
@@ -1625,7 +1762,12 @@ function spark(cv, vals) {
     const ok = vals.filter(v => v != null), max = Math.max(200, ...ok) * 1.15, n = Math.max(1, vals.length - 1);
     vals.forEach((v, i) => { if (v == null) { ctx.fillStyle = alpha(P.danger || '#e5432a', .7); ctx.fillRect(i / n * w - 1, 0, 2, hh); } });
     const pts = vals.map((v, i) => v == null ? null : [i / n * w, hh - 2 - v / max * (hh - 4)]).filter(Boolean);
-    if (pts.length > 1) { ctx.strokeStyle = P.down; ctx.lineWidth = 1.6; ctx.beginPath(); traceMonotone(ctx, pts, true); ctx.stroke(); }
+    if (pts.length > 1) {
+      const m = monotoneSlopes(pts), g = ctx.createLinearGradient(0, 0, 0, hh);
+      g.addColorStop(0, alpha(P.down, .24)); g.addColorStop(1, alpha(P.down, 0));
+      ctx.beginPath(); traceMonotone(ctx, pts, true, m); ctx.lineTo(pts[pts.length - 1][0], hh); ctx.lineTo(pts[0][0], hh); ctx.closePath(); ctx.fillStyle = g; ctx.fill();
+      ctx.strokeStyle = P.down; ctx.lineWidth = 1.65; ctx.lineCap = 'round'; ctx.beginPath(); traceMonotone(ctx, pts, true, m); ctx.stroke();
+    }
     return false;
   }});
   Ticker.start();
@@ -1841,7 +1983,7 @@ function aiPanel() {
     try { const result = await api('aicheck', body); if (sequence === request) draw(result); }
     catch (e) { if (sequence === request && current() && box.isConnected) { box.className = ''; box.style.height = ''; box.replaceChildren(retryBox(e.message, () => get(body))); } }
   };
-  btn.onclick = async () => { btn.disabled = true; box.className = 'skeleton'; box.style.height = '120px'; await get({}); btn.disabled = false; };
+  btn.onclick = async () => { btn.disabled = true; box.replaceChildren(); box.className = 'skeleton'; box.style.height = '120px'; await get({}); btn.disabled = false; };
   get();
   return panel(t('ai'), t('ai_tip'), btn, box);
 }

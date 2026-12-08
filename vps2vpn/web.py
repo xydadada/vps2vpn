@@ -1712,7 +1712,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.json({'ok': True}, headers={'Set-Cookie': self.session_cookie(db.new_session())})
 
     def api_sys_history(self, method, s):
-        return self.json({'points': jobs.HISTORY.points[-1440:]})
+        return self.json({'points': jobs.HISTORY.snapshot(1440), 'live': system.live_rates(300)})
 
     def api_aicheck(self, method, s):
         """AI availability from this server (GET: last result; POST: check again now, ~10 s).
@@ -1735,6 +1735,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         names = {u['id']: u['name'] for u in all_users}
         invitees = members.invitee_index(all_users)
         online = online_all(s)
+        rates = cores.user_rates()
         now = time.time()
         tz = clock.zone()
         for u in all_users:
@@ -1754,6 +1755,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             row['own_routing'] = bool(u.get('prefs'))      # the member changed their own routing (#468)
             row['invited_by_name'] = names.get(u['invited_by'], '')
             row['online'] = (online or {}).get(u['id'])
+            ru, rd = rates.get(u['id'], (0, 0))
+            row['rate_up'] = ru
+            row['rate_down'] = rd
             users.append(row)
         public = {k: v for k, v in s.items() if k not in ('admin_hash', 'reality_private_key', 'stats_secret', 'tg_token',
                                                            'node_key', 'servers', 'servers_leaving', 'server_month', 'admin_totp', 'admin_totp_step',
