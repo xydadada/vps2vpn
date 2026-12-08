@@ -57,8 +57,19 @@ cleanup() {
 trap cleanup EXIT
 
 step "build $IMAGE with systemd"
-printf 'FROM %s\nRUN %s\nSTOPSIGNAL SIGRTMIN+3\nCMD ["%s"]\n' "$IMAGE" "$PREP" "$INIT" \
-  | docker build --progress=plain -t "$TAG" - > "$T/build.txt" 2>&1   || { tail -n 40 "$T/build.txt"; exit 1; }
+# This image is the test's starting point, not something under test: when the distro's package mirror
+# times out (openSUSE's CDN did, 2026-12-07, failing the whole group after 16 minutes), build it again
+# instead of failing. Each try is capped so three fit in the job's time.
+built=''
+for attempt in 1 2 3; do
+  if printf 'FROM %s\nRUN %s\nSTOPSIGNAL SIGRTMIN+3\nCMD ["%s"]\n' "$IMAGE" "$PREP" "$INIT" \
+      | timeout 420 docker build --progress=plain -t "$TAG" - > "$T/build.txt" 2>&1; then
+    built=1; break
+  fi
+  echo "image build try $attempt failed:"; tail -n 5 "$T/build.txt"
+  [ "$attempt" = 3 ] || sleep $((attempt * 20))
+done
+[ -n "$built" ] || { tail -n 40 "$T/build.txt"; exit 1; }
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
   "$TAG" >/dev/null

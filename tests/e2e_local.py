@@ -73,6 +73,21 @@ def wait_port(port, timeout=15):
     return False
 
 
+def wait_log(name, text, timeout=15):
+    """True once the process logging to <name>.log has written `text`. Hysteria opens its traffic stats port
+    before its QUIC listener ("server up and running"), so a ready stats port does not mean it takes clients."""
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            with open(os.path.join(ROOT, name + '.log'), errors='replace') as log:
+                if text in log.read():
+                    return True
+        except OSError:
+            pass
+        time.sleep(0.2)
+    return False
+
+
 def fetch_via(port):
     # Connect to the proxy explicitly: NO_PROXY must not turn a tunnel test into a direct request.
     connection = http.client.HTTPConnection('127.0.0.1', port, timeout=20)
@@ -312,8 +327,8 @@ def main():
     check('hy2auth listener started', hy2auth.start(s) is not None)
     hysteria_server = start([HY, 'server', '-c', paths.HY2_CONFIG, '--disable-update-check'], 'hysteria')
     check('xray server listening', wait_port(port), tail('xray', 3))
-    time.sleep(1.5)
-    check('hysteria server running', procs[-1].poll() is None, tail('hysteria', 3))
+    check('hysteria server running', wait_log('hysteria', 'server up and running') and hysteria_server.poll() is None,
+          tail('hysteria', 3))
     tuic_server = start([SINGBOX, 'run', '-c', paths.TUIC_CONFIG], 'tuic')
     check('TUIC server (sing-box) running', wait_port(s['tuic_api_port']) and procs[-1].poll() is None, tail('tuic', 3))
     cores._tuic.sample(s)          # baseline: the TUIC meter counts from its first reading
@@ -593,7 +608,8 @@ def main():
             start([HY, 'server', '-c', paths.HY2_CONFIG, '--disable-update-check'], 'hysteria-benchmark')
             start([SINGBOX, 'run', '-c', paths.TUIC_CONFIG], 'tuic-benchmark')
             check('benchmark cores with a scoped fixture exception are ready',
-                  wait_port(port) and wait_port(s['hy2_stats_port']) and wait_port(s['tuic_api_port']))
+                  wait_port(port) and wait_log('hysteria-benchmark', 'server up and running')
+                  and wait_port(s['tuic_api_port']))
             cf = os.path.join(ROOT, 'bench-sub.json')
             out = os.path.join(ROOT, 'bench.json')
             with open(cf, 'w', encoding='utf-8') as f:
