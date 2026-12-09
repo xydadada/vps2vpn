@@ -540,6 +540,18 @@ def user_ids():
     return {r[0] for r in q('SELECT id FROM users')}
 
 
+def usage_of(ids):
+    """{user id: (used_up, used_down, last_seen)} for these ids only (the Overview's 5 s poll, #442)."""
+    ids = sorted(int(i) for i in ids)
+    out = {}
+    for n in range(0, len(ids), 500):              # SQLite before 3.32 allows 999 parameters
+        part = ids[n:n + 500]
+        for r in q('SELECT id, used_up, used_down, last_seen FROM users WHERE id IN (%s)' % ','.join('?' * len(part)),
+                   tuple(part)):
+            out[r[0]] = (r[1], r[2], r[3])
+    return out
+
+
 def user_names():
     """{user id: name} for every user."""
     return {r[0]: r[1] for r in q('SELECT id, name FROM users')}

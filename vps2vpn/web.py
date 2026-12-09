@@ -1729,6 +1729,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.json({'ok': True}, headers={'Set-Cookie': self.session_cookie('', 0)})
 
     def api_state(self, method, s):
+        if self.query.get('part') == 'live':
+            return self.json(self.live_state(s))
         base = self.base_url(s)
         users = []
         all_users = db.users()
@@ -1784,6 +1786,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'client': {'found': client_files(), 'dir': paths.CLIENT},
             'shaper': shaper.status(), 'upgrade': upgrade_view(s), 'moved': moving.view()['moved'],
         })
+
+    def live_state(self, s):
+        """#442: what the Overview shows that changes between two 5 s polls, without building every account's row.
+        Only accounts that are online or moving traffic are listed; the page takes every other account as idle and
+        still loads the whole state every 30 s and after each change it makes."""
+        online = online_all(s)
+        rates = cores.user_rates()
+        busy = set(online or ()) | {i for i, (ru, rd) in rates.items() if ru or rd}
+        users = []
+        for uid, (up, down, seen) in sorted(db.usage_of(busy).items()):
+            ru, rd = rates.get(uid, (0, 0))
+            users.append({'id': uid, 'online': (online or {}).get(uid), 'rate_up': ru, 'rate_down': rd,
+                          'used_up': up, 'used_down': down, 'last_seen': seen})
+        svc = system.units_active((cores.XRAY_UNIT, cores.HY2_UNIT, cores.TUIC_UNIT))
+        return {'part': 'live', 'version': VERSION, 'health': system.health(), 'users': users,
+                'online': None if online is None else len(online), 'log': jobs.LOG[-60:],
+                'services': {'xray': svc[cores.XRAY_UNIT], 'hysteria': svc[cores.HY2_UNIT],
+                             'tuic': svc[cores.TUIC_UNIT]},
+                'pending_requests': db.pending_requests(), 'open_feedback': feedback.open_count()}
 
     def trouble_view(self, s):
         mine = {_norm_host(s['public_host']), _norm_host(s['domain']), _norm_host(s.get('public_ipv6', ''))} - {''}

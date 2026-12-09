@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Panel Overview: the 5-second poll now asks only for what changes that often (speeds, who is online, health, log, waiting requests) instead of every account's whole row; the whole state still loads every 30 seconds, on Refresh, after every change and on other pages (#442). With 2000 accounts one poll took about 40 ms and 59 KB (gzip); now about 3 ms and under 1 KB.
+  面板首页：每 5 秒的刷新只拉变化快的部分（速度、谁在线、服务器状态、日志、待处理申请），不再每次把所有账号整行重算；完整数据仍然每 30 秒、点「刷新」、每次修改后以及在其他页面时照常拉（#442）。2000 个账号时一次刷新从约 40 ms、59 KB（gzip）降到约 3 ms、不到 1 KB。
+
 - `vps2vpn upgrade --all` from a shell on the main server, when the main server itself needed the upgrade, ended the run at once ("main: upgrade did not finish") and upgraded no joined server: the panel's scheduler stepped the run before the command had recorded its own upgrade as running. It now waits for it (up to 10 minutes). The panel button and Telegram were not affected. Seen on the 0.2.61 production upgrade; running the same command again upgraded the joined servers.
   主服务器上用命令行 `vps2vpn upgrade --all`、且主服务器自己也要升级时，这次「全部升级」一开始就被记成失败（「main: upgrade did not finish」），子服务器一台都没升：命令还没把自己的升级记成「进行中」，面板的定时检查就先判了。现在会等它（最多 10 分钟）。面板按钮和 Telegram 不受影响。0.2.61 升级正式服务器时遇到；再跑一次同一条命令后子服务器都升好了。
 
