@@ -685,6 +685,13 @@ mem_total_mb() {  # -> usable RAM in MiB (min of /proc/meminfo and container cgr
   printf '%s\n' "$total"
 }
 
+# Lab, 2026-12-09 (#429; pinned cores, configs from cores.py, 20 accounts on loopback, gctrace): the largest live
+# Go heap came from 20 uploads into a slow destination, which fill Hysteria's QUIC windows (cores._quic_windows):
+# Hysteria 63 / 191 / 385 MB at 512 MB / 1 GB / 2 GB, so its limits sit 2x / 1.34x / 1.33x above that; GC never
+# ran away (same CPU and speed as without a limit) and peak RSS fell 347 -> 254 MB at 1 GB, where a 280 MB cgroup
+# OOM-killed Hysteria without the limit and not with it. A limit below the live heap (128 at 1 GB) did 15x the
+# GCs and 3x the CPU for the same speed: do not go lower. sing-box (TUIC) peaked at 60-75 MB live (it does not
+# take those windows), Xray at 5 MB (its buffers are kernel socket buffers), so their limits rarely act.
 core_mem_limit_mb() {  # core (xray|hysteria|tuic) mem_mb -> Go soft heap limit (GOMEMLIMIT) in MiB
   local core="$1" mem="${2:-1024}" lim
   if [ "$mem" -le 600 ]; then
