@@ -585,7 +585,22 @@ async function saveSettings(body, redraw) {
 async function load() {
   const seq = ++S.loadSeq, data = await api('state');
   if (seq !== S.loadSeq) return S.data;
-  S.data = data; setLang(S.data.settings.language);
+  S.data = data; S.fullAt = Date.now(); setLang(S.data.settings.language);
+  Clock.seen(S.data.health.time || Date.now() / 1000);
+  return S.data;
+}
+// #442: between whole loads the Overview's 5 s poll asks only for what moves (speeds, who is online, health, log)
+// and lays it over the last whole state; accounts the reply leaves out are idle. A new panel version loads it all.
+const FULL_EVERY = 30000;
+async function loadLive() {
+  const seq = ++S.loadSeq, lv = await api('state?part=live');
+  if (seq !== S.loadSeq || !S.data) return S.data;
+  if (lv.version !== S.data.version) return load();
+  const busy = new Map((lv.users || []).map(u => [u.id, u]));
+  const users = S.data.users.map(u => busy.has(u.id) ? Object.assign({}, u, busy.get(u.id))
+    : (u.online || u.rate_up || u.rate_down) ? Object.assign({}, u, {online: null, rate_up: 0, rate_down: 0}) : u);
+  S.data = Object.assign({}, S.data, {health: lv.health, services: lv.services, online: lv.online, log: lv.log,
+    pending_requests: lv.pending_requests, open_feedback: lv.open_feedback, users});
   Clock.seen(S.data.health.time || Date.now() / 1000);
   return S.data;
 }
@@ -707,7 +722,8 @@ async function refresh(manual) {
   const seq = ++S.refreshSeq, startView = S.view, current = pageCurrent(S.view);
   try {
     const si = $('syncInfo'); if (si) si.textContent = t('syncing');
-    await load();
+    if (!manual && S.view === 'home' && S.data && S.fullAt && Date.now() - S.fullAt < FULL_EVERY) await loadLive();
+    else await load();
     if (seq !== S.refreshSeq) return;
     if (manual || S.view === 'home') await loadDays(manual);
     if (seq !== S.refreshSeq) return;

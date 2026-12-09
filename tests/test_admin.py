@@ -13,7 +13,7 @@ import urllib.parse
 from unittest import mock
 
 from tests import test_unit as tu          # sets VPS2VPN_ROOT / dev mode first
-from vps2vpn import certs, db, jobs, notify, rules, secure, subscription, web
+from vps2vpn import certs, cores, db, jobs, notify, rules, secure, subscription, web
 
 PW = {'X-V2V-Password': 'adminpassword'}     # a restore asks for the admin password again
 
@@ -425,6 +425,34 @@ class AdminWeb(tu.Base):
         self._thread.join(5)
 
     req = tu.Web.req
+
+    def test_live_part_lists_only_busy_accounts_and_skips_rows(self):
+        """#442: the Overview's 5 s poll (state?part=live) carries only busy accounts and no settings."""
+        self.login()
+        idle = db.add_user('idle')
+        talking = db.add_user('talking')
+        moving = db.add_user('moving')
+        db.update_user(moving, used_up=5, used_down=7)
+        online = {talking: {'protocols': ['vless'], 'ips': ['198.51.100.7'], 'conns': 1}}
+        with mock.patch.object(web, 'online_all', return_value=online), \
+                mock.patch.object(cores, 'user_rates', return_value={moving: (10, 20)}), \
+                mock.patch.object(web.Handler, 'trouble_view', side_effect=AssertionError('whole state built')):
+            st, body, _ = self.req('GET', '/adm/api/state?part=live')
+        self.assertEqual(st, 200, body)
+        lv = json.loads(body)
+        self.assertEqual((lv['part'], lv['online']), ('live', 1))
+        rows = {u['id']: u for u in lv['users']}
+        self.assertEqual(set(rows), {talking, moving})
+        self.assertNotIn(idle, rows)
+        self.assertEqual(rows[talking]['online'], online[talking])
+        self.assertEqual((rows[moving]['rate_up'], rows[moving]['rate_down'], rows[moving]['used_down']), (10, 20, 7))
+        for key in ('health', 'services', 'log', 'pending_requests', 'open_feedback', 'version'):
+            self.assertIn(key, lv)
+        self.assertNotIn('settings', lv)
+        self.assertNotIn('sub_url', json.dumps(lv))
+
+    def test_live_part_needs_a_session(self):
+        self.assertEqual(self.req('GET', '/adm/api/state?part=live')[0], 401)
 
     def test_switching_on_an_expired_account_says_why_it_stays_paused(self):
         self.login()
