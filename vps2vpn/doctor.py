@@ -13,7 +13,7 @@ import ssl
 import time
 import urllib.request
 
-from . import XRAY_VERSION, certs, cores, db, paths, rules, system
+from . import XRAY_VERSION, certs, cores, db, paths, restarts, rules, system
 
 
 def _check(cid, ok, detail='', fix='', key='', **args):
@@ -304,6 +304,25 @@ def core_processes(s):
     return out
 
 
+def core_restarts(s, now=None):
+    """Cores that keep crashing (#430): systemd restarts them within seconds, so the service check above shows
+    them running. Counts only systemd's own automatic restarts, as the scheduler recorded them (restarts.py);
+    nothing to say before it has recorded any."""
+    state = restarts.load()
+    now = time.time() if now is None else now
+    seen = [(name, unit) for name, unit, on in (
+        ('xray', cores.XRAY_UNIT, s['reality_enabled']), ('hysteria', cores.HY2_UNIT, s['hy2_enabled']),
+        ('tuic', cores.TUIC_UNIT, s['tuic_enabled'])) if on and unit in state]
+    if not seen:
+        return []
+    n = {name: restarts.recent(state, unit, now) for name, unit in seen}
+    bad = [unit for name, unit in seen if n[name] >= restarts.ALERT_AT]
+    text = ', '.join('%s %d' % (name, n[name]) for name, _ in seen)
+    return [_check('core_restarts', not bad, '%s automatic restarts (crashes) in the last hour' % text,
+                   'it keeps crashing; look for the error: journalctl -u %s -n 100' % ' -u '.join(bad),
+                   'core_restarts', list=text)]
+
+
 def versions():
     try:
         with open(os.path.join(os.path.dirname(paths.XRAY_BIN), '.xray-version')) as f:
@@ -512,6 +531,7 @@ def run_all():
         ('certificate', certificate, (s,)),
         ('kernel', kernel, (s,)),
         ('core_processes', core_processes, (s,)),
+        ('core_restarts', core_restarts, (s,)),
         ('clock', clock, ()),
         ('outbound', outbound, ()),
         ('resources', resources, ()),
@@ -573,6 +593,7 @@ ZH_NAMES = {
     'core_hysteria': ('Hysteria 2 资源占用', '打开的连接接近上限：点击「自动修复」重启它'),
     'core_tuic': ('TUIC 资源占用', '打开的连接接近上限：点击「自动修复」重启它'),
     'core_processes': ('内核资源占用', ''),
+    'core_restarts': ('内核崩溃次数', '有内核一小时内反复崩溃（每次都被自动重启，在线的人会断线）：看下方「最近日志」里的报错；内存不够时升级套餐'),
     'forwards': ('到子服务器的 SSH 转发', '重新启动那条 SSH 转发（它的 systemd 服务），并确认子服务器的 sshd 允许这个转发'),
     'legacy_compat': ('旧软件过渡兼容', '旧证书快到期了：让大家的软件都更新一次订阅，然后删掉服务器上的这个兼容文件'),
 }
@@ -624,6 +645,7 @@ ZH_DETAIL = {
     'low_mem_no_swap': '内存只有 {mb} MB 且未开启 swap/zram，建议增加 512 MB swap 或 zram 以防高峰 OOM',
     'core_proc': '打开 {fds} 个文件（上限 {limit}），内存 {mb} MB，{threads} 个线程',
     'core_unread': '读不到它的进程信息',
+    'core_restarts': '最近一小时崩溃后自动重启的次数：{list}',
     'xray_ver': '当前 {v}，测试过的版本 {want}',
     'rules_age': _hours_zh,
     'rules_partial': '只下载了一部分（{present}/{expected}，缺少 {missing} 个文件）',
