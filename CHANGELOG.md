@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.62
 
 - Panel Overview: the 5-second poll now asks only for what changes that often (speeds, who is online, health, log, waiting requests) instead of every account's whole row; the whole state still loads every 30 seconds, on Refresh, after every change and on other pages (#442). With 2000 accounts one poll took about 40 ms and 59 KB (gzip); now about 3 ms and under 1 KB.
   面板首页：每 5 秒的刷新只拉变化快的部分（速度、谁在线、服务器状态、日志、待处理申请），不再每次把所有账号整行重算；完整数据仍然每 30 秒、点「刷新」、每次修改后以及在其他页面时照常拉（#442）。2000 个账号时一次刷新从约 40 ms、59 KB（gzip）降到约 3 ms、不到 1 KB。
