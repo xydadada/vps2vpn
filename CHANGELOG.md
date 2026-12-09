@@ -4,6 +4,12 @@
 
 - `vps2vpn upgrade --all` from a shell on the main server, when the main server itself needed the upgrade, ended the run at once ("main: upgrade did not finish") and upgraded no joined server: the panel's scheduler stepped the run before the command had recorded its own upgrade as running. It now waits for it (up to 10 minutes). The panel button and Telegram were not affected. Seen on the 0.2.61 production upgrade; running the same command again upgraded the joined servers.
   主服务器上用命令行 `vps2vpn upgrade --all`、且主服务器自己也要升级时，这次「全部升级」一开始就被记成失败（「main: upgrade did not finish」），子服务器一台都没升：命令还没把自己的升级记成「进行中」，面板的定时检查就先判了。现在会等它（最多 10 分钟）。面板按钮和 Telegram 不受影响。0.2.61 升级正式服务器时遇到；再跑一次同一条命令后子服务器都升好了。
+- **A core that keeps crashing is reported** (#430). systemd restarts a crashed core within seconds, so it looked fine; the panel now reads systemd's count of its own automatic restarts every minute (restarts after a settings change, the watchdog or an upgrade are not in it), Telegram says when one core crashed 3 times within an hour (at most every 6 hours), and the health check gets a "core restarts" line.
+  **内核反复崩溃会告警**（#430）。内核崩溃后 systemd 几秒内就把它拉起来，以前看上去一切正常；现在面板每分钟读一次 systemd 自己做的自动重启次数（改设置、看门狗、升级时的重启不算在内），某个内核一小时内崩溃 3 次就发 Telegram（最多 6 小时一次），体检里多了「内核崩溃次数」一项。
+- The system log (journald) keeps at most 5% of the disk, between 50 MB and 500 MB (its own default is 10%, up to 4 GB), unless the server's owner set a limit; uninstalling takes it away again (#430).
+  系统日志（journald）最多占磁盘的 5%，在 50 MB 到 500 MB 之间（它自己的默认是 10%、最多 4 GB）；服务器主人自己设过上限的不动；卸载时恢复原样（#430）。
+- `tools/soak.py` (development, run on the test server): records memory, open files and automatic restarts of the panel and cores, database / WAL / journal size and disk use to a CSV, and lists what only grew (#430).
+  `tools/soak.py`（开发用，在测试服务器上跑）：把面板和内核的内存、打开的文件数、自动重启次数，数据库 / WAL / 日志大小和磁盘占用记到 CSV 里，结束时列出只涨不降的项（#430）。
 
 ## 0.2.61
 

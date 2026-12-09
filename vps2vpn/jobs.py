@@ -13,7 +13,7 @@ import threading
 import time
 import traceback
 
-from . import abuse, aicheck, certs, clientsync, clock, cluster, cores, db, members, monitor, notify, paths, rules, shaper, system, upgrade, upgradeall, joining, moving
+from . import abuse, aicheck, certs, clientsync, clock, cluster, cores, db, members, monitor, notify, paths, restarts, rules, shaper, system, upgrade, upgradeall, joining, moving
 
 LOG = []          # recent events shown in the panel
 _log_lock = threading.Lock()
@@ -705,6 +705,30 @@ def watchdog(s):
                 log('egress filter table missing; restored (%s)' % system.egress_filter(db.settings()))
 
 
+def crash_check(s, now=None):
+    """Tell the owner when a core keeps crashing (#430). systemd brings a crashed core back within seconds
+    (Restart=always), so the watchdog rarely sees it down; its automatic-restart count (NRestarts) does, and
+    our own restarts (applying a change, the watchdog, an upgrade) are not in it (see restarts.py)."""
+    units = [unit for unit, flag in cores._ENABLED.items() if s.get(flag)]
+    if not units:
+        return
+    now = time.time() if now is None else now
+    state = restarts.load()
+    if restarts.record(state, restarts.counts(units), now):
+        try:
+            restarts.save(state)
+        except OSError as e:
+            log('could not record core restarts: %s' % e)
+    for unit in units:
+        n = restarts.recent(state, unit, now)
+        if n >= restarts.ALERT_AT:
+            log('%s crashed %d times in the last hour' % (unit, n))
+            notify.send(notify.say('%s crashed and was restarted %d times in the last hour; see the health check and '
+                                   'its log (journalctl -u %s)' % (unit, n, unit),
+                                   '%s 一小时内崩溃了 %d 次（每次都已自动重启），请到面板体检，看它的日志' % (unit, n)),
+                        key='crash-' + unit, every=6 * 3600)
+
+
 DEVICE_PAUSE = 600
 DEVICE_EVENT_EVERY = 3600
 _device_events = {}       # user id -> when its last "too many devices" event was recorded
@@ -1258,6 +1282,11 @@ class Scheduler:
         if self.due('renew', 3600):
             renew_reminder(s)
             expiry_reminders()
+        if traffic_due and paths.LIVE:
+            try:
+                crash_check(s)
+            except Exception as e:      # an alert only: never a reason to skip the jobs below
+                log('core restart check failed: %s' % e)
         if self.due('watchdog', 300) and paths.LIVE:
             watchdog(s)
             if cores.cert_drift(s) and not self.apply_owed:

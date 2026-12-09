@@ -987,6 +987,57 @@ make_swapfile() {  # fallocate|dd -> 0 if /swapfile is active swap
   mkswap /swapfile >/dev/null 2>&1 && swapon /swapfile 2>/dev/null
 }
 
+journald_max_mb() {  # [disk MiB] -> SystemMaxUse in MiB: 5% of the disk the journal is on, at least 50, at most 500
+  local disk="${1:-}" lim
+  if [ -z "$disk" ]; then
+    disk=$(df -Pm "${JOURNAL_DIR:-/var/log}" 2>/dev/null | awk 'NR==2 {print $2}' 2>/dev/null || true)
+  fi
+  case "$disk" in ''|*[!0-9]*) disk=10240 ;; esac
+  lim=$((disk * 5 / 100))
+  [ "$lim" -gt 500 ] && lim=500
+  [ "$lim" -lt 50 ] && lim=50
+  printf '%s\n' "$lim"
+}
+
+journald_owner_limit() {  # -> 0 when the server's owner (or the distribution) set SystemMaxUse= anywhere but our drop-in
+  local d="${SYSTEMD_ETC:-/etc/systemd}" f
+  for f in "$d/journald.conf" "$d"/journald.conf.d/*.conf "${SYSTEMD_RUN:-/run/systemd}"/journald.conf.d/*.conf \
+      "${SYSTEMD_LIB:-/usr/lib/systemd}"/journald.conf.d/*.conf /usr/local/lib/systemd/journald.conf.d/*.conf; do
+    [ -f "$f" ] || continue
+    [ "$f" = "$d/journald.conf.d/vps2vpn.conf" ] && continue
+    if grep -qsE '^[[:space:]]*SystemMaxUse[[:space:]]*=' "$f"; then return 0; fi
+  done
+  return 1
+}
+
+bound_journal() {  # #430: journald's own default is 10% of the disk up to 4 GB; a small VPS keeps less (owner's value wins)
+  local d="${SYSTEMD_ETC:-/etc/systemd}" want old=""
+  [ -d "$d" ] || return 0
+  if journald_owner_limit; then
+    # set since by the owner: a drop-in would override their journald.conf, so ours goes
+    [ -f "$d/journald.conf.d/vps2vpn.conf" ] && unbound_journal
+    return 0
+  fi
+  want="# written by vps2vpn (removed by its uninstall); a SystemMaxUse= of your own in journald.conf replaces it
+[Journal]
+SystemMaxUse=$(journald_max_mb)M"
+  [ -f "$d/journald.conf.d/vps2vpn.conf" ] && old=$(cat "$d/journald.conf.d/vps2vpn.conf" 2>/dev/null || true)
+  [ "$old" = "$want" ] && return 0
+  { mkdir -p "$d/journald.conf.d" && printf '%s\n' "$want" > "$d/journald.conf.d/vps2vpn.conf"; } 2>/dev/null || return 0
+  systemctl restart systemd-journald >/dev/null 2>&1 || true      # reads its configuration only when it starts
+  return 0
+}
+
+unbound_journal() {  # uninstall: journald's own default again
+  local d="${SYSTEMD_ETC:-/etc/systemd}"
+  if [ -f "$d/journald.conf.d/vps2vpn.conf" ]; then
+    rm -f "$d/journald.conf.d/vps2vpn.conf" 2>/dev/null || true
+    rmdir "$d/journald.conf.d" 2>/dev/null || true
+    systemctl restart systemd-journald >/dev/null 2>&1 || true
+  fi
+  return 0
+}
+
 prepare_system() {
   # Small VPSes (512 MB) run out of memory during upgrades without swap.
   local mem_mb swap_kb free_mb
@@ -1006,6 +1057,7 @@ prepare_system() {
   fi
   # Certificates and TLS need a correct clock.
   command -v timedatectl >/dev/null && timedatectl set-ntp true 2>/dev/null || true
+  bound_journal
 }
 
 # V2V_PANEL_PORT=<port>: a fresh install's panel (and so every subscription link) listens there. Moving the main
@@ -1263,6 +1315,7 @@ do_uninstall() {
     /etc/modules-load.d/vps2vpn.conf "$ETC/nft-hop.nft" "$ETC/nft-egress.nft"
   command -v nft >/dev/null && nft delete table inet vps2vpn 2>/dev/null || true
   command -v nft >/dev/null && nft delete table inet vps2vpn_egress 2>/dev/null || true
+  unbound_journal
   systemctl daemon-reload
   rm -rf "$LIB"
   if [ "${1:-}" = "--purge" ]; then rm -rf "$ETC" "$VAR" /var/lib/vps2vpn-tuic; userdel vps2vpn 2>/dev/null || true
