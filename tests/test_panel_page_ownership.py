@@ -52,7 +52,7 @@ class PanelPageOwnership(unittest.TestCase):
         prelude = '''
 const assert=require('node:assert/strict');
 const S={view:PAGE,viewSeq:1,pageSeq:0,sessionSeq:1,data:{settings:{}},sel:new Set([1])};
-let view={},drawings=0,loads=0,L='en';
+let view={querySelector:()=>null},drawings=0,loads=0,L='en';
 const $=id=>id==='view'?view:null;
 const pending=[],api=()=>new Promise((resolve,reject)=>pending.push({resolve,reject}));
 const errors=[],load=()=>{loads++;return new Promise(resolve=>pending.push({resolve}));};
@@ -87,14 +87,14 @@ assert.equal(drawings,0,'a later form must retain its current contents');
 assert.deepEqual(errors,[]);
 process.stdout.write('done');
 '''
-                        before = '' if stage == 'mutation' else 'pending[0].resolve({done:1});await settle();assert.equal(loads,1);'
+                        before = '' if stage == 'mutation' else 'pending[0].resolve({ok:true});await settle();assert.equal(loads,1);'
                         self.run_js(self.callback_script(page, script.replace('BEFORE', before).replace('TRANSITION', transition)))
 
     def test_current_mutations_still_refresh(self):
         for page in CALLBACKS:
             with self.subTest(page=page):
                 self.run_js(self.callback_script(page, '''
-const action=INVOKE;await settle();pending[0].resolve({done:1});await settle();
+const action=INVOKE;await settle();pending[0].resolve({ok:true});await settle();
 if(loads)pending.at(-1).resolve({});await action;await settle();
 assert.equal(drawings,1);assert.deepEqual(errors,[]);process.stdout.write('done');
 '''))

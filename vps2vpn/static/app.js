@@ -169,6 +169,9 @@ const T = {
     q_remove: n => `移除「${n}」？`, q_forget: n => `不再等待「${n}」？`, q_reset_key: '更换加入码？', q_restore: '从备份恢复？',
     q_restart: '重启代理服务？', restart_tip: '使用中的连接会断开几秒，之后自动重新连接。', restart_ok: '重启',
     clear_filter: '清除筛选', reveal: '显示', hide_secret: '隐藏',
+    quick_tip: '以下开关更改后立即保存。', manual_tip: '修改下方内容后，请点击「保存」。',
+    kept_edits: '已保存之前的设置。新修改的内容还没有保存。', target_kept: '检测已完成，保留了你刚输入的地址。',
+    refresh_kept: '已刷新数据，保留了编辑中的设置。',
     gh_repo: 'GitHub 项目主页', gh_server: '服务端', gh_client: '客户端',
     top_now: '在线排行 · Top 5', top_now_sub: '按当前实时速率排行', no_active_now: '当前暂无在线用户', dev_n: n => `${n} 台设备`,
     brand_sub: '自建 VPN', console: '管理面板', live_pill: '实时'
@@ -341,6 +344,9 @@ const T = {
     q_remove: n => `Remove “${n}”?`, q_forget: n => `Stop waiting for “${n}”?`, q_reset_key: 'Change the join code?', q_restore: 'Restore from backup?',
     q_restart: 'Restart proxy services?', restart_tip: 'Connections in use drop for a few seconds, then reconnect by themselves.', restart_ok: 'Restart',
     clear_filter: 'Clear filters', reveal: 'Show', hide_secret: 'Hide',
+    quick_tip: 'These switches save automatically.', manual_tip: 'Click "Save" to apply changes to the fields below.',
+    kept_edits: 'Earlier settings saved. Your newer edits are still unsaved.', target_kept: 'Check finished. Your new address was kept.',
+    refresh_kept: 'Data refreshed. Your settings edits were kept.',
     gh_repo: 'GitHub repository', gh_server: 'Server', gh_client: 'Client',
     top_now: 'Active now · Top 5', top_now_sub: 'Ranked by live speed', no_active_now: 'No one online right now', dev_n: n => n === 1 ? '1 device' : `${n} devices`,
     brand_sub: 'Self-hosted VPN', console: 'Admin console', live_pill: 'Live'
@@ -509,6 +515,7 @@ async function renderSetup() {
 /* ---------------- login ---------------- */
 function renderLogin() {
   clearInterval(S.timer);
+  S.settingsEdited = null;
   S.viewSeq++; S.drawerSeq++; S.refreshSeq++; S.refreshing = false;
   S.loadSeq++; S.daysSeq++; S.sysSeq++; S.sessionSeq++;
   document.body.style.overflow = '';
@@ -582,9 +589,50 @@ async function saveSettings(body, redraw) {
   try { await api('settings', body); if (!current()) return; toast(t('saved')); await load(); if (redraw && current()) redraw(); }
   catch (e) { if (current()) err(e); }
 }
+function quickSetting(key, enabled, changed, label = key) {
+  const current = pageCurrent(S.view);
+  const input = h('input', {type: 'checkbox', checked: !!enabled});
+  let confirmed = !!enabled;
+  input.onchange = async () => {
+    if (!current() || input.disabled || input.checked === confirmed) return;
+    const wanted = input.checked;
+    input.disabled = true;
+    try {
+      const result = await api('settings', {[key]: wanted});
+      if (result?.ok !== true) throw Error(KT.failed);
+      if (!current()) return;
+      confirmed = wanted;
+    } catch (e) {
+      if (!current()) return;
+      // The write may have reached the server even when its response was lost.
+      const state = await api('state').catch(() => null);
+      if (!current()) return;
+      const actual = state?.settings?.[key];
+      if (typeof actual === 'boolean') confirmed = actual;
+      if (confirmed !== wanted) err(e);
+    } finally {
+      input.checked = confirmed;
+      input.disabled = false;
+    }
+    if (!current()) return;
+    S.data.settings[key] = confirmed;
+    if (S.loadingSettings) S.loadingSettings.add(key);
+    if (confirmed === wanted) {
+      toast(t('saved'));
+      if (changed) changed(confirmed);
+    }
+  };
+  return check(t(label), input);
+}
 async function load() {
-  const seq = ++S.loadSeq, data = await api('state');
+  const seq = ++S.loadSeq, writes = S.loadingSettings = new Set();
+  let data;
+  try { data = await api('state'); }
+  finally { if (S.loadingSettings === writes) S.loadingSettings = null; }
   if (seq !== S.loadSeq) return S.data;
+  // A poll started before a switch was saved can still carry its old value.
+  for (const key of writes) data.settings[key] = S.data.settings[key];
+  if (writes.has('member_enabled')) data.member_url = S.data.member_url;
   S.data = data; S.fullAt = Date.now(); setLang(S.data.settings.language);
   Clock.seen(S.data.health.time || Date.now() / 1000);
   return S.data;
@@ -704,6 +752,7 @@ function go(v, how) {
     try { history[how === 'replace' || S.view === v ? 'replaceState' : 'pushState'](null, '', '#' + v); } catch (e) { /* sandboxed: no history */ }
   }
   S.view = v;
+  S.settingsEdited = null;
   S.viewSeq++;
   for (const ch of Object.values(S.charts)) if (ch && ch.destroy) ch.destroy();
   for (const b of document.querySelectorAll('[data-view]')) b.setAttribute('aria-current', b.dataset.view === v ? 'page' : 'false');
@@ -742,7 +791,10 @@ async function refresh(manual) {
   updateReqBadges();
   if (S.view === 'home') updateHome();
   else if (S.view === 'users' && (manual || !document.querySelector('#view select:focus, dialog.modal[open]'))) drawUsers();
-  else if (manual && current() && S.view === startView) go(S.view);
+  else if (manual && current() && S.view === startView) {
+    if (S.settingsEdited?.()) toast(t('refresh_kept'));
+    else go(S.view);
+  }
 }
 
 /* ---------------- overview ---------------- */
@@ -1563,17 +1615,26 @@ async function drawMembers() {
     h('span', {class: 'tl-acts'}, chip(i.status === 'unused' ? 'ok' : 'off', t('st_' + i.status)),
       i.status === 'unused' ? h('button', {class: 'btn sm', title: t('copy_link'), onclick: () => copyText(i.register_url || i.code, t('copy_link'))}, icon('link')) : null,
       i.status === 'unused' ? h('button', {class: 'btn sm', onclick: async e => { const b = e.currentTarget; if (await confirmBox(t('q_revoke'), t('revoke_tip')(i.code), {danger: true, confirm: t('revoke')})) { if (!current()) return; b.disabled = true; try { await api(`invites/${i.id}/revoke`, {}); redraw(); } catch (er) { if (current()) err(er); b.disabled = false; } } }}, t('revoke')) : null)));
-  const cb = k => { const e = h('input', {type: 'checkbox', checked: !!s[k]}); e.onchange = () => saveSettings({[k]: e.checked}); return check(t(k), e); };
+  const cb = k => quickSetting(k, s[k], k === 'member_enabled' ? showAddress : null);
+  const address = h('div');
+  function showAddress(enabled) {
+    const url = enabled ? S.data.base_url + '/' + S.data.settings.member_path + '/' : '';
+    S.data.member_url = url;
+    address.hidden = !url;
+    address.replaceChildren(h('div', {class: 'muted', style: 'font-size:12px;margin-bottom:6px'}, t('member_url')),
+      h('div', {class: 'creds'}, url),
+      h('button', {class: 'btn sm', style: 'margin-top:8px', onclick: () => copyText(url, t('member_centre'))}, icon('copy'), t('copy_btn')));
+  }
+  showAddress(s.member_enabled);
   view.replaceChildren(h('section', {class: 'page'},
     h('div', {class: 'grid g-2-1'},
       panel(t('requests'), null, pend.length ? chip('warn', pend.length + ' ' + t('pending')) : null,
         h('div', {class: 'tl'}, ...(reqRows.length ? reqRows : [h('div', {class: 'empty', style: 'padding:18px'}, t('req_none'))])),
         histRows.length ? h('div', {class: 'tl', style: 'margin-top:14px;opacity:.8'}, ...histRows) : null),
-      panel(t('member_centre'), null, null, h('div', {class: 'stack'}, cb('member_enabled'), cb('member_invites'), cb('member_requests'), cb('member_routing'),
+      panel(t('member_centre'), null, null, h('div', {class: 'stack'}, h('small', {class: 'dim'}, t('quick_tip')), cb('member_enabled'), cb('member_invites'), cb('member_requests'), cb('member_routing'),
         (() => { const ta = h('textarea', {rows: '3', maxlength: '500', style: 'width:100%;resize:vertical'}, s.member_notice || '');
           return h('div', null, field(t('member_notice'), ta), h('button', {class: 'btn sm', style: 'margin-top:8px', onclick: () => saveSettings({member_notice: ta.value})}, t('save_notice'))); })(),
-        S.data.member_url ? h('div', null, h('div', {class: 'muted', style: 'font-size:12px;margin-bottom:6px'}, t('member_url')), h('div', {class: 'creds'}, S.data.member_url),
-          h('button', {class: 'btn sm', style: 'margin-top:8px', onclick: () => copyText(S.data.member_url, t('member_centre'))}, icon('copy'), t('copy_btn'))) : null))),
+        address))),
     panel(t('invites'), null, null, tip(t('inv_tip')), h('div', {class: 'stack'},
       h('div', {class: 'form-grid g3'}, field(t('inv_quota'), f.quota), field(t('inv_life'), f.life), field(t('inv_uses'), f.uses), field(t('inv_valid'), f.valid),
         field(t('inv_reset'), f.reset), field(t('note'), f.note), field(t('speed_mbps'), f.speed), field(t('throttle_mbps'), f.slow), shaperNote(), pick.el),
@@ -1698,9 +1759,9 @@ async function drawServers() {
     return h('div', {class: 'stack', style: 'gap:6px'}, h('b', null, x.name + (x.id === 'main' ? t('st_this') : '')),
       h('div', {class: 'form-grid g3'}, field(t('st_state'), st), field(t('st_note'), note), field(t('st_until'), until)), h('div', null, b));
   };
+  const statusRows = ns && h('div', {hidden: !ns.on}, h('div', {class: 'stack'}, ...ns.servers.map(stRow)));
   const statusPanel = ns ? panel(t('node_status'), null, null, tip(t('node_status_tip')), h('div', {class: 'stack'},
-    (() => { const e = h('input', {type: 'checkbox'}); e.checked = !!ns.on; e.onchange = () => saveSettings({client_node_status: e.checked}, redraw); return check(t('client_node_status'), e); })(),
-    ...(ns.on ? ns.servers.map(stRow) : []))) : null;
+    quickSetting('client_node_status', ns.on, on => { statusRows.hidden = !on; }), statusRows)) : null;
   const sm = S.data.server_month || {}, used = (sm.rx || 0) + (sm.tx || 0), cap = s.server_cap_gb * GB;
   const capIn = h('input', {type: 'number', min: '0', value: s.server_cap_gb || 0}), dayIn = h('input', {type: 'number', min: '1', max: '31', value: s.server_reset_day || 1});
   const ring = h('div', {class: 'ring-box'}, h('div', {class: 'chart'}), h('div', {class: 'lbl'}, h('b', null, cap ? fmt.pct(used / cap) : '∞'), h('small', null, sm.period || '')));
@@ -1823,7 +1884,7 @@ async function drawMonitor() {
   });
   const flag = f => chip(f === 'shared' ? 'warn' : 'bad', t('f_' + f));
   const accs = ab.accounts.filter(a => a.streams || a.ips || a.flags.length);
-  const acb = k => { const e = h('input', {type: 'checkbox', checked: !!s[k]}); e.onchange = () => saveSettings({[k]: e.checked}); return check(t(k), e); };
+  const acb = k => quickSetting(k, s[k]);
   const scan = h('button', {class: 'btn'}, icon('shield'), t('scan_now'));
   scan.onclick = async () => { if (!current()) return; scan.disabled = true; try { await api('abuse', {}); redraw(); } catch (e) { if (current()) err(e); scan.disabled = false; } };
   const sep = L === 'zh' ? '：' : ': ';
@@ -1848,6 +1909,7 @@ function drawSettings() {
   const current = pageCurrent('settings', true);
   if (!current()) return;
   const redraw = () => { if (current()) return drawSettings(); };
+  const renderedLang = L;
   const s = S.data.settings, inputs = [];
   const bind = (k, el) => { el.dataset.k = k; inputs.push(el); return el; };
   const cb = k => bind(k, h('input', {type: 'checkbox', checked: !!s[k]}));
@@ -1860,9 +1922,16 @@ function drawSettings() {
   const target = inp('reality_target');
   const pick = h('button', {class: 'btn sm', type: 'button'}, icon('bolt'), t('test_targets'));
   pick.onclick = async () => {
-    if (!current()) return;
+    if (!current() || pick.disabled) return;
+    const before = target.value;
     pick.disabled = true; pickRes.textContent = '…';
-    try { const r = await api('check-targets'); if (!current()) return; target.value = r.best; pickRes.textContent = r.results.map(x => `${x.host}: ${x.ok ? x.ms + ' ms ✓' : '✗'}`).join(' · '); }
+    try {
+      const r = await api('check-targets');
+      if (!current()) return;
+      if (target.value === before) target.value = r.best;
+      else toast(t('target_kept'));
+      pickRes.textContent = r.results.map(x => `${x.host}: ${x.ok ? x.ms + ' ms ✓' : '✗'}`).join(' · ');
+    }
     catch (e) { if (current()) err(e); pickRes.textContent = ''; }
     pick.disabled = false;
   };
@@ -1873,14 +1942,24 @@ function drawSettings() {
   certBtn.onclick = async () => { if (!current()) return; certBtn.disabled = true; try { await api('cert', {}); if (current()) toast('…'); } catch (e) { if (current()) err(e); } finally { certBtn.disabled = false; } };
   const saveBtn = h('button', {class: 'btn primary'}, icon('check'), t('save'));
   saveBtn.onclick = async () => {
-    if (!current()) return;
+    if (!current() || saveBtn.disabled) return;
+    const read = el => el.type === 'checkbox' ? el.checked : el.type === 'number' ? numOrNull(el.value) : el.value;
     const body = {};
-    for (const el of inputs) body[el.dataset.k] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? numOrNull(el.value) : el.value;
+    for (const el of inputs) body[el.dataset.k] = read(el);
     if (!body.reality_enabled && !body.hy2_enabled && !body.tuic_enabled) return toast(t('proto_one'), 'err');
-    const prevLang = L;
     saveBtn.disabled = true;
-    try { await api('settings', body); if (!current()) return; toast(t('saved')); await load(); if (!current()) return; if (L !== prevLang) await renderShell(); else redraw(); }
-    catch (e) { if (current()) err(e); saveBtn.disabled = false; }
+    try {
+      const result = await api('settings', body);
+      if (!current()) return;
+      if (result?.ok !== true) throw Error(KT.failed);
+      await load();
+      if (!current()) return;
+      if (inputs.some(el => read(el) !== body[el.dataset.k])) return toast(t('kept_edits'));
+      toast(t('saved'));
+      if ($('view').querySelector('.quick-settings input:disabled')) return;
+      if (L !== renderedLang) await renderShell(); else redraw();
+    } catch (e) { if (current()) err(e); }
+    finally { saveBtn.disabled = false; }
   };
   $('view').replaceChildren(h('section', {class: 'page'},
     panel(t('s_proto'), null, null, h('div', null,
@@ -1910,6 +1989,9 @@ function drawSettings() {
       certStatus(S.data.cert.status), h('div', null, certBtn))),
     clientPanel(s, inp),
     h('div', {class: 'save-bar'}, saveBtn)));
+  const initial = inputs.map(el => el.type === 'checkbox' ? el.checked : el.value);
+  S.settingsEdited = () => saveBtn.disabled || pick.disabled || document.querySelector('.quick-settings input:disabled') ||
+    inputs.some((el, i) => (el.type === 'checkbox' ? el.checked : el.value) !== initial[i]);
 }
 function clientPanel(s, inp) {
   const c = S.data.client || {}, f = c.found;
@@ -1919,11 +2001,13 @@ function clientPanel(s, inp) {
       // a folder path or long installer names must wrap, or they widen the whole page on a phone
       h('div', {class: 'muted', style: 'font-size:12.5px;overflow-wrap:anywhere'}, found),
       f && f.unsigned && f.unsigned.length ? h('div', {class: 'alert warn', style: 'overflow-wrap:anywhere'}, icon('alert'), t('client_unsigned')(f.unsigned.join(', '))) : null,
-      (() => { const e = h('input', {type: 'checkbox', checked: s.client_auto_update !== false}); e.onchange = () => saveSettings({client_auto_update: e.checked}); return check(t('client_auto_update'), e); })(),
-      (() => { const e = h('input', {type: 'checkbox', checked: !!s.client_traffic_rank}); e.onchange = () => saveSettings({client_traffic_rank: e.checked}); return check(t('client_traffic_rank'), e); })(),
-      (() => { const e = h('input', {type: 'checkbox', checked: !!s.client_node_status}); e.onchange = () => saveSettings({client_node_status: e.checked}); return check(t('client_node_status'), e); })(),
-      (() => { const e = h('input', {type: 'checkbox', checked: !!s.client_feedback}); e.onchange = () => saveSettings({client_feedback: e.checked}); return check(t('client_feedback'), e); })(),
-      (() => { const e = h('input', {type: 'checkbox', checked: !!s.client_devices}); e.onchange = () => saveSettings({client_devices: e.checked}); return check(t('client_devices'), e); })(),
+      h('div', {class: 'stack quick-settings'}, h('small', {class: 'dim'}, t('quick_tip')),
+        quickSetting('client_auto_update', s.client_auto_update !== false),
+        quickSetting('client_traffic_rank', s.client_traffic_rank),
+        quickSetting('client_node_status', s.client_node_status),
+        quickSetting('client_feedback', s.client_feedback),
+        quickSetting('client_devices', s.client_devices)),
+      h('small', {class: 'dim'}, t('manual_tip')),
       h('div', {class: 'form-grid'}, field(t('client_ver'), inp('client_version')), field(t('client_url'), inp('client_url'))),
       field(t('client_notes'), inp('client_notes'))));
 }
@@ -2102,8 +2186,6 @@ function upgradePanel() {
       }
       catch (e) { if (page()) toast(e.message === 'busy' ? t('upg_busy') : t('upg_err') + e.message, 'err'); goBtn.disabled = false; }
     };
-    const auto = h('input', {type: 'checkbox', checked: !!d.settings.auto_upgrade});
-    auto.onchange = () => saveSettings({auto_upgrade: auto.checked});
     const state = u.running ? chip('info', t('upg_running')(u.running.to || ''))
       : u.newer ? chip('warn', t('upg_new')(u.latest)) : u.latest ? chip('ok', t('upg_uptodate')) : chip('off', t('upg_unknown'));
     box.replaceChildren(...[
@@ -2116,7 +2198,7 @@ function upgradePanel() {
       h('div', {style: 'display:flex;flex-wrap:wrap;gap:8px'}, goBtn, checkBtn,
         u.newer && u.notes_url ? h('a', {class: 'btn sm ghost', href: u.notes_url, target: '_blank', rel: 'noopener noreferrer'}, t('upg_notes')) : null),
       run ? allBox(run, u) : null,
-      check(t('upg_auto'), auto)].filter(Boolean));
+      quickSetting('auto_upgrade', S.data.settings.auto_upgrade, null, 'upg_auto')].filter(Boolean));
     if (u.running) watchUpgrade();
     else if (runOn) setTimeout(async () => { if (!page()) return; try { draw(await api('upgrade', undefined, {quiet: true})); } catch (e) { draw(u); } }, 5000);
   };
@@ -2212,7 +2294,7 @@ function drawSystem() {
   const tgPairCode = S.tgPairCode || (S.tgPairCode = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''));
   const tgPairCommand = '/bind ' + tgPairCode;
   const tgIntro = d.settings.tg_repair_needed ? t('tg_repair') : t('tg_tip');
-  const tgCb = k => { const e = h('input', {type: 'checkbox', checked: !!d.settings[k]}); e.onchange = () => saveSettings({[k]: e.checked}); return check(t(k), e); };
+  const tgCb = k => quickSetting(k, d.settings[k]);
   const tgOffBtn = h('button', {class: 'btn sm'}, t('tg_off'));
   tgOffBtn.onclick = async () => { if (!current()) return; tgOffBtn.disabled = true; try { await api('telegram', {off: true}); if (!current()) return; await load(); if (!current()) return; redraw(); } catch (e) { if (current()) err(e); tgOffBtn.disabled = false; } };
   const tgConnBtn = h('button', {class: 'btn'}, t('tg_connect'));

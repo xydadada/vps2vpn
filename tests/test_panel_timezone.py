@@ -38,10 +38,10 @@ const t = key=>key, icon = name=>h('i',null,name);
 const field = (...args)=>h('label',null,...args);
 const check = field, panel = field, tip = field, chip = field;
 const clientPanel = ()=>h('div'), certStatus = ()=>null, seal = ()=>h('span');
-const view={replaceChildren(){}},$=()=>view;
+const view={replaceChildren(){},querySelector:()=>null},$=()=>view;
 const numOrNull = v=>v==='' ? null : Number(v);
 const toast = ()=>{}, err = error=>{throw error;};
-const api = async (path, body)=>{submitted=body;return {};};
+const api = async (path, body)=>{submitted=body;return {ok:true};};
 const load = async ()=>{}, renderShell = async ()=>{};
 '''
         script += OWNER + FORM + r'''

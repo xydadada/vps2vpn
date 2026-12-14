@@ -15,8 +15,9 @@ def section(start, end):
 @unittest.skipUnless(shutil.which('node'), 'needs Node.js')
 class PanelResponseOrder(unittest.TestCase):
     def run_node(self, script):
-        result = subprocess.run(['node', '-e', script], text=True, capture_output=True, timeout=10)
+        result = subprocess.run(['node', '-'], input=script, encoding='utf-8', capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'done', 'the awaited scenario must finish')
 
     def run_js(self, code):
         prelude = '''
@@ -27,9 +28,11 @@ let L = 'en', redraws = 0;
 const KT = {locale:'en-US'};
 const Clock = {seen() {}};
 const setLang = l => { L = l; };
-const t = key => key, toast = () => {}, err = () => {};
+const messages = [], errors = [], t = key => key;
+const toast = text => messages.push(text), err = e => errors.push(e.message);
+const h = (tag, attrs) => ({...attrs}), check = (label, input) => input;
 const elements = {
-  view:{}, syncInfo:{textContent:''},
+  view:{querySelector:()=>null}, syncInfo:{textContent:''},
   livePill:{stale:false, classList:{
     add() {elements.livePill.stale=true;}, remove() {elements.livePill.stale=false;}
   }}
@@ -39,7 +42,7 @@ const document = {querySelector:() => null};
 const updateReqBadges = () => {}, updateHome = () => {}, drawUsers = () => {};
 const go = () => {redraws++;};
 const pending = [];
-const api = path => new Promise((resolve,reject) => pending.push({path,resolve,reject}));
+const api = (path,body) => new Promise((resolve,reject) => pending.push({path,body,resolve,reject}));
 const state = name => ({name, settings:{language:'en'}, health:{time:1}});
 const settle = async () => {for(let i=0;i<8;i++) await Promise.resolve();};
 '''
@@ -47,7 +50,7 @@ const settle = async () => {for(let i=0;i<8;i++) await Promise.resolve();};
         functions += section('async function refresh(', '/* ---------------- overview')
         functions += section('async function loadSys(', 'function updateHome(')
         self.run_node(prelude + functions +
-                      '\n(async()=>{' + code + '})().catch(e=>{console.error(e);process.exit(1);});')
+                      '\n(async()=>{' + code + '\n})().then(()=>{process.stdout.write("done");},e=>{console.error(e);process.exit(1);});')
 
     def test_older_state_reply_cannot_overwrite_newer_refresh(self):
         self.run_js('''
@@ -83,6 +86,177 @@ S.view = 'users'; S.viewSeq++;
 pending[0].resolve({}); await saved;
 assert.equal(redraws, 0);
 assert.equal(pending.length, 1, 'the retired page does not initiate a new state request');
+''')
+
+    def test_quick_setting_reconciles_failed_writes_without_repeating_them(self):
+        self.run_js('''
+S.data = state('current');
+const changes = [], input = quickSetting('client_devices', false, on => changes.push(on));
+input.checked = true;
+const first = input.onchange();
+assert.equal(input.disabled, true);
+await input.onchange();
+assert.equal(pending.length, 1);
+assert.deepEqual(pending[0].body, {client_devices:true});
+pending[0].reject(Error('rejected')); await settle();
+assert.equal(pending[1].path, 'state');
+assert.equal(input.disabled, true);
+pending[1].resolve({settings:{client_devices:false}}); await first;
+assert.equal(input.checked, false);
+assert.equal(input.disabled, false);
+assert.deepEqual(errors, ['rejected']);
+assert.deepEqual(messages, []);
+input.checked = true;
+const second = input.onchange();
+pending[2].reject(Error('response lost')); await settle();
+pending[3].resolve({settings:{client_devices:true}}); await second;
+assert.equal(input.checked, true);
+assert.equal(S.data.settings.client_devices, true);
+assert.deepEqual(changes, [true]);
+assert.deepEqual(messages, ['saved']);
+input.checked = false;
+const third = input.onchange();
+pending[4].resolve({}); await settle();
+pending[5].reject(Error('offline')); await third;
+assert.equal(input.checked, true, 'keep the last confirmed value when neither response is usable');
+assert.equal(input.disabled, false);
+assert.equal(errors.length, 2);
+assert.deepEqual(messages, ['saved']);
+input.checked = false;
+const fourth = input.onchange();
+pending[6].resolve({ok:true}); await fourth;
+assert.deepEqual(changes, [true,false]);
+assert.equal(S.data.settings.client_devices, false);
+assert.equal(pending.length, 7);
+''')
+
+    def test_quick_setting_readback_belongs_to_its_original_page(self):
+        self.run_js('''
+S.data = state('current');
+const input = quickSetting('member_enabled', false, () => {redraws++;});
+input.checked = true;
+const saving = input.onchange();
+pending[0].reject(Error('response lost')); await settle();
+S.viewSeq += 2;
+pending[1].resolve({settings:{member_enabled:true}}); await saving;
+assert.equal(S.data.settings.member_enabled, undefined);
+assert.equal(redraws, 0);
+assert.deepEqual(errors, []);
+assert.deepEqual(messages, []);
+''')
+
+    def test_poll_started_before_switch_save_keeps_confirmation_and_other_new_data(self):
+        self.run_js('''
+S.data = state('current');
+const input = quickSetting('member_enabled', false, on => {S.data.member_url = on ? 'member' : '';});
+const poll = load();
+input.checked = true;
+const save = input.onchange();
+pending[1].resolve({ok:true}); await save;
+const old = state('polled');
+old.settings.member_enabled = false;
+old.member_url = '';
+pending[0].resolve(old); await poll;
+assert.equal(S.data.name, 'polled');
+assert.equal(S.data.settings.member_enabled, true);
+assert.equal(S.data.member_url, 'member');
+const later = load();
+pending[2].resolve({...state('newer'), settings:{language:'en',member_enabled:false}}); await later;
+assert.equal(S.data.settings.member_enabled, false);
+''')
+
+    def test_manual_refresh_does_not_discard_edits_made_while_waiting(self):
+        self.run_js('''
+const first = refresh(true);
+pending[0].resolve(state('new')); await settle();
+S.settingsEdited = () => true;
+pending[1].resolve({days:[]}); await first;
+assert.equal(S.data.name, 'new');
+assert.equal(redraws, 0);
+assert.deepEqual(messages, ['refresh_kept']);
+S.settingsEdited = () => false;
+const second = refresh(true);
+pending[2].resolve(state('newer')); await settle();
+pending[3].resolve({days:[]}); await second;
+assert.equal(redraws, 1);
+''')
+
+    def test_settings_edits_during_post_or_reload_survive_and_can_be_saved(self):
+        save = section('  saveBtn.onclick = async () => {', "  $('view').replaceChildren(h('section', {class: 'page'},\n    panel(t('s_proto')")
+        self.run_js('''
+const current = pageCurrent('settings', true), renderedLang = L, saveBtn = {};
+const name = {dataset:{k:'node_name'},type:'text',value:'first'};
+const numOrNull = v => v === '' ? null : Number(v);
+const port = {dataset:{k:'reality_port'},type:'number',value:''};
+const enabled = {dataset:{k:'hy2_enabled'},type:'checkbox',checked:false};
+const inputs = [name, enabled, port, {dataset:{k:'reality_enabled'},type:'checkbox',checked:true}];
+const redraw = () => {redraws++;};
+''' + save + '''
+const first = saveBtn.onclick();
+await saveBtn.onclick(); assert.equal(pending.length,1);
+name.value = 'second';
+assert.equal(pending[0].body.node_name,'first');
+assert.equal(pending[0].body.reality_port,null);
+pending[0].resolve({ok:true}); await settle();
+pending[1].resolve(state('first')); await first;
+assert.equal(redraws,0);
+assert.equal(saveBtn.disabled,false);
+const second = saveBtn.onclick();
+assert.equal(pending[2].body.node_name,'second');
+pending[2].resolve({ok:true}); await settle();
+enabled.checked = true;
+port.value = '443';
+pending[3].resolve(state('second')); await second;
+assert.equal(redraws,0);
+const third = saveBtn.onclick();
+assert.equal(pending[4].body.hy2_enabled,true);
+assert.equal(pending[4].body.reality_port,443);
+pending[4].resolve({ok:true}); await settle();
+pending[5].resolve(state('third')); await third;
+assert.equal(redraws,1);
+assert.deepEqual(messages,['kept_edits','kept_edits','saved']);
+const invalid = saveBtn.onclick();
+pending[6].resolve({}); await invalid;
+assert.equal(pending.length, 7);
+assert.equal(errors.length, 1);
+assert.equal(saveBtn.disabled, false);
+assert.equal(redraws, 1);
+''')
+
+    def test_saving_the_form_does_not_retire_a_pending_switch(self):
+        save = section('  saveBtn.onclick = async () => {', "  $('view').replaceChildren(h('section', {class: 'page'},\n    panel(t('s_proto')")
+        self.run_js('''
+S.data = state('original');
+const current = pageCurrent('settings', true), renderedLang = L, saveBtn = {};
+const inputs = [{dataset:{k:'reality_enabled'},type:'checkbox',checked:true}];
+const redraw = () => { S.pageSeq++; redraws++; };
+const toggle = quickSetting('client_devices', false);
+elements.view.querySelector = () => toggle.disabled ? toggle : null;
+''' + save + '''
+toggle.checked = true;
+const switching = toggle.onchange(), saving = saveBtn.onclick();
+pending[1].resolve({ok:true}); await settle();
+pending[2].resolve(state('saved')); await saving;
+assert.equal(redraws, 0);
+pending[0].resolve({ok:true}); await switching;
+assert.equal(S.data.settings.client_devices, true);
+assert.equal(toggle.disabled, false);
+''')
+
+    def test_check_targets_only_applies_a_result_to_an_unchanged_field(self):
+        pick = section('  pick.onclick = async () => {', '  const proto = (k, title, desc, ...grid)')
+        self.run_js('''
+const current = pageCurrent('settings', true), pick = {}, pickRes = {}, target = {value:'first'};
+''' + pick + '''
+const checkFirst = pick.onclick();
+target.value = 'manual';
+pending[0].resolve({best:'old', results:[]}); await checkFirst;
+assert.equal(target.value,'manual');
+assert.deepEqual(messages,['target_kept']);
+const checkAgain = pick.onclick();
+pending[1].resolve({best:'chosen',results:[]}); await checkAgain;
+assert.equal(target.value,'chosen');
+assert.equal(pick.disabled,false);
 ''')
 
     def test_older_system_history_cannot_overwrite_newer_sample(self):
@@ -126,5 +300,6 @@ const renderLogin=()=>{logins++;S.sessionSeq++;};
   resolve({status:401,ok:false,json:async()=>({})});
   assert.equal(await current,'login');
   assert.equal(logins,1);
+  process.stdout.write('done');
 })().catch(e=>{console.error(e);process.exit(1);});
 ''')
