@@ -27,11 +27,11 @@ const answer = (index, name, status=200) => pending[index].resolve({status,ok:st
   json:async()=>({name,used_up:0,used_down:0,quota_gb:0,enabled:true,import:{},history:[]})});
 const history = {replaceState() {}}, location = {pathname:'/member/'}, window = {scrollTo() {}};
 '''
-        result = subprocess.run(['node', '-e', prelude + source + '''
+        result = subprocess.run(['node', '-'], input=prelude + source + '''
 M.hello = {mode:'link'};
 (async()=>{
-''' + code + '\n})().then(()=>process.stdout.write("done")).catch(e=>{console.error(e);process.exit(1);});'],
-                                text=True, capture_output=True, timeout=10)
+''' + code + '\n})().then(()=>process.stdout.write("done")).catch(e=>{console.error(e);process.exit(1);});',
+                                encoding='utf-8', capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'done', 'the async scenario must finish before Node exits')
 

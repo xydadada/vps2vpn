@@ -2818,13 +2818,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if client:
             return view
 
-        invs = db.invites(u['id'])[:20] if s['member_invites'] else []
+        # Keep every reservation revocable, even behind a long history of used codes.
+        # Reuse the same live rows when calculating capacity and the member's code limit.
+        live = db.member_live_invites(u['id'], now) if s['member_invites'] or u['quota_gb'] else []
+        invs = []
+        if s['member_invites']:
+            live_ids = {i['id'] for i in live}
+            history = [i for i in db.invites(u['id'], limit=20) if i['id'] not in live_ids]
+            invs = live + history[:max(0, 20 - len(live))]
         need_ids = [u['invited_by']]
         for inv in invs:
             need_ids.append(inv.get('inviter'))
             need_ids += (inv.get('used_by') or '').split(',')      # "3,5": every account that used the code
         names = db.user_names_for(need_ids)
-        reserved = members.reserved(u['id'], now) if u['quota_gb'] else 0
+        reserved = members.reserved(u['id'], live=live) if u['quota_gb'] else 0
         reg = '%s/%s/' % (base, s['member_path'])
         online = (online_all(s) or {}).get(u['id'])
         if online:
@@ -2834,7 +2841,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return {
             **view,
             'extra_gb': members.extra(u), 'max_ips': u['max_ips'],
-            'shared_gb': round(shared, 2), 'reserved_gb': round(reserved, 2),
+            'shared_gb': round(shared, 2), 'reserved_gb': reserved,
+            'invite_limit_reached': len(live) >= members.MEMBER_PENDING_MAX,
             'capacity': members.capacity(u, now, shared=shared, reserved_gb=reserved) if s['member_invites'] else None,
             'reset_day': u['reset_day'], 'next_reset': nxt, 'created_at': u['created_at'],
             'invited_by': names.get(u['invited_by'], ''), 'has_login': bool(u['login_hash']),

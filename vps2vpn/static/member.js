@@ -25,9 +25,13 @@ const T = {
     add_gb: '需要增加多少 GB', reason: '说明（可选）', send: '提交申请', sent: '已提交，等待管理员批准',
     pending: '等待批准', approved: '已批准', rejected: '未批准', req_none: '还没有申请记录。',
     invites: '邀请朋友', invites_tip: '从你的额度中分出一部分给朋友。朋友注册后，你每月的额度会立即减去分给对方的部分，直到对方的账号到期或被删除；对方的用量只从这部分中扣除。未使用的邀请码可以随时撤销；要收回已注册用户的额度，请联系管理员。你自己至少保留 1 GB。',
+    share_limit: '已达到有效邀请码上限。请先撤销一个不再需要的邀请码，或等朋友使用后再试。',
+    share_total: '共预留 {total} GB，生成后还可分出 {left} GB。', share_over: '共需 {total} GB，超过可分出的 {limit} GB。请减少每人额度或可用次数。',
+    share_invalid: '每人可分 0.1–100000 GB，次数为 1–20 的整数，有效天数为 1–30 的整数。',
+    code_usage: '已使用 {used}/{max} 次', code_expires: '有效期至',
     can_share: '可分出', quota_each: '每人多少 GB', uses: '可用次数', valid: '邀请码有效天数', note: '备注（可选）', make: '生成邀请码',
     no_share: '不限量账号不能分出额度；如需邀请码，请联系管理员。', share_paused: '账号停用或到期期间不能生成邀请码。', share_none: '可分出的额度不足 0.1 GB（你自己至少保留 1 GB），暂时不能生成邀请码。', inv_none: '还没有生成过邀请码。', revoke: '撤销', revoked: '已撤销', q_revoke: '撤销这个邀请码？', revoke_tip: '撤销后，{c} 不能再用来注册；已经注册的账号不受影响。', q_rotate: '更换订阅链接？',
-    st_unused: '可用', st_used: '已用完', st_revoked: '已撤销', st_expired: '已过期', st_void: '已失效：你的额度不足', reserved: '已预留给邀请码', reserved_tip: '还没人用的邀请码预留了 {gb}。这部分你自己也能用，用掉后这些邀请码会失效。', used_by: '已注册', send_link: '复制注册链接',
+    st_unused: '可用', st_used: '已用完', st_revoked: '已撤销', st_expired: '已过期', st_void: '暂不可用', reserved: '已预留给邀请码', reserved_tip: '邀请码剩余次数共预留了 {gb}。你仍能使用这些流量，剩余额度不足时，对应的邀请码会暂时无法使用。', used_by: '已注册', send_link: '复制注册链接',
     invitees: '你邀请的人', pw: '登录密码', pw_tip: '设置密码后，可以用用户名和密码登录会员中心，忘记订阅链接时也能登录。', pw_tip_link: '通过专属链接打开此页时，无需输入旧密码即可设置新密码（链接本身就是凭证）。', pw_set: '设置密码', pw_change: '修改密码', pw_old: '当前密码',
     saved: '已保存', member_link: '会员中心网址', link_mode: '这是你的专属页面，链接即凭证，请勿发给他人。', days: '天',
     dv: '我的设备', dv_tip: '这里列出用 vps2vpn 客户端（1.0.29 及以上）连接过的设备；其他软件的设备不在列表中，但计入「同时在线」。「移除」只对 vps2vpn 客户端有效；要让所有设备都无法连接，请使用下方的「更换订阅链接」。',
@@ -76,9 +80,13 @@ const T = {
     add_gb: 'Extra GB', reason: 'Why (optional)', send: 'Send request', sent: 'Sent; waiting for the admin',
     pending: 'Pending', approved: 'Approved', rejected: 'Declined', req_none: 'No requests yet.',
     invites: 'Invite friends', invites_tip: 'Share part of your quota. As soon as a friend registers, your monthly quota drops by their share until their account expires or is deleted; what they use only comes out of that share. You can revoke a code nobody has used yet; taking a share back from someone who already registered needs the admin. You always keep at least 1 GB.',
+    share_limit: 'You have reached the active code limit. Revoke a code you no longer need or wait for a friend to use one.',
+    share_total: 'Reserves {total} GB. You can still share {left} GB afterwards.', share_over: 'Needs {total} GB, but only {limit} GB is available. Reduce the amount or the number of uses.',
+    share_invalid: 'Enter 0.1–100000 GB per person, 1–20 whole uses and 1–30 whole days.',
+    code_usage: '{used}/{max} uses', code_expires: 'Valid until',
     can_share: 'You can share', quota_each: 'GB per person', uses: 'Uses', valid: 'Code valid (days)', note: 'Note (optional)', make: 'Create code',
     no_share: 'Unlimited accounts cannot share quota; ask the admin for invite codes.', share_paused: 'A paused or expired account cannot create invite codes.', share_none: 'Less than 0.1 GB left to share (you always keep at least 1 GB), so no invite code for now.', inv_none: 'No invite codes yet.', revoke: 'Revoke', revoked: 'Revoked', q_revoke: 'Revoke this invite code?', revoke_tip: '{c} can no longer be used to sign up. Accounts already created stay.', q_rotate: 'Change your subscription link?',
-    st_unused: 'Usable', st_used: 'Used up', st_revoked: 'Revoked', st_expired: 'Expired', st_void: 'Void: not enough quota left', reserved: 'Kept for invite codes', reserved_tip: 'Your unused invite codes hold {gb}. You can still use it yourself; once you do, those codes stop working.', used_by: 'Registered', send_link: 'Copy sign-up link',
+    st_unused: 'Usable', st_used: 'Used up', st_revoked: 'Revoked', st_expired: 'Expired', st_void: 'Unavailable', reserved: 'Kept for invite codes', reserved_tip: 'Remaining uses of your codes reserve {gb}. You can still use that data. Each code works while you have enough left for its share.', used_by: 'Registered', send_link: 'Copy sign-up link',
     invitees: 'People you invited', pw: 'Password', pw_tip: 'With a password you can sign in to the member center by name (handy if you lose the link).', pw_tip_link: 'Opened from your personal link, you can set a new password without the old one (the link itself is the key).', pw_set: 'Set password', pw_change: 'Change password', pw_old: 'Current password',
     saved: 'Saved', member_link: 'Member center', link_mode: 'This is your personal page. The link is the key: do not share it.', days: 'days',
     dv: 'My devices', dv_tip: 'Devices that connected with the vps2vpn app (1.0.29 or later) are listed here; devices using other apps are not, but they count as online. "Remove" works on the vps2vpn app only; to cut off every device, use "New subscription link" below.',
@@ -375,14 +383,25 @@ function statusAlerts(me, used, q) {
 
 function requestsPanel() {
   const owner = memberOwner();
-  const me = M.me, f = {gb: h('input', {type: 'number', min: '1', step: '1', value: '50'}), why: h('input', {type: 'text', maxlength: '300'})};
+  const me = M.me, f = {gb: h('input', {type: 'number', min: '1', max: '10000', step: 'any', required: true, value: '50'}), why: h('input', {type: 'text', maxlength: '300'})};
   const pend = me.requests.some(r => r.status === 'pending');
   const b = h('button', {class: 'btn primary', disabled: pend}, icon('plus'), t('send'));
-  b.onclick = async () => { b.disabled = true; try { await api('request', {add_gb: numOrNull(f.gb.value), reason: f.why.value}, owner); if (!owner()) return; toast(t('sent')); await renderHome(); } catch (e) { err(e); b.disabled = false; } };
+  b.onclick = async e => {
+    e?.preventDefault();
+    if (pend || b.disabled || !owner() || !f.gb.reportValidity()) return;
+    b.disabled = true;
+    try {
+      await api('request', {add_gb: numOrNull(f.gb.value), reason: f.why.value}, owner);
+      if (!owner()) return;
+      toast(t('sent'));
+      await renderHome();
+    }
+    catch (e) { err(e); b.disabled = false; }
+  };
   const list = me.requests.length ? h('div', {class: 'tl'}, me.requests.map(r => h('div', {class: 'tl-row'},
     h('b', {class: 'num'}, '+' + r.add_gb + ' GB' + (r.asked_gb ? t('asked').replace('{n}', r.asked_gb) : '')), h('span', {class: 'muted'}, fmt.time(r.created_at) + (r.reason ? ' · ' + r.reason : '') + (r.answer ? ' — ' + r.answer : '')),
     chip(r.status === 'approved' ? 'ok' : r.status === 'rejected' ? 'bad' : 'warn', t(r.status))))) : h('div', {class: 'muted m-tip'}, t('req_none'));
-  return panel(t('more'), null, pend ? chip('warn', t('pending')) : null, h('div', {class: 'stack'},
+  return panel(t('more'), null, pend ? chip('warn', t('pending')) : null, h('form', {class: 'stack', onsubmit: e => e.preventDefault()},
     h('p', {class: 'muted m-tip'}, t(me.reset_day ? 'more_tip' : 'more_tip_nr')), h('div', {class: 'form-grid'}, field(t('add_gb'), f.gb), field(t('reason'), f.why)), h('div', null, b), list));
 }
 
@@ -437,13 +456,36 @@ function invitesPanel() {
   const me = M.me;
   if (me.capacity == null) return panel(t('invites'), null, null, h('p', {class: 'muted m-tip'}, t('no_share')), invList());
   // the server refuses these anyway: say why instead of a form that can only fail
-  const why = !me.enabled || (me.expire_at && me.expire_at * 1000 <= Date.now()) ? 'share_paused' : me.capacity < 0.1 ? 'share_none' : '';
+  const why = !me.enabled || (me.expire_at && me.expire_at * 1000 <= Date.now()) ? 'share_paused'
+    : me.invite_limit_reached ? 'share_limit' : me.capacity + 1e-12 < 0.1 ? 'share_none' : '';
   if (why) return panel(t('invites'), null, null, h('p', {class: 'muted m-tip'}, t(why)), invList());
-  const f = {gb: h('input', {type: 'number', min: '0.1', step: '0.5', value: String(Math.min(10, me.capacity >= 1 ? Math.floor(me.capacity) : me.capacity))}),
-    uses: h('input', {type: 'number', min: '1', max: '20', value: '1'}), days: h('input', {type: 'number', min: '1', max: '30', value: '7'}),
+  const initial = me.capacity >= 1 ? Math.min(10, Math.floor(me.capacity)) : Math.max(0.1, Math.floor(me.capacity * 1000) / 1000);
+  const f = {gb: h('input', {type: 'number', min: '0.1', max: '100000', step: 'any', required: true, value: String(initial)}),
+    uses: h('input', {type: 'number', min: '1', max: '20', required: true, value: '1'}), days: h('input', {type: 'number', min: '1', max: '30', required: true, value: '7'}),
     note: h('input', {type: 'text', maxlength: '100'})};
   const b = h('button', {class: 'btn primary'}, icon('key'), t('make'));
-  b.onclick = async () => {
+  const summary = h('p', {role: 'status', 'aria-live': 'polite'});
+  // Keep normal balances short. Near a boundary, show enough digits to explain a refusal.
+  const amount = (n, exact = false) => exact ? String(+n.toPrecision(12)) : String(+n.toFixed(4));
+  let saving = false;
+  const preview = () => {
+    const gb = numOrNull(f.gb.value), uses = numOrNull(f.uses.value), days = numOrNull(f.days.value);
+    const valid = gb >= 0.1 && gb <= 100000 && Number.isInteger(uses) && uses >= 1 && uses <= 20 &&
+      Number.isInteger(days) && days >= 1 && days <= 30;
+    const total = gb * uses, left = me.capacity - total;
+    const over = left < -Math.max(1e-12, total * 1e-15);
+    summary.textContent = !valid ? t('share_invalid') : t(over ? 'share_over' : 'share_total')
+      .replace('{total}', amount(total, over)).replace('{limit}', amount(me.capacity, over)).replace('{left}', amount(Math.max(0, left)));
+    summary.className = !valid || over ? 'alert warn' : 'muted m-tip';
+    b.disabled = saving || !valid || over;
+    return !b.disabled;
+  };
+  for (const input of [f.gb, f.uses, f.days]) input.oninput = preview;
+  preview();
+  b.onclick = async e => {
+    e?.preventDefault();
+    if (!owner() || !preview()) return;
+    saving = true;
     b.disabled = true;
     try {
       const r = await api('invite', {quota_gb: numOrNull(f.gb.value), max_uses: numOrNull(f.uses.value), valid_days: numOrNull(f.days.value), note: f.note.value}, owner);
@@ -451,13 +493,14 @@ function invitesPanel() {
       if (r.register_url) await copyMemberText(r.register_url, t('inv_copied'), owner); else await copyMemberText(r.code, t('code'), owner);
       if (!owner()) return;
       await renderHome();
-    } catch (e) { err(e); b.disabled = false; }
+    } catch (e) { err(e); saving = false; preview(); }
   };
-  return panel(t('invites'), null, chip('info plain', t('can_share') + ' ' + fmt.bytes(me.capacity * GB)), h('div', {class: 'stack'},
+  return panel(t('invites'), null, chip('info plain', t('can_share') + ' ' + amount(me.capacity) + ' GB'), h('div', {class: 'stack'},
     h('p', {class: 'muted m-tip'}, t('invites_tip')),
     me.reserved_gb ? h('p', {class: 'muted m-tip'}, t('reserved_tip').replace('{gb}', fmt.bytes(me.reserved_gb * GB))) : null,
-    h('div', {class: 'form-grid'}, field(t('quota_each'), f.gb), field(t('uses'), f.uses), field(t('valid'), f.days), field(t('note'), f.note)),
-    h('div', null, b), invList()));
+    h('form', {class: 'stack', onsubmit: e => e.preventDefault()},
+      h('div', {class: 'form-grid'}, field(t('quota_each'), f.gb), field(t('uses'), f.uses), field(t('valid'), f.days), field(t('note'), f.note)),
+      summary, h('div', null, b)), invList()));
 }
 function invList() {
   const owner = memberOwner();
@@ -475,7 +518,8 @@ function invList() {
     })() : null;
     return h('div', {class: 'tl-row'},
       h('code', {class: 'code-chip'}, i.code),
-      h('span', {class: 'muted'}, i.quota_gb + ' GB · ' + i.uses + '/' + i.max_uses + (i.used_by.length ? ' · ' + t('used_by') + ' ' + i.used_by.join(', ') : '') + ' · ' + fmt.time(i.valid_until)),
+      h('span', {class: 'muted'}, i.quota_gb + ' GB · ' + t('code_usage').replace('{used}', i.uses).replace('{max}', i.max_uses) +
+        (i.used_by.length ? ' · ' + t('used_by') + ' ' + i.used_by.join(', ') : '') + ' · ' + t('code_expires') + ' ' + fmt.time(i.valid_until)),
       h('span', {class: 'tl-acts'}, i.void ? chip('bad', t('st_void')) : chip(i.status === 'unused' ? 'ok' : 'off', t('st_' + i.status)),
         i.status === 'unused' && i.register_url ? h('button', {class: 'btn sm', onclick: () => copyMemberText(i.register_url, t('send_link'), owner)}, icon('link')) : null,
         revBtn));
