@@ -193,7 +193,8 @@ class TelegramCommands(tu.Base):
         rid = db.add_request(uid, 3, 'extra')
         db.update_user(uid, quota_gb=0)
         query = {'id': 'press', 'message': {'message_id': 5, 'text': 'request'}}
-        with mock.patch.object(notify, '_call') as call, mock.patch.object(web, 'apply_async') as apply:
+        with mock.patch.object(notify, '_call') as call, mock.patch.object(web, 'apply_async') as apply, \
+                mock.patch.object(jobs, 'enforce') as enforce:
             for lang, hint in [('zh', '拒绝'), ('en', 'Decline')]:
                 db.set_settings(language=lang)
                 result = jobs.tg_press('req:%d:a' % rid)
@@ -204,11 +205,14 @@ class TelegramCommands(tu.Base):
                 self.assertEqual(db.request_by_id(rid)['status'], 'pending')
                 self.assertEqual(db.user(uid)['extra_gb'], 0)
                 apply.assert_not_called()
+                enforce.assert_not_called()
             result = jobs.tg_press('req:%d:r' % rid)
             notify._answer_button(db.settings(), query, result)
             self.assertEqual([c.args[1] for c in call.call_args_list], ['answerCallbackQuery', 'editMessageText'])
             self.assertEqual(db.request_by_id(rid)['status'], 'rejected')
             self.assertEqual(db.user(uid)['extra_gb'], 0)
+            apply.assert_called_once_with()
+            enforce.assert_called_once_with()
 
     def test_request_buttons_only_from_the_owner_and_only_once(self):
         db.set_settings(tg_token='1:x', tg_chat='42', tg_verified=True, setup_done=True, tg_bot=True)
@@ -232,12 +236,12 @@ class TelegramCommands(tu.Base):
                     return {'result': []}
                 return batches.pop(0)
             return {'ok': True}
-        real, enforce = notify._call, jobs.enforce
-        notify._call, jobs.enforce = fake_call, lambda *a, **k: None
-        try:
+        # An actual apply would race the next test's database reset and notification recorder.
+        with mock.patch.object(notify, '_call', fake_call), mock.patch.object(jobs, 'enforce') as enforce, \
+                mock.patch.object(web, 'apply_async') as apply:
             notify.bot_loop(stop, lambda text: '', lambda m: None, jobs.tg_press)
-        finally:
-            notify._call, jobs.enforce = real, enforce
+        apply.assert_called_once_with()
+        enforce.assert_called_once_with()
         self.assertIn('callback_query', calls[0][1]['allowed_updates'])
         answers = [p['text'] for m, p in calls if m == 'answerCallbackQuery']
         self.assertEqual(len(answers), 2)                                  # strangers get nothing
