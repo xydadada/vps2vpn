@@ -28,7 +28,7 @@ import threading
 import time
 import urllib.parse
 
-from . import certs, db, notify, paths, secure, system, upgrade
+from . import certs, db, netio, notify, paths, secure, system, upgrade
 
 SYNC_EVERY = 60
 SYNC_PARALLEL = 8          # joined servers asked at the same time in one sync round
@@ -464,10 +464,10 @@ class SyncError(RuntimeError):
         self.body = body           # that answer's JSON object, if it was one
 
 
-def _resolve_public_node_targets(host, port):
+def _resolve_public_node_targets(host, port, budget):
     """Reject every non-global DNS answer before opening an outbound connection."""
     try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        infos = budget.resolve(host, port)
     except (OSError, ValueError) as e:
         raise SyncError('cannot resolve node: %s' % e)
     if not infos:
@@ -486,14 +486,26 @@ def _resolve_public_node_targets(host, port):
     return targets
 
 
-def _connect_node_targets(targets, timeout, source_address=None):
+def _connect_node_targets(targets, budget, timeout, source_address=None):
     """Connect to checked numeric addresses, never re-resolve the hostname."""
     last_error = None
-    for endpoint in targets:
+    for i, endpoint in enumerate(targets):
+        # Until connect returns the watchdog has no socket to shut down. Reserve a share for
+        # each remaining address, giving unused time back immediately on a fast failure.
+        wait = budget.bound(timeout) / (len(targets) - i)
         try:
-            return socket.create_connection(endpoint, timeout, source_address)
+            sock = socket.create_connection(endpoint, wait, source_address)
         except OSError as e:
             last_error = e
+            continue
+        try:
+            remaining = budget.bound(timeout)
+            if remaining != wait:
+                sock.settimeout(remaining)   # TLS gets the rest, not just this address's share
+            return sock
+        except OSError:
+            sock.close()
+            raise
     raise last_error or OSError('node has no reachable public address')
 
 
@@ -659,8 +671,8 @@ def _ssl_context(pinned):
 def _request(server, body, timeout=15):
     """POST to the node's sync endpoint over HTTPS with the pinned certificate. Returns (answer, pin).
     `timeout` limits the whole request, both certificate attempts included."""
-    deadline = time.monotonic() + timeout
-    late = 'node took longer than %d s to answer' % timeout
+    budget = netio.Deadline(timeout)
+    late = 'node took longer than %g s to answer' % timeout
     url = urllib.parse.urlsplit(server['url'])
     try:
         port = url.port or 443
@@ -672,7 +684,7 @@ def _request(server, body, timeout=15):
     # forward (added with --via on the command line) is dialled there; SNI and the pin stay the node's own.
     targets = _via_target(server)
     if targets is None and paths.LIVE:
-        targets = _resolve_public_node_targets(url.hostname, port)
+        targets = _resolve_public_node_targets(url.hostname, port, budget)
     pin = (server.get('pin') or '').strip().lower()
     pins = {pin} - {''}
     self_pin = (server.get('info') or {}).get('self_pin')
@@ -682,7 +694,7 @@ def _request(server, body, timeout=15):
     attempts = ('pin', 'public') if pins else ('public',)
     for attempt in attempts:
         ctx = _ssl_context(attempt == 'pin')
-        left = deadline - time.monotonic()
+        left = budget.end - time.monotonic()
         if left <= 0:
             raise SyncError(late)
         conn = http.client.HTTPSConnection(url.hostname, port, context=ctx, timeout=left)
@@ -690,10 +702,12 @@ def _request(server, body, timeout=15):
         if targets is not None:
             # Retain the original hostname for SNI and CA hostname verification.
             conn._create_connection = lambda _address, dial_timeout, source_address=None: (
-                _connect_node_targets(targets, dial_timeout, source_address))
+                _connect_node_targets(targets, budget, dial_timeout, source_address))
         try:
             with limit:
                 conn.connect()
+                if limit.expired or time.monotonic() >= budget.end:
+                    raise SyncError(late)
                 der = conn.sock.getpeercert(True)
                 got = hashlib.sha256(der).hexdigest()
                 if attempt == 'pin' and got not in pins:
@@ -706,7 +720,7 @@ def _request(server, body, timeout=15):
                 # one byte past the limit tells a complete answer from a cut one: a cut answer can still be valid
                 # JSON (an object that simply ends early), so it must be refused, not parsed
                 data = r.read(SYNC_ANSWER_MAX + 1)
-                if limit.expired:
+                if limit.expired or time.monotonic() >= budget.end:
                     raise SyncError(late)       # what came before the cut can still look like a whole answer
                 if len(data) > SYNC_ANSWER_MAX:
                     raise SyncError('node sync response is too large (over %d MiB)' % (SYNC_ANSWER_MAX >> 20))

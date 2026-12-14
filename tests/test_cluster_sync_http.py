@@ -1,8 +1,10 @@
-"""Regression tests for malformed HTTP responses from synchronized VPN nodes.
+"""Regression tests for timeouts and malformed HTTP responses from synchronized VPN nodes.
 
 The main sync loop catches SyncError to keep unrelated nodes running.
 """
+import socket
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -18,6 +20,116 @@ def _by_server(replies):
             raise r
         return r
     return reply
+
+
+class NodeSyncBudget(unittest.TestCase):
+    server = {'url': 'https://node.example/admin', 'key': 'fixture'}
+    targets = [('192.0.2.%d' % i, 443) for i in range(1, 4)]
+
+    def test_lookup_cannot_hold_the_round_open(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def slow_lookup(*args, **kwargs):
+            release.wait(3)
+            return []
+
+        with mock.patch.object(cluster.paths, 'LIVE', True), \
+                mock.patch.object(socket, 'getaddrinfo', side_effect=slow_lookup), \
+                mock.patch.object(cluster.http.client, 'HTTPSConnection') as connection:
+            started = time.monotonic()
+            with self.assertRaisesRegex(cluster.SyncError, 'cannot resolve node'):
+                cluster._request(self.server, {}, timeout=0.2)
+            self.assertLess(time.monotonic() - started, 2)
+            connection.assert_not_called()
+
+    def setUp(self):
+        self.now = 0
+        self.waits = []
+
+    def request(self, dial, *, lookup_time=0, pin='', read_time=0, tls_time=0):
+        def lookup(*args):
+            self.now += lookup_time
+            return self.targets
+
+        def read(size):
+            self.now += read_time
+            return b'{"ok":true,"info":{},"idmap":{},"traffic":{}}'
+
+        def connection(host, port, context, timeout):
+            def connect():
+                conn.sock = conn._create_connection((host, port), timeout)
+                conn.sock.getpeercert.return_value = b'fixture cert'
+                self.now += tls_time
+
+            conn = mock.Mock()
+            conn.connect.side_effect = connect
+            conn.getresponse.return_value.status = 200
+            conn.getresponse.return_value.read.side_effect = read
+            return conn
+
+        with mock.patch.object(time, 'monotonic', side_effect=lambda: self.now), \
+                mock.patch.object(cluster.paths, 'LIVE', True), \
+                mock.patch.object(cluster, '_resolve_public_node_targets', side_effect=lookup), \
+                mock.patch.object(cluster.http.client, 'HTTPSConnection', side_effect=connection), \
+                mock.patch.object(socket, 'create_connection', side_effect=dial):
+            return cluster._request(dict(self.server, pin=pin), {}, timeout=15)
+
+    def test_three_unreachable_addresses_share_one_timeout(self):
+        def dial(endpoint, timeout, source):
+            self.waits.append(timeout)
+            self.now += timeout
+            raise socket.timeout()
+
+        with self.assertRaises(cluster.SyncError):
+            self.request(dial)
+        self.assertEqual(self.now, 15)
+        self.assertEqual(self.waits, [5, 5, 5])
+
+    def test_fast_failure_returns_unused_time_to_later_addresses_and_tls(self):
+        sock = mock.Mock()
+
+        def dial(endpoint, timeout, source):
+            self.waits.append(timeout)
+            self.now += 1
+            if endpoint == self.targets[0]:
+                raise ConnectionRefusedError()
+            return sock
+
+        self.assertTrue(self.request(dial)[0]['ok'])
+        self.assertEqual(self.waits, [5, 7])
+        sock.settimeout.assert_called_once_with(13)
+
+    def test_socket_returned_after_deadline_is_closed_before_tls(self):
+        sock = mock.Mock()
+
+        def dial(endpoint, timeout, source):
+            self.now = 16
+            return sock
+
+        with self.assertRaises(cluster.SyncError):
+            self.request(dial)
+        sock.close.assert_called_once_with()
+
+    def test_lookup_and_certificate_retry_share_the_same_budget(self):
+        def dial(endpoint, timeout, source):
+            self.waits.append(timeout)
+            self.now += 3
+            return mock.Mock()
+
+        self.assertTrue(self.request(dial, lookup_time=3, pin='00' * 32)[0]['ok'])
+        self.assertEqual(self.waits, [4, 3])
+        self.assertEqual(self.now, 9)
+
+    def test_late_complete_answer_is_rejected_even_before_timer_runs(self):
+        with self.assertRaisesRegex(cluster.SyncError, 'longer than'):
+            self.request(mock.Mock(), read_time=16)
+
+    def test_late_tls_handshake_stops_the_request(self):
+        sock = mock.Mock()
+        with self.assertRaisesRegex(cluster.SyncError, 'longer than'):
+            self.request(mock.Mock(return_value=sock), tls_time=16)
+        sock.getpeercert.assert_not_called()
 
 
 class NodeSyncHttpErrors(tu.Base):
@@ -38,9 +150,6 @@ class NodeSyncHttpErrors(tu.Base):
 
     def test_a_node_that_drips_its_answer_is_cut_off_at_the_time_limit(self):
         """#282: a byte now and then keeps each read under the socket timeout; the whole request still ends."""
-        import socket
-        import threading
-        import time
         ours, theirs = socket.socketpair()
         stop = threading.Event()
 
