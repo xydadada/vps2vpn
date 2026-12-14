@@ -224,6 +224,19 @@ class Admin(_Web):
         self.post('users/%d/save' % a, {'expire_at': 0, 'expire_after_days': 7})     # a date back to first use
         self.assertEqual(self.lifetimes(a, b, c), [(0, 7)] * 3)
 
+    def test_bulk_top_up_starts_a_due_period_once_and_respects_manual_pauses(self):
+        due = dict(reset_day=1, last_reset='2000-01', used_down=20 << 30, extra_gb=4, enabled=0)
+        out = mk('out', 10, disabled_reason='quota', **due)['id']
+        paused = mk('paused', 10, disabled_reason='manual', **due)['id']
+        r = self.post('users-bulk', {'action': 'add_extra', 'ids': [out, paused, out], 'value': 2.5})
+        self.assertEqual(r['done'], 2)
+        for uid, enabled, reason in ((out, 1, ''), (paused, 0, 'manual')):
+            u = db.user(uid)
+            self.assertEqual((u['used_down'], u['extra_gb'], u['enabled'], u['disabled_reason']),
+                             (0, 2.5, enabled, reason))
+        self.post('users-bulk', {'action': 'add_extra', 'ids': [out], 'value': 1})
+        self.assertEqual(db.user(out)['extra_gb'], 3.5)
+
 
 if __name__ == '__main__':
     unittest.main()

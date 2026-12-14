@@ -564,12 +564,14 @@ def top_up(u, gb):
     Call it inside a transaction; returns True when the account had a quota to add to (unlimited stays so)."""
     if not u['quota_gb']:
         return False
+    now = time.time()
+    if u['reset_day']:
+        db.advance_period(u, now)
     db.update_user(u['id'], extra_gb=extra(u) + gb)
     if u['disabled_reason'] == 'quota' or u['throttled']:
         # Switch it back on (or back to full speed) only if the new quota really covers what was used;
         # otherwise the next enforce pass would pause it again and tell the owner a second time.
         fresh = db.user(u['id'])
-        now = time.time()
         quota = effective_quota(fresh, None, now)
         expired = bool(fresh['expire_at']) and fresh['expire_at'] <= now
         if not expired and fresh['used_up'] + fresh['used_down'] < quota * (1 << 30):
