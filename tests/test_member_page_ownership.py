@@ -26,7 +26,8 @@ let KT = {net:'network failed',failed:'failed',copied:'Copied · ',manual:'Copy 
 const navigator = {language:'en',userAgent:'',clipboard:{writeText(text) {copied.push(text);return clipboardWait ? clipboardWait.promise : Promise.resolve();}}};
 const textOf = n => n == null ? '' : typeof n !== 'object' ? String(n) : (n.textContent || '') + (n.children || []).map(textOf).join('');
 const h = (tag, attrs, ...children) => {
-  const node = {tag,attrs:attrs || {},children:children.flat().filter(x=>x!=null && x!==false),value:attrs?.value || '',
+  const node = {tag,attrs:attrs || {},children:children.flat().filter(x=>x!=null && x!==false),
+    value:attrs?.value ?? (tag==='textarea' ? children.join('') : ''),
     focus() {},replaceChildren(...kids) {this.children=kids.flat();},append(...kids) {this.children.push(...kids);}};
   for (const [key,value] of Object.entries(attrs || {})) if (key.startsWith('on')) node[key]=value;
   node.firstChild=node.children[0]; nodes.push(node); return node;
@@ -184,6 +185,37 @@ answer(pending.length-1,{routing:{lists:{block:['first.example'],direct:['new.ex
 await last;
 assert.equal(notices.at(-1)[0],t('rt_saved'));
 assert.deepEqual(M.me.routing.lists.direct,['new.example']);
+''')
+
+    def test_invite_refresh_preserves_only_edited_rules_for_the_same_member(self):
+        self.run_js(r'''
+M.hello.invites=true;
+const data=(name,proxy)=>({...member(name),routing:{switches:{},max:100,
+  lists:{block:['old.example'],direct:[],proxy:[proxy]}}});
+const show=async name=>{const ready=renderHome();answer(pending.length-1,data(name,'remote.example'));await ready;};
+const inputs=()=>nodes.filter(n=>n.tag==='textarea').slice(-3);
+const edit=(field,text)=>{field.value=text;field.oninput?.();};
+await show('member');
+const [block,direct]=inputs();
+edit(block,'');edit(direct,'draft.example');
+const making=findButton(t('make')).onclick();
+answer(pending.length-1,{code:'EXAMPLE'});await flush();
+assert.equal(pending.at(-1).url,'api/me');
+edit(direct,'latest.example');
+answer(pending.length-1,data('member','new.example'));await making;
+assert.deepEqual(inputs().map(n=>n.value),['','latest.example','new.example']);
+const hint=()=>[...nodes].reverse().find(n=>n.attrs.role==='status' && textOf(n)===t('rt_unsaved'));
+assert.equal(hint().hidden,false);
+const saving=findButton(t('rt_save')).onclick();
+answer(pending.length-1,{routing:{lists:{block:[],direct:['latest.example'],proxy:['new.example']}}});
+await saving;assert.equal(hint().hidden,true);
+await show('member');
+assert.deepEqual(inputs().map(n=>n.value),['old.example','','remote.example']);
+edit(inputs()[1],'private.example');
+await show('another');
+assert.equal(inputs()[1].value,'');
+edit(inputs()[1],'discard.example');renderLogin();await show('another');
+assert.equal(inputs()[1].value,'');
 ''')
 
     def test_late_invite_cannot_copy_or_refresh_a_new_account(self):

@@ -48,6 +48,7 @@ const T = {
     rt: '我的分流', rt_tip: '按自己的网络和习惯调整分流，只影响你自己的订阅。选「跟随管理员」时用管理员的设置。改完后，vps2vpn 客户端会自动更新；其他 App 在下次更新订阅时生效（也可以在 App 里手动更新）。',
     rt_follow: '跟随管理员', rt_on: '开', rt_off: '关', rt_saved: '已保存，App 更新订阅后生效',
     rt_pending: '上次提交已保存。你又修改了规则，请再次点击「保存规则」。',
+    rt_unsaved: '有未保存的规则',
     rt_tcp_first: 'TCP 优先：先用 Reality，再用 Hysteria 2 / TUIC（UDP 常被限速的网络，如部分校园网、公司网）', rt_block_ads: '屏蔽广告',
     rt_ai_group: '单独的「AI 服务」分组（ChatGPT、Claude、Gemini 等）', rt_sub_compact: '有多台服务器时，「节点选择」只列出各台服务器（列表更短）',
     rt_sub_flags: '服务器名前加国旗', rt_auto_all_rates: '低倍率服务器都无法连接时，「自动选择」也可以换到高倍率服务器（会多扣流量）',
@@ -100,6 +101,7 @@ const T = {
     rt: 'My routing', rt_tip: 'Adjust routing to your own network and habits; only your own subscription changes. "Admin\u2019s choice" uses the admin\u2019s setting. The vps2vpn app picks a change up by itself; other apps at their next subscription update (or update it by hand in the app).',
     rt_follow: 'Admin\u2019s choice', rt_on: 'On', rt_off: 'Off', rt_saved: 'Saved; it applies once the app updates the subscription',
     rt_pending: 'Your earlier changes were saved. Save again to include your latest edits.',
+    rt_unsaved: 'Unsaved rule changes',
     rt_tcp_first: 'TCP first: Reality before Hysteria 2 / TUIC (for networks that slow UDP down, such as some campus or office networks)', rt_block_ads: 'Block ads',
     rt_ai_group: 'Separate "AI" group (ChatGPT, Claude, Gemini…)', rt_sub_compact: 'With several servers, "Proxy" lists the servers only (a shorter list)',
     rt_sub_flags: 'Country flag in front of server names', rt_auto_all_rates: '"Auto" may also move to a server with a higher rate when every cheaper one is down (uses more quota)',
@@ -115,7 +117,7 @@ const tn = (k, n) => (n === 1 && T[L] && T[L][k + '_1']) || t(k);
 const GB = 1073741824;
 // an empty number box is sent as null, not Number('') === 0: the server then asks for a number
 const numOrNull = v => (v === '' ? null : Number(v));
-const M = {hello: null, me: null, viewSeq: 0, sessionSeq: 0};
+const M = {hello: null, me: null, viewSeq: 0, sessionSeq: 0, routingDraft: {}};
 // A session generation also changes when the same account signs in again (A -> B -> A).
 // Link rotation may finish after an ordinary home refresh, but never after leaving its session.
 const memberOwner = (page = true) => {
@@ -231,6 +233,7 @@ function renderLogin(code) {
   const view = ++M.viewSeq;
   ++M.sessionSeq;
   M.me = null;
+  M.routingDraft = {};
   const reg = code !== undefined;
   const f = {name: h('input', {type: 'text', autocomplete: 'username', required: true, maxlength: '32'}),
     pw: h('input', {type: 'password', autocomplete: reg ? 'new-password' : 'current-password', required: true}),
@@ -265,6 +268,7 @@ async function renderHome() {
   try {
     const data = await api('me');
     if (view !== M.viewSeq) return;
+    if (!data.routing || !data.sub_url || data.sub_url !== M.me?.sub_url || data.name !== M.me?.name) M.routingDraft = {};
     M.me = data;
   } catch (e) { if (view === M.viewSeq && e.message !== 'login') failPage(e.message, renderHome); return; }
   const me = M.me, used = me.used_up + me.used_down, q = me.quota_gb ? Math.max(0, (me.quota_eff || 0) * GB) : null;   // null = unlimited; 0 = a capped plan that shared everything
@@ -510,8 +514,24 @@ function routingPanel() {
     }; });
     return h('div', {class: 'm-rt-row'}, h('span', null, t('rt_' + k)), seg);
   });
-  const ta = {};
-  for (const k of ['block', 'direct', 'proxy']) ta[k] = h('textarea', {rows: '3', class: 'mono', spellcheck: 'false', autocapitalize: 'off', placeholder: k === 'direct' ? 'example.com' : k === 'block' ? 'ads.example.com' : 'keyword:example'}, (r.lists[k] || []).join('\n'));
+  const ta = {}, draft = M.routingDraft;
+  const unsaved = h('span', {class: 'muted m-tip', role: 'status'}, t('rt_unsaved'));
+  const savedText = k => (r.lists[k] || []).join('\n');
+  const track = () => {
+    if (r !== M.me?.routing) return;
+    for (const k of Object.keys(ta)) {
+      if (ta[k].value === savedText(k)) delete draft[k];
+      else draft[k] = ta[k].value;
+    }
+    const pending = Object.keys(draft).length > 0;
+    unsaved.hidden = !pending;
+    return pending;
+  };
+  for (const k of ['block', 'direct', 'proxy']) {
+    ta[k] = h('textarea', {rows: '3', class: 'mono', spellcheck: 'false', autocapitalize: 'off', oninput: track,
+      placeholder: k === 'direct' ? 'example.com' : k === 'block' ? 'ads.example.com' : 'keyword:example'}, draft[k] ?? savedText(k));
+  }
+  track();
   const save = h('button', {class: 'btn primary'}, icon('check'), t('rt_save'));
   save.onclick = async () => {
     if (!owner()) return;
@@ -520,12 +540,11 @@ function routingPanel() {
       const lists = {block: ta.block.value, direct: ta.direct.value, proxy: ta.proxy.value};
       const j = await api('routing', {lists}, owner);
       if (!owner()) return;
-      let pending = false;
-      for (const k of Object.keys(ta)) {
-        if (ta[k].value === lists[k]) ta[k].value = (j.routing.lists[k] || []).join('\n');
-        else pending = true;
-      }
       r.lists = j.routing.lists;
+      for (const k of Object.keys(ta)) {
+        if (ta[k].value === lists[k]) ta[k].value = savedText(k);
+      }
+      const pending = track();
       toast(t(pending ? 'rt_pending' : 'rt_saved'));
     } catch (e) { err(e); }
     save.disabled = false;
@@ -533,7 +552,7 @@ function routingPanel() {
   return panel(t('rt'), null, null, h('div', {class: 'stack'},
     h('p', {class: 'muted m-tip'}, t('rt_tip')), h('div', {class: 'm-rt'}, ...rows),
     h('h4', {class: 'm-rt-h'}, t('rt_lists')), h('p', {class: 'muted m-tip'}, t('rt_lists_tip').replace('{n}', r.max)),
-    field(t('rt_block'), ta.block), field(t('rt_direct'), ta.direct), field(t('rt_proxy'), ta.proxy), h('div', null, save)));
+    field(t('rt_block'), ta.block), field(t('rt_direct'), ta.direct), field(t('rt_proxy'), ta.proxy), h('div', null, save, ' ', unsaved)));
 }
 
 function passwordPanel() {
