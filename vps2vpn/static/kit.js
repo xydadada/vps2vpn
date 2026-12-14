@@ -154,6 +154,26 @@ function modal({title,text,input,value,type,confirm,danger,cancel,placeholder,mu
 const confirmBox=(title,text,o)=>modal(Object.assign({title,text},o||{})).then(v=>v===true);
 async function copyText(text,label){const s=String(text??'');try{await navigator.clipboard.writeText(s);toast(KT.copied.replace(/ · $/,'')+(label?' · '+label:''));}catch{await modal({title:KT.manual,text:KT.manual_tip,input:true,value:s,multiline:s.includes('\n'),confirm:KT.ok});}}
 
+// The feedback API counts Unicode code points. Native maxlength silently cuts pasted
+// text at a UTF-16 boundary, so keep the full draft and gate the action instead.
+function feedbackLimit(area, send, max, edited) {
+  const count = h('small', {class: 'muted', style: 'display:block;text-align:end;font-variant-numeric:tabular-nums'});
+  let busy = false;
+  const update = () => {
+    const len = Array.from(area.value.trim()).length, extra = len - max;
+    const hint = extra > 0 ? (L === 'zh' ? '请删减 ' + extra + ' 个字' : 'Remove ' + extra + (extra === 1 ? ' character' : ' characters')) : '';
+    count.textContent = (hint ? hint + ' · ' : '') + len + ' / ' + max;
+    count.className = extra > 0 ? 'alert bad' : 'muted';
+    area.ariaInvalid = String(extra > 0);
+    area.ariaDescription = count.textContent;
+    send.disabled = busy || !len || extra > 0;
+    return !send.disabled;
+  };
+  area.oninput = () => { update(); if (edited) edited(area.value); };
+  update();
+  return {count, update, setBusy(value) { busy = value; update(); }};
+}
+
 /* ---------- animation loop ---------- */
 const Ticker={items:new Set(),running:false,
  add(o){this.items.add(o);this.start();return o;},remove(o){this.items.delete(o);},

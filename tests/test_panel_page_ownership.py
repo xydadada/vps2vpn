@@ -21,7 +21,7 @@ DRAW = {
 }
 CALLBACKS = {
     'users': (section('async function bulk(', 'function usageBar('), "bulk('disable')"),
-    'members': (section('  const fbAct =', '  const fbDetail ='), "fbAct({id:1},'done')"),
+    'feedback': ('const drafts=new Map();\n' + section('  let writes =', '  const fbDetail ='), "fbAct({id:1},'done')"),
     'servers': ('const add={},code={value:"REDACTED"},name={value:"REDACTED"};\n' +
                 section('  add.onclick =', '  const act = async (btn, id,'), 'add.onclick()'),
     'monitor': ('const scan={};\n' + section('  scan.onclick =', '  const sep ='), 'scan.onclick()'),
@@ -35,7 +35,7 @@ def scope(page):
     if page == 'users':
         return ''
     name = 'draw' + page.title()
-    start = SOURCE.index('function ' + name + '() {')
+    start = SOURCE.index('function ' + name + '(')
     end = SOURCE.index('  const d =' if page == 'system' else '  const s =', start)
     return SOURCE[SOURCE.index('\n', start) + 1:end]
 
@@ -89,6 +89,34 @@ process.stdout.write('done');
 '''
                         before = '' if stage == 'mutation' else 'pending[0].resolve({done:1});await settle();assert.equal(loads,1);'
                         self.run_js(self.callback_script(page, script.replace('BEFORE', before).replace('TRANSITION', transition)))
+
+    def test_reply_success_only_clears_its_own_unchanged_draft(self):
+        self.run_js(self.callback_script('feedback', '''
+const row={id:1}, other={id:2};
+drafts.set(1,'first');drafts.set(2,'other');
+const a=fbAct(row,'answer',{answer:'first'});
+await fbAct(row,'answer',{answer:'first'});
+assert.equal(pending.length,1);
+const b=fbAct(other,'answer',{answer:'other'});
+drafts.set(1,'newer');
+pending[0].resolve({});await settle();pending.at(-1).resolve({});await a;
+assert.equal(drawings,0,'another reply is still in flight');
+pending[1].resolve({});await settle();pending.at(-1).resolve({});await b;
+assert.equal(drawings,1);assert.equal(drafts.get(1),'newer');assert.ok(!drafts.has(2));
+process.stdout.write('done');
+'''))
+
+    def test_failed_reply_is_editable_and_can_be_retried(self):
+        self.run_js(self.callback_script('feedback', '''
+const row={id:1};drafts.set(1,'draft');
+const a=fbAct(row,'answer',{answer:'draft'});
+pending[0].reject(Error('offline'));await a;
+assert.equal(drawings,0);assert.equal(errors.length,1);assert.equal(drafts.get(1),'draft');
+const b=fbAct(row,'answer',{answer:'draft'});
+assert.equal(pending.length,2);pending[1].resolve({});await settle();
+pending.at(-1).resolve({});await b;
+assert.equal(drawings,1);assert.equal(drafts.size,0);process.stdout.write('done');
+'''))
 
     def test_current_mutations_still_refresh(self):
         for page in CALLBACKS:

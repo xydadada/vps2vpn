@@ -119,6 +119,7 @@ const T = {
     client_feedback: '允许会员发反馈（vps2vpn 客户端带诊断和日志；会员中心网页只能写文字）',
     fb: '用户反馈', fb_tip: '会员在 vps2vpn 客户端里点击「反馈」，或在会员中心写几句话，就会出现在这里。日志和 IP 地址在发送前和保存前都已打码。保留 30 天，不进入备份。',
     fb_none: '还没有反馈。', fb_open: '待处理', fb_done: '已处理', fb_view: '详情', fb_hide: '收起', fb_answer: '回复并标为已处理', fb_answer_ph: '回复会员（会显示在该用户的客户端和会员中心里，最多 500 字）',
+    fb_resume: '继续回复', fb_kept: '已回复。新输入的内容还没发送，选择「继续回复」可查看。',
     fb_mark: '标为已处理', fb_reopen: '改回待处理', fb_del: '删除', fb_del_q: '删除这条反馈？', fb_diag: '诊断结果', fb_log: '日志', fb_copy: '复制日志', fb_replied: '已回复：',
     client_found: (v, p) => `服务器上找到安装包：版本 ${v}（${p}），只有订阅链接有效的人能下载。`, client_none: d => `服务器上还没有安装包。放进 ${d} 即可。`, client_unsigned: n => `缺少签名文件：${n}。App 只装带签名的安装包，请把 GitHub 发布页上同名的 .sig 文件一起放进来。`,
     renew: '服务器到期提醒', renew_at: '这台 VPS 哪天到期（续费日）', renew_note: '在哪里续费（例如 AWS Lightsail）',
@@ -290,7 +291,8 @@ const T = {
     dv_none: 'No devices registered yet.', dv_revoke: 'Remove', dv_unrevoke: 'Restore', dv_revoked: 'removed', dv_seen: 'last seen',
     client_feedback: 'Members may send feedback (the vps2vpn app adds its diagnosis and log; the member center sends text only)',
     fb: 'Feedback', fb_tip: 'What members send with "Feedback" in the vps2vpn app, or write in the member center. Logs and IP addresses are redacted before sending and again before they are stored. Kept 30 days, not in backups.',
-    fb_none: 'No feedback yet.', fb_open: 'open', fb_done: 'done', fb_view: 'Details', fb_hide: 'Hide', fb_answer: 'Reply and mark done', fb_answer_ph: 'Reply to the member (shown in their app and in the member center; up to 500 characters)',
+    fb_none: 'No feedback yet.', fb_open: 'open', fb_done: 'done', fb_view: 'Details', fb_hide: 'Hide', fb_answer: 'Reply and mark done', fb_answer_ph: 'Reply to the member (shown in their app and in the member center, up to 500 characters)',
+    fb_resume: 'Resume reply', fb_kept: 'Reply sent. Choose “Resume reply” to see your unsent edits.',
     fb_mark: 'Mark done', fb_reopen: 'Reopen', fb_del: 'Delete', fb_del_q: 'Delete this feedback?', fb_diag: 'Diagnosis', fb_log: 'Log', fb_copy: 'Copy log', fb_replied: 'Replied: ',
     client_found: (v, p) => `Installers found on the server: version ${v} (${p}); only people with a valid subscription link can download them.`, client_none: d => `No installers on the server yet. Put them in ${d}.`, client_unsigned: n => `Signature missing: ${n}. The app only installs signed installers; put the matching .sig file from the GitHub release next to it.`,
     renew: 'Renewal reminder', renew_at: 'Date this VPS must be renewed', renew_note: 'Where to renew (e.g. AWS Lightsail)',
@@ -1582,26 +1584,74 @@ async function drawMembers() {
 }
 
 /* ---------------- feedback: what members send from the app or the member center ---------------- */
-async function drawFeedback() {
+// Only redraws within this visit keep drafts. A new visit or login starts empty.
+async function drawFeedback(drafts = new Map()) {
   const current = pageCurrent('feedback', true);
   if (!current()) return;
-  const redraw = () => { if (current()) return drawFeedback(); };
+  const redraw = () => { if (current()) return drawFeedback(drafts); };
   const s = S.data.settings, view = $('view');
   view.replaceChildren(h('div', {class: 'skeleton', style: 'height:200px'}));
   let fb;
   try { fb = await api('feedback'); }
   catch (e) { if (current()) { view.replaceChildren(retryBox(e.message, redraw)); err(e); } return; }
   if (!current()) return;
-  const cb = k => { const e = h('input', {type: 'checkbox', checked: !!s[k]}); e.onchange = () => saveSettings({[k]: e.checked}, redraw); return check(t(k), e); };
-  const fbAct = async (x, a, body) => { if (!current()) return; try { await api(`feedback/${x.id}/${a}`, body || {}); if (!current()) return; toast(t('saved')); await load(); if (!current()) return; updateReqBadges(); redraw(); } catch (e) { if (current()) err(e); } };
+  const cb = k => { const e = h('input', {type: 'checkbox', checked: !!s[k]}); e.onchange = () => saveSettings({[k]: e.checked}); return check(t(k), e); };
+  let writes = 0, changed = false;
+  const fbAct = async (x, a, body) => {
+    if (!current() || x.saving) return;
+    x.saving = true;
+    writes++;
+    try {
+      await api(`feedback/${x.id}/${a}`, body || {});
+      if (!current()) return;
+      changed = true;
+      if (a === 'delete' || (a === 'answer' && drafts.get(x.id) === body.answer)) drafts.delete(x.id);
+      toast(t(a === 'answer' && drafts.has(x.id) ? 'fb_kept' : 'saved'));
+      await load();
+      if (current()) updateReqBadges();
+    } catch (e) { if (current()) err(e); }
+    finally {
+      x.saving = false;
+      // Do not replace another row's editor while its request is still in flight.
+      writes--;
+      if (!writes && changed && current()) redraw();
+    }
+  };
+  const detailLabel = x => t(drafts.has(x.id) ? 'fb_resume' : 'fb_view');
   const fbDetail = async (x, box, btn) => {
-    if (!current()) return;
-    if (box.firstChild) { box.replaceChildren(); btn.textContent = t('fb_view'); return; }
+    if (!current() || btn.disabled) return;
+    if (box.firstChild) { box.replaceChildren(); btn.textContent = detailLabel(x); btn.setAttribute('aria-expanded', 'false'); return; }
+    btn.disabled = true;
     let d; try { d = await api('feedback/' + x.id); } catch (e) { if (current()) err(e); return; }
+    finally { btn.disabled = false; }
     if (!current()) return;
     btn.textContent = t('fb_hide');
+    btn.setAttribute('aria-expanded', 'true');
     const steps = (d.diagnosis && Array.isArray(d.diagnosis.steps)) ? d.diagnosis.steps : [];
-    const ans = h('textarea', {rows: '2', maxlength: '500', style: 'width:100%;resize:vertical', placeholder: t('fb_answer_ph')});
+    const ans = h('textarea', {rows: '2', style: 'width:100%;resize:vertical', placeholder: t('fb_answer_ph'), 'aria-label': t('fb_answer_ph')});
+    ans.value = drafts.get(x.id) || '';
+    const send = h('button', {class: 'btn sm primary'}, icon('check'), t('fb_answer'));
+    const mark = h('button', {class: 'btn sm'}, t(x.status === 'open' ? 'fb_mark' : 'fb_reopen'));
+    const del = h('button', {class: 'btn sm danger'}, icon('x'), t('fb_del'));
+    const limit = feedbackLimit(ans, send, 500, value => {
+      if (!current()) return;
+      if (value) drafts.set(x.id, value);
+      else drafts.delete(x.id);
+    });
+    const act = async (action, body) => {
+      if (!current() || x.saving) return;
+      limit.setBusy(true);
+      btn.disabled = mark.disabled = del.disabled = true;
+      await fbAct(x, action, body);
+      if (!current() || changed) return;
+      limit.setBusy(false);
+      btn.disabled = mark.disabled = del.disabled = false;
+    };
+    send.onclick = () => { if (limit.update()) return act('answer', {answer: ans.value}); };
+    mark.onclick = () => act(x.status === 'open' ? 'done' : 'reopen');
+    del.onclick = async () => {
+      if (await confirmBox(t('fb_del_q'), t('fb_del_tip'), {danger: true, confirm: t('fb_del')})) return act('delete');
+    };
     box.replaceChildren(h('div', {class: 'stack', style: 'gap:8px;padding:8px 0 4px'},
       d.text ? h('div', {style: 'white-space:pre-wrap;overflow-wrap:anywhere'}, d.text) : null,
       h('small', {class: 'muted', style: 'overflow-wrap:anywhere'}, Object.entries(d.client || {}).map(([k, v]) => k + ': ' + v).join(' · ')),
@@ -1611,16 +1661,13 @@ async function drawFeedback() {
       d.log ? h('details', null, h('summary', null, t('fb_log') + ' (' + Math.max(1, Math.ceil(d.log.length / 1024)) + ' KB)'),
         h('pre', {class: 'mono', style: 'white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;font-size:12px'}, d.log),
         h('button', {class: 'btn sm', onclick: () => copyText(d.log, t('fb_log'))}, icon('copy'), t('fb_copy'))) : null,
-      d.answer ? h('div', {class: 'muted'}, t('fb_replied') + d.answer) : null,
-      ans, h('div', {class: 'act-grid'},
-        h('button', {class: 'btn sm primary', onclick: () => fbAct(x, 'answer', {answer: ans.value})}, icon('check'), t('fb_answer')),
-        x.status === 'open' ? h('button', {class: 'btn sm', onclick: () => fbAct(x, 'done')}, t('fb_mark')) : h('button', {class: 'btn sm', onclick: () => fbAct(x, 'reopen')}, t('fb_reopen')),
-        h('button', {class: 'btn sm danger', onclick: async () => { if (await confirmBox(t('fb_del_q'), t('fb_del_tip'), {danger: true, confirm: t('fb_del')})) fbAct(x, 'delete'); }}, icon('x'), t('fb_del')))));
+      d.answer ? h('div', {class: 'muted', style: 'white-space:pre-wrap;overflow-wrap:anywhere'}, t('fb_replied') + d.answer) : null,
+      h('div', null, ans, limit.count), h('div', {class: 'act-grid'}, send, mark, del)));
   };
   // open ones first (newest first within each), so what still needs an answer is on top
   const items = fb.items.slice().sort((a, b) => (a.status === 'open' ? 0 : 1) - (b.status === 'open' ? 0 : 1) || b.created_at - a.created_at);
   const fbRows = items.map(x => {
-    const box = h('div'), btn = h('button', {class: 'btn sm'}, t('fb_view'));
+    const box = h('div'), btn = h('button', {class: 'btn sm', 'aria-expanded': 'false'}, detailLabel(x));
     btn.onclick = () => fbDetail(x, box, btn);
     const c = x.client || {};
     return h('div', null, h('div', {class: 'tl-row'}, h('b', null, x.name),
