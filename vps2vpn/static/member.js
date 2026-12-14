@@ -35,6 +35,8 @@ const T = {
     dv_online: '当前有 {n} 个网络地址在使用这个账号', dv_online_1: '当前有 1 个网络地址在使用这个账号', dv_limit: '（最多 {m} 个）', dv_revoke_t: '移除这台设备？', dv_revoke_q: '移除「{d}」？该设备下次联网时会断开，并提示已被你移除。之后可以随时点击「恢复」让它重新连接。',
     fb: '反馈问题', fb_tip: '无法连接、速度慢、某个网站打不开，都可以在这里告诉管理员。使用 vps2vpn 客户端时，在客户端的「反馈问题」中发送，可以自动附上诊断结果，便于排查。',
     fb_ph: '例如：下午 3 点起 YouTube 无法打开', fb_send: '发送', fb_sent: '已发送，管理员回复后会显示在这里', fb_none: '暂无反馈。',
+    list_loading: '正在加载…', list_failed: '列表加载失败', fb_read: '标为已读', fb_refresh: '刷新反馈',
+    fb_kept: '已发送。新输入的内容已保留，尚未发送。', fb_seen_failed: '未能更新已读状态',
     fb_open: '待处理', fb_done: '已处理', fb_reply: '管理员回复：', fb_new: '有新回复',
     node_maint: '{g} 维护中', node_cong: '{g} 较拥堵，建议先使用其他节点', node_until: '（预计 {t} 恢复）',
     notice: '管理员公告', paused_quota: '本期流量已用完，账号已暂停。', q_ask: '可以在下方「申请增加流量」。', q_wait: '{date}重置后会自动恢复。', q_admin: '这个账号不会自动重置，请联系管理员。',
@@ -86,6 +88,8 @@ const T = {
     dv_online: '{n} IP addresses are using this account now', dv_online_1: '1 IP address is using this account now', dv_limit: ' (limit {m})', dv_revoke_t: 'Remove this device?', dv_revoke_q: 'Remove “{d}”? It disconnects the next time it\'s online and shows that you removed it. You can restore it at any time.',
     fb: 'Feedback', fb_tip: 'Cannot connect, slow, a site will not open: tell the admin here. In the vps2vpn app, "Feedback" also attaches its diagnosis, which makes the problem easier to find.',
     fb_ph: 'For example: YouTube stopped working at 3 pm', fb_send: 'Send', fb_sent: 'Sent. The admin\'s reply will show here', fb_none: 'Nothing sent yet.',
+    list_loading: 'Loading…', list_failed: 'Could not load the list', fb_read: 'Mark as read', fb_refresh: 'Refresh feedback',
+    fb_kept: 'Sent. Your newer edits are still in the box and have not been sent.', fb_seen_failed: 'Could not mark replies as read',
     fb_open: 'Open', fb_done: 'Done', fb_reply: 'Reply: ', fb_new: 'new reply',
     node_maint: '{g}: down for maintenance', node_cong: '{g} is congested; another node may be faster', node_until: ' (expected back at {t})',
     notice: 'Notice from the admin', paused_quota: 'This period\u2019s quota is used up, so the account is paused. ', q_ask: 'You can ask for more below. ', q_wait: 'It resumes by itself after the reset on {date}.', q_admin: 'This account does not reset by itself; ask the admin.',
@@ -120,6 +124,7 @@ const memberOwner = (page = true) => {
   const session = M.sessionSeq, view = M.viewSeq;
   return () => session === M.sessionSeq && (!page || view === M.viewSeq);
 };
+let stopWatchingReplies = () => {};
 function requireMember(owner) {
   if (!owner()) throw Object.assign(Error('member view superseded'), {superseded: true});
 }
@@ -226,6 +231,7 @@ function frame(card) {
   }});
 }
 function renderLogin(code) {
+  stopWatchingReplies();
   const view = ++M.viewSeq;
   ++M.sessionSeq;
   M.me = null;
@@ -259,6 +265,7 @@ function renderLogin(code) {
 
 /* ---------- the dashboard ---------- */
 async function renderHome() {
+  stopWatchingReplies();
   const view = ++M.viewSeq;
   try {
     const data = await api('me');
@@ -386,51 +393,155 @@ function requestsPanel() {
     h('p', {class: 'muted m-tip'}, t(me.reset_day ? 'more_tip' : 'more_tip_nr')), h('div', {class: 'form-grid'}, field(t('add_gb'), f.gb), field(t('reason'), f.why)), h('div', null, b), list));
 }
 
+function memberList(list, owner, path, render) {
+  let generation = 0;
+  const fill = async () => {
+    if (!owner()) return;
+    const request = ++generation;
+    const current = () => owner() && request === generation;
+    list.replaceChildren(h('div', {class: 'muted m-tip', role: 'status'}, t('list_loading')));
+    try {
+      const data = await api(path, undefined, current);
+      if (current()) render(data, current);
+    } catch (e) {
+      if (!current()) return;
+      list.replaceChildren(h('div', {class: 'alert', role: 'alert'}, t('list_failed'),
+        h('button', {class: 'btn', onclick: fill}, icon('refresh'), t('retry'))));
+    }
+  };
+  return fill;
+}
+
 function devicesPanel() {
   const owner = memberOwner();
   const list = h('div', {class: 'tl'}), info = h('p', {class: 'muted m-tip'});
-  const fill = async () => {
-    let r; try { r = await api('devices', undefined, owner); } catch (e) { return; }
-    if (!owner()) return;
+  const fill = memberList(list, owner, 'devices', (r, current) => {
     // nothing to say while no address is connected (the list below still shows the app's own devices)
     info.hidden = !r.online_ips;
     info.textContent = r.online_ips ? t(r.online_ips === 1 ? 'dv_online_1' : 'dv_online').replace('{n}', r.online_ips) + (r.max_ips ? t('dv_limit').replace('{m}', r.max_ips) : '') : '';
     list.replaceChildren(...(r.devices.length ? r.devices.map(x => {
       const b = h('button', {class: 'btn sm' + (x.revoked ? '' : ' danger')}, t(x.revoked ? 'dv_unrevoke' : 'dv_revoke'));
       b.onclick = async () => {
-        if (!owner()) return;
+        if (!current() || b.disabled) return;
         if (!x.revoked && !await confirmBox(t('dv_revoke_t'), t('dv_revoke_q').replace('{d}', x.name || PLATFORM_NAMES[x.platform] || x.platform), {danger: true, confirm: t('dv_revoke')})) return;
+        if (!current()) return;
         b.disabled = true;
         try { await api(`devices/${x.device_id}/${x.revoked ? 'unrevoke' : 'revoke'}`, {}, owner); if (!owner()) return; toast(t('saved')); fill(); } catch (e) { err(e); b.disabled = false; }
       };
       return deviceRow(x, t('dv_seen'), [x.this_device ? chip('info', t('dv_this')) : null, x.revoked ? chip('bad', t('dv_revoked')) : null, b]);
     }) : [h('div', {class: 'muted m-tip'}, t('dv_none'))]));
-  };
+  });
   fill();
   return panel(t('dv'), null, null, h('div', {class: 'stack'}, h('p', {class: 'muted m-tip'}, t('dv_tip')), info, list));
 }
+function watchReplies(replies, current, badge, receipt) {
+  if (!replies.size) return;
+  let observer;
+  const visible = new Set();
+  const failed = [];
+  const send = async ids => {
+    if (!current() || !ids.length) return;
+    try {
+      const r = await api('feedback/seen', {ids}, current);
+      if (!current()) return;
+      if (!r.ok) throw Error(KT.net);
+      M.me.feedback_unread = Math.max(0, M.me.feedback_unread - r.marked);
+      badge.hidden = !M.me.feedback_unread;
+    } catch (e) {
+      if (!current()) return;
+      failed.push(...ids);
+      receipt.replaceChildren(h('span', {role: 'status'}, t('fb_seen_failed')),
+        h('button', {class: 'btn', onclick: () => {
+          if (!current()) return;
+          receipt.replaceChildren();
+          send(failed.splice(0));
+        }}, t('retry')));
+    }
+  };
+  const mark = targets => {
+    if (!current() || document.hidden) return;
+    const ids = [];
+    for (const target of targets) {
+      if (!replies.has(target)) continue;
+      ids.push(replies.get(target));
+      observer?.unobserve(target);
+      replies.delete(target);
+      visible.delete(target);
+    }
+    send(ids);
+  };
+  if (typeof IntersectionObserver === 'undefined') {
+    for (const target of replies.keys()) {
+      const b = h('button', {class: 'btn sm', onclick: () => { b.hidden = true; mark([target]); }}, t('fb_read'));
+      target.append(b);
+    }
+    return;
+  }
+  const changed = () => mark([...visible]);
+  observer = new IntersectionObserver(entries => {
+    for (const e of entries) {
+      if (e.isIntersecting && e.intersectionRatio >= 0.25) visible.add(e.target);
+      else visible.delete(e.target);
+    }
+    changed();
+  }, {threshold: 0.25});
+  for (const target of replies.keys()) observer.observe(target);
+  document.addEventListener('visibilitychange', changed);
+  stopWatchingReplies = () => {
+    observer.disconnect();
+    document.removeEventListener('visibilitychange', changed);
+    stopWatchingReplies = () => {};
+  };
+}
+
 function feedbackPanel() {
   const owner = memberOwner();
-  const ta = h('textarea', {rows: '3', maxlength: '1000', style: 'width:100%;resize:vertical', placeholder: t('fb_ph')});
+  const ta = h('textarea', {rows: '3', maxlength: '1000', style: 'width:100%;resize:vertical', placeholder: t('fb_ph'), 'aria-label': t('fb')});
   const list = h('div', {class: 'tl'}), b = h('button', {class: 'btn primary'}, icon('check'), t('fb_send'));
-  // reading the list is what marks the admin's answers as seen
-  const fill = async () => {
-    let r; try { r = await api('feedback', undefined, owner); } catch (e) { return; }
+  const receipt = h('div', {class: 'act-grid fb-receipt'}), badge = chip('info', t('fb_new'));
+  badge.hidden = !M.me.feedback_unread;
+  const load = memberList(list, owner, 'feedback?peek=1', (r, current) => {
+    const replies = new Map();
+    list.replaceChildren(...(r.items.length ? r.items.map(x => {
+      const answer = x.answer ? h('b', {style: 'overflow-wrap:anywhere;white-space:pre-wrap'}, t('fb_reply') + x.answer) : null;
+      if (answer && x.unread && x.answered_at) replies.set(answer, {id: x.id, answered_at: x.answered_at});
+      return h('div', {class: 'tl-row'},
+        h('span', {class: 'muted', style: 'overflow-wrap:anywhere'}, fmt.time(x.created_at) + (x.text ? ' · ' + x.text : '')),
+        answer, chip(x.status === 'done' ? 'ok' : 'warn', t(x.status === 'done' ? 'fb_done' : 'fb_open')));
+    }) : [h('div', {class: 'muted m-tip'}, t('fb_none'))]));
+    M.me.feedback_unread = replies.size < 10 ? replies.size : Math.max(replies.size, M.me.feedback_unread || 0);
+    badge.hidden = !M.me.feedback_unread;
+    watchReplies(replies, current, badge, receipt);
+  });
+  const fill = () => {
     if (!owner()) return;
-    list.replaceChildren(...(r.items.length ? r.items.map(x => h('div', {class: 'tl-row'},
-      h('span', {class: 'muted', style: 'overflow-wrap:anywhere'}, fmt.time(x.created_at) + (x.text ? ' · ' + x.text : '')),
-      x.answer ? h('b', {style: 'overflow-wrap:anywhere'}, t('fb_reply') + x.answer) : null,
-      chip(x.status === 'done' ? 'ok' : 'warn', t(x.status === 'done' ? 'fb_done' : 'fb_open')))) : [h('div', {class: 'muted m-tip'}, t('fb_none'))]));
+    stopWatchingReplies();
+    receipt.replaceChildren();
+    return load();
   };
+  let attempt;
   b.onclick = async () => {
-    if (!ta.value.trim()) return ta.focus();
+    if (b.disabled || !owner()) return;
+    const text = ta.value;
+    if (!text.trim()) return ta.focus();
+    if (attempt?.text !== text) attempt = {text, request_id: globalThis.crypto?.randomUUID?.()};
     b.disabled = true;
-    try { await api('feedback', {text: ta.value, client: {platform: 'web', version: 'web'}}, owner); if (!owner()) return; ta.value = ''; toast(t('fb_sent')); fill(); } catch (e) { err(e); }
-    b.disabled = false;
+    try {
+      const sent = await api('feedback', {...attempt, client: {platform: 'web', version: 'web'}}, owner);
+      if (!owner()) return;
+      if (!sent.ok || !sent.id) throw Error(KT.net);
+      attempt = null;
+      const edited = ta.value !== text;
+      if (!edited) ta.value = '';
+      toast(t(edited ? 'fb_kept' : 'fb_sent'));
+      fill();
+    } catch (e) { err(e); }
+    finally { b.disabled = false; }
   };
   fill();
-  return panel(t('fb'), null, M.me.feedback_unread ? chip('info', t('fb_new')) : null, h('div', {class: 'stack'},
-    h('p', {class: 'muted m-tip'}, t('fb_tip')), ta, h('div', null, b), list));
+  return panel(t('fb'), null, badge, h('div', {class: 'stack'},
+    h('p', {class: 'muted m-tip'}, t('fb_tip')), ta, h('div', {class: 'act-grid'}, b,
+      h('button', {class: 'btn', onclick: fill}, icon('refresh'), t('fb_refresh'))), receipt, list));
 }
 function invitesPanel() {
   const owner = memberOwner();

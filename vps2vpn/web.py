@@ -2678,10 +2678,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if len(self._raw or b'') > feedback.BODY_MAX:
             return self.json(too_large, 413)
         try:
-            fid = feedback.add(u, d, auth_guard=self._member_write_guard(u, by_link))
+            fid, created = feedback.add_once(u, d, auth_guard=self._member_write_guard(u, by_link))
         except feedback.Refused as e:
             return self.json({'error': str(e), 'code': e.code}, e.status,
                              headers={'Retry-After': str(e.retry)} if e.retry else None)
+        if not created:
+            return self.json({'ok': True, 'id': fid})
         row = feedback.admin_get(fid)
         if row is None:
             # The report was accepted; an admin deletion/prune after commit cannot make that POST fail.

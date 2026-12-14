@@ -156,12 +156,12 @@ CREATE TABLE IF NOT EXISTS feedback (
 - 订阅链接不对或已轮换：返回 404，**正文不是 JSON**（和其他会员接口一样的普通 404 页）。客户端只看状态码。
 - 429 时 `Retry-After` 是要等的秒数：2 分钟内发过就等到满 2 分钟；24 小时内已有 5 条就等到最早那条满 24 小时。
 - 数据表多了一列 `seen`：管理员回复时设为 0，会员 `GET api/feedback` 实际返回的条目变回 1；未返回的回复保持未读。读取和标记在同一事务内，期间新到的回复不会被误标为已读。`api/me` 的 `feedback_unread` 就是 `seen=0` 的条数；功能关着时 `api/me` 没有这个键。同时给 `feedback_replies`：未读回复的 `"id:answered_at"` 列表（新的在前，最多 20 个），客户端据此判断是不是来了新回复，因为只看条数分不出「读掉一条、又来一条」（客户端 #313）。
-- 管理面板：「会员」页最上面的「用户反馈」一块（不是单独一页），侧边栏「会员」的红点把待处理的反馈也算进去。管理接口：`GET api/feedback`、`GET api/feedback/<id>`、`POST api/feedback/<id>/answer`（`{"answer": "..."}`，最多 500 字）、`.../done`、`.../reopen`、`.../delete`。
+- 管理面板的「用户反馈」页单独显示待处理数量。管理接口：`GET api/feedback`、`GET api/feedback/<id>`、`POST api/feedback/<id>/answer`（`{"answer": "..."}`，最多 500 字）、`.../done`、`.../reopen`、`.../delete`。
 - Telegram 提醒用的去重键是 `fb-<账号 id>`，同一账号 1 小时最多一条。
-- 会员中心网页的反馈框只发文字，`client` 是 `{"platform": "web", "version": "web"}`。
+- 会员中心网页的反馈框只发文字，`client` 是 `{"platform": "web", "version": "web"}`。支持生成 UUID 的浏览器在本次页面内重试同一份文字时沿用原来的 `request_id`。
 - **回执（0.2.55 起，`api/me` 的 `features.feedback_receipts` 为 true 时可用）**：
-  - POST 可带 `request_id`（小写 UUID，客户端为每条反馈生成一次并保存）。同一账号再用同一个 `request_id` 发，返回第一次那条的 `{"ok": true, "id": ...}`，不再入库，也不算频率限制。用于响应丢失后的重试（#207）。
-  - `GET api/feedback?peek=1` 只读不标记已读；客户端真正显示了回复后，再 `POST api/feedback/seen`，正文 `{"ids": [123, 124]}`（最多 50 个，不是本账号的 id 会被忽略）。`api/me` 的 `features.feedback_seen_versions` 为 true 时（#329 起），客户端应改发 `{"ids": [{"id": 123, "answered_at": 1764600000}]}`（没有这个标志的面板会忽略这种写法，只能发纯 id），`answered_at` 取 peek 里那条回复的值：管理员在这期间又回复了的话，新回复保持未读（#329）。，返回 `{"ok": true, "marked": n}`。这样回复在响应丢失时不会被提前算成已读（#221）。不带 `peek` 的 GET 行为不变，旧客户端照常使用。
+  - POST 可带 `request_id`（小写 UUID，客户端为每条反馈生成一次并保存）。同一账号再用同一个 `request_id` 发，返回第一次那条的 `{"ok": true, "id": ...}`，不会重复入库或再次通知管理员，也不算频率限制。用于响应丢失后的重试（#207）。
+  - `GET api/feedback?peek=1` 只读取，每条多返回布尔值 `unread`，表示读取当时该条回复是否未读。会员中心在页面可见且对应回复进入视口后才发带版本的回执。客户端真正显示了回复后，再 `POST api/feedback/seen`，正文 `{"ids": [123, 124]}`（最多 50 个，不是本账号的 id 会被忽略）。`api/me` 的 `features.feedback_seen_versions` 为 true 时（#329 起），客户端应改发 `{"ids": [{"id": 123, "answered_at": 1764600000}]}`（没有这个标志的面板会忽略这种写法，只能发纯 id），`answered_at` 取 peek 里那条回复的值：管理员在这期间又回复了的话，新回复保持未读（#329）。返回 `{"ok": true, "marked": n}`。这样回复在响应丢失时不会被提前算成已读（#221）。不带 `peek` 的 GET 行为不变，旧客户端照常使用。
 
 例子：
 

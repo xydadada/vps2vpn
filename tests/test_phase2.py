@@ -544,6 +544,7 @@ class FeedbackOverHttps(OverHttps):
         fid = d['id']
         st, d = self.j('POST', self.fb, {'text': 'one', 'client': APP, 'request_id': rid})   # the answer was lost
         self.assertEqual((st, d['id']), (200, fid))                    # not 429, not a second row
+        self.assertEqual(len(self.sent), 1, 'a retry must not notify the admin twice')
         st, d = self.j('POST', self.fb, {'text': 'x', 'client': APP, 'request_id': 'NOT-A-UUID'})
         self.assertEqual((st, d['code']), (400, 'bad_request'))
         st, d = self.j('GET', self.me)
