@@ -146,14 +146,14 @@ function errText(m){if(typeof KT==='undefined'||KT!==KT_ZH||!m)return m;for(cons
 function xdetail(text,orig,cls){orig=orig&&orig!==text?String(orig):'';const el=h('div',{class:'xdetail'+(cls?' '+cls:''),tabindex:'0',role:'button','aria-expanded':'false',title:orig||String(text)},h('span',null,text),orig?h('span',{class:'orig'},orig):null);
  const flip=()=>{el.classList.toggle('open');el.setAttribute('aria-expanded',String(el.classList.contains('open')));};el.onclick=flip;el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();flip();}};return el;}
 function toast(text,kind){if(kind==='err')text=errText(text);let box=$('toasts');if(!box){box=h('div',{id:'toasts','aria-live':'polite'});document.body.append(box);}const t=h('div',{class:'toast'+(kind==='err'?' err':''),role:'status'},text);let tm=0,closed=false;const ms=kind==='err'?8000:4500;const close=()=>{if(closed)return;closed=true;clearTimeout(tm);t.classList.add('out');setTimeout(()=>t.remove(),200);};const arm=d=>{clearTimeout(tm);tm=setTimeout(close,d);};t.onclick=close;t.addEventListener('pointerenter',()=>clearTimeout(tm));t.addEventListener('pointerleave',()=>{if(!closed)arm(1800);});box.append(t);arm(ms);while(box.children.length>4)box.firstChild.remove();}
-function modal({title,text,input,value,type,confirm,danger,cancel,placeholder,multiline,maxlength,label,hint,min,max}){return new Promise(res=>{
+function modal({title,text,input,value,type,confirm,danger,cancel,placeholder,multiline,maxlength,label,hint,min,max,required=true}){return new Promise(res=>{
  const d=h('dialog',{class:'modal'}),f=h('form',{method:'dialog'});
  let field=null;
  if(input){
   const a={placeholder:placeholder||''};
   if(!label)a['aria-label']=placeholder||title||KT.confirm;
   if(maxlength>0)a.maxlength=String(maxlength);
-  if(type==='number')Object.assign(a,{step:'any',min:min??0.001,max,required:true});
+  if(type==='number')Object.assign(a,{step:'any',min:min??0.001,max,required});
   field=multiline?h('textarea',a):h('input',Object.assign({type:type||'text',autocomplete:'off'},a));
   field.value=value??'';
  }

@@ -94,7 +94,7 @@ const T = {
     online_now: '在线', devices: '个设备', shared_out: '分给邀请的人', extra_now: '本期临时加量（下次重置或手动清零时取消）', extra_gone: '本期临时加量也会一起取消。', invited_by: '邀请人', eff_quota: '实际可用额度', plan: '套餐', history: '每日用量', history_sub: '近 30 天',
     member_login: '会员中心登录', member_login_tip: '设置密码后，该用户可以用用户名和密码登录会员中心（查看用量、申请流量、邀请朋友）。不设密码也能通过订阅链接看到同样的页面。',
     login_on: '已设置密码', login_off: '未设置密码', set_pw: '设置 / 重置密码', clear_pw: '取消密码登录', pw_cleared: '已取消', pw_ph: '新密码（至少 8 位）', pw_first: '先在左边输入新密码（至少 8 位），再点击「设置 / 重置密码」',
-    requests: '流量申请', req_none: '没有待处理的申请。', request_reason: '申请理由', approve: '批准', reject: '拒绝', approve_gb: '本期增加的流量（GB）', approve_tip: '可修改批准数量。增加的流量在下次重置或手动清零时失效。没有重置日的账号会保留到手动清零。', answer: '回复（可选）', asked: '（申请了 {n} GB）',
+    requests: '流量申请', req_none: '没有待处理的申请。', request_reason: '申请理由', approve: '批准', reject: '拒绝', approve_gb: '本期增加的流量（GB）', approve_tip: '留空 = 按申请的数量批准。增加的流量在下次重置或手动清零时失效。没有重置日的账号会保留到手动清零。', answer: '回复（可选）', asked: '（申请了 {n} GB）',
     pending: '待处理', approved: '已批准', rejected: '已拒绝',
     invites: '邀请码', inv_tip: '管理员邀请码：自定义额度和有效期，不占用任何人的流量。会员也可以在会员中心用自己的额度生成邀请码。',
     inv_make: '生成邀请码', inv_quota: '每个账号的流量 (GB，0 = 不限)', inv_life: '账号有效期（天，0 = 永久）', inv_uses: '可使用次数', inv_valid: '邀请码几天内有效', inv_reset: '每月几号重置（0 = 不重置）',
@@ -266,7 +266,7 @@ const T = {
     online_now: 'online', devices: 'devices', devices_1: 'device', shared_out: 'Shared with invitees', extra_now: 'Top-up this period (ends at the next reset or manual reset)', extra_gone: 'The top-up for this period ends too.', invited_by: 'Invited by', eff_quota: 'Effective quota', plan: 'plan', history: 'Daily usage', history_sub: 'last 30 days',
     member_login: 'Member center sign-in', member_login_tip: 'With a password this user can sign in to the member center by name (usage, asking for more, inviting friends). Without one, their subscription link shows the same page.',
     login_on: 'password set', login_off: 'no password', set_pw: 'Set / reset password', clear_pw: 'Remove password sign-in', pw_cleared: 'Removed', pw_ph: 'New password (8+ characters)', pw_first: 'Type the new password first (8+ characters), then click "Set / reset password"',
-    requests: 'Quota requests', req_none: 'No pending requests.', request_reason: 'Reason', approve: 'Approve', reject: 'Decline', approve_gb: 'GB to add this period', approve_tip: 'You can edit this amount. Extra data expires at the next automatic or manual reset. Without a reset day it lasts until a manual reset.', answer: 'Reply (optional)', asked: ' (asked for {n} GB)',
+    requests: 'Quota requests', req_none: 'No pending requests.', request_reason: 'Reason', approve: 'Approve', reject: 'Decline', approve_gb: 'GB to add this period', approve_tip: 'Clear the field to approve the requested amount. Extra data expires at the next automatic or manual reset. Without a reset day it lasts until a manual reset.', answer: 'Reply (optional)', asked: ' (asked for {n} GB)',
     pending: 'pending', approved: 'approved', rejected: 'declined',
     invites: 'Invite codes', inv_tip: 'Admin codes: any quota and lifetime, nobody is charged. Members can also make codes from their own quota in the member center.',
     inv_make: 'Create code', inv_quota: 'Quota per account (GB, 0 = unlimited)', inv_life: 'Account lifetime (days, 0 = forever)', inv_uses: 'Uses', inv_valid: 'Code valid for (days)', inv_reset: 'Monthly reset day (0 = never)',
@@ -1535,11 +1535,16 @@ function requestActions(r, current, submit) {
     const title = t(action) + ' · ' + r.name + t('asked').replace('{n}', r.add_gb);
     const text = r.reason ? t('request_reason') + (L === 'zh' ? '：' : ': ') + r.reason : '';
     const value = await modal({title, text, input: true, confirm: t(action), ...(ok
-      ? {type: 'number', label: t('approve_gb'), hint: t('approve_tip'), min: 0.1, max: 100000, value: String(r.add_gb)}
+      ? {type: 'number', label: t('approve_gb'), hint: t('approve_tip'), min: 0.1, max: 100000, required: false, placeholder: String(r.add_gb), value: String(r.add_gb)}
       : {label: t('answer'), maxlength: 200, danger: true})});
     if (value == null || !current() || approve.disabled) return;
     approve.disabled = reject.disabled = true;
-    try { await submit(`requests/${r.id}/${action}`, ok ? {add_gb: Number(value)} : {answer: value}); }
+    let body;
+    if (ok) {
+      const gb = value;
+      body = {add_gb: numOrNull(gb.trim())};
+    } else body = {answer: value};
+    try { await submit(`requests/${r.id}/${action}`, body); }
     catch (e) { if (current()) err(e); }
     finally { approve.disabled = reject.disabled = false; }
   };

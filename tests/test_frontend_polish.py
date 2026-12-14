@@ -22,6 +22,7 @@ const assert = require('node:assert/strict');
 const h = (tag, attrs, ...kids) => ({tag, ...attrs, kids});
 const L = 'en', t = key => key === 'asked' ? ' (asked for {n} GB)' : key;
 const icon = x => x, errors = [], err = e => errors.push(e);
+const numOrNull = v => v === '' ? null : Number(v);
 let options, answer, finish, current = true;
 const modal = o => { options = o; return new Promise(resolve => { answer = resolve; }); };
 const calls = [], submit = (url, body) => {
@@ -56,6 +57,12 @@ const calls = [], submit = (url, body) => {
   answer('Later'); await Promise.resolve();
   assert.deepEqual(calls[1], ['requests/7/reject', {answer:'Later'}]);
   finish.resolve(); await decline;
+  const original = yes.onclick();
+  assert.equal(options.required, false);
+  assert.equal(options.placeholder, '30');
+  answer(''); await Promise.resolve();
+  assert.deepEqual(calls[2], ['requests/7/approve', {add_gb:null}]);
+  finish.resolve(); await original;
   process.stdout.write('done');
 })().catch(e => {console.error(e); process.exit(1);});
 '''
