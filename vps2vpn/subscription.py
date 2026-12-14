@@ -763,15 +763,21 @@ def _freeze(v):
     return (t, v)
 
 
+_SYNC_RECORDS = frozenset(('idmap', 'seen', 'settled', 'billed', 'health', 'last_ok', 'error', 'fail_count',
+                           'upgrade', 'upgrade_to', 'upgrade_at', 'version'))
+
+
 def _freeze_server_shared(x):
-    """Freeze a joined server entry without its full idmap (other accounts' ids never affect this account)."""
+    """Ignore sync bookkeeping, especially all users' traffic baselines. The caller keys this user's id separately."""
     if not isinstance(x, dict):
         return _freeze(x)
-    return (dict, tuple((k, _freeze(val)) for k, val in sorted(x.items(), key=lambda kv: str(kv[0])) if k != 'idmap'))
+    return (dict, tuple((k, _freeze(val)) for k, val in sorted(x.items(), key=lambda kv: str(kv[0]))
+                        if k not in _SYNC_RECORDS))
 
 
 _last_settings = [None]
-_SKIP_SETTINGS = frozenset(('line_reports', 'brand_logo', 'brand_seal'))
+# Removed servers only affect the refresh interval header, not the Clash form.
+_SKIP_SETTINGS = frozenset(('line_reports', 'brand_logo', 'brand_seal', 'servers_leaving'))
 
 
 def _shared_settings(sa):
