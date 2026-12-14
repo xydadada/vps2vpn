@@ -753,11 +753,22 @@ class ServerMonth(tu.Base):
             rec = jobs.server_month(db.settings(), {'rx_total': 5000, 'tx_total': 6000}, t0 + 900)
         self.assertEqual((rec['rx'], rec['tx']), (6700, 9200))
 
+    @staticmethod
+    def _proc_file(path):
+        return io.StringIO({
+            '/proc/loadavg': '0.1 0.2 0.3',
+            '/proc/meminfo': 'MemTotal: 4096 kB\nMemAvailable: 2048 kB\nMemFree: 1024 kB\n',
+            '/proc/uptime': '1234.5 5678.9',
+            '/proc/sys/net/ipv4/tcp_congestion_control': 'bbr',
+        }[path])
+
     def test_rates_use_only_interfaces_seen_both_times(self):
         samples = iter([{'eth0': [1000, 1000], 'wg0': [10 ** 9, 10 ** 9]},
                         {'eth0': [3000, 2000], 'wg1': [10 ** 9, 10 ** 9]}])
         clock = iter([100.0, 104.0])
-        with mock.patch.dict(system._last_net, clear=True), \
+        with mock.patch.object(system, 'open', self._proc_file, create=True), \
+                mock.patch.dict(system._last_net, clear=True), \
+                mock.patch.object(system, '_live_rates', []), \
                 mock.patch.object(system, 'net_counters', lambda: next(samples)), \
                 mock.patch.object(system.time, 'monotonic', lambda: next(clock)):
             system.health()
@@ -769,7 +780,9 @@ class ServerMonth(tu.Base):
         # last full window, not a burst over 0.3 s that the live chart would draw as a spike.
         samples = iter([{'eth0': [0, 0]}, {'eth0': [5000, 5000]}, {'eth0': [9000, 5300]}, {'eth0': [10000, 6000]}])
         clock = iter([100.0, 105.0, 105.3, 109.0])
-        with mock.patch.dict(system._last_net, clear=True), \
+        with mock.patch.object(system, 'open', self._proc_file, create=True), \
+                mock.patch.dict(system._last_net, clear=True), \
+                mock.patch.object(system, '_live_rates', []), \
                 mock.patch.object(system, 'net_counters', lambda: next(samples)), \
                 mock.patch.object(system.time, 'monotonic', lambda: next(clock)):
             system.health()
@@ -3003,6 +3016,8 @@ class FewerRestarts(tu.Base):
                       mock.patch.object(system, 'unit_active', lambda unit: unit in self.running),
                       mock.patch.object(system, 'port_hopping', lambda s: None),
                       mock.patch.object(system, 'doh_servers', lambda max_age=86400: []),
+                      mock.patch.object(cores.xraygrpc, 'online_users', side_effect=OSError('use the CLI fixture')),
+                      mock.patch.object(cores.xraygrpc, 'query_stats', side_effect=OSError('use the CLI fixture')),
                       mock.patch.object(cores.subprocess, 'run', run),
                       mock.patch.object(cores.shutil, 'which', lambda name: '/usr/bin/' + name),
                       mock.patch.object(cores.time, 'sleep', lambda sec: None),
