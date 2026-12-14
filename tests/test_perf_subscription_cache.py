@@ -83,6 +83,33 @@ class SubscriptionCachePerfTest(unittest.TestCase):
             subscription._cfg_ver_cache.clear()
             subscription._last_settings[0] = None
 
+    def test_sync_telemetry_does_not_rebuild_or_retain_account_snapshots(self):
+        s = _settings_with_servers({'1': 11, '2': 22})
+        u = _user_dict(1)
+        server = s['servers'][0]
+        base = 'https://example.com'
+        s['client_node_status'] = True
+        with mock.patch.object(subscription, 'clash', wraps=subscription.clash) as build, \
+                mock.patch.object(subscription, 'tls_info', return_value={'sni': 'example.com', 'pin': '', 'pem': ''}), \
+                mock.patch.object(shaper, 'active', return_value=False), \
+                mock.patch.object(cores, 'can_slow_here', return_value=False), \
+                mock.patch.object(aicheck, 'latest', return_value=None):
+            first = subscription.config_version(s, u, base)
+            for i in range(1, 6):
+                server.update(last_ok=i, health={'cpu': i}, seen={'1': [i, i], '2': [0, i]},
+                              settled=[str(i)], billed={str(i): i}, error='', fail_count=0)
+                s['servers_leaving'] = [{'id': 'old', 'seen': {'1': [0, i]}}]
+                self.assertEqual(subscription.config_version(s, u, base), first)
+            server.update(error='timeout', fail_count=1)
+            self.assertEqual(subscription.config_version(s, u, base), first)
+            self.assertEqual((build.call_count, len(subscription._cfg_ver_cache)), (1, 1))
+            for field, value in [('rate', 2), ('name', 'Renamed'), ('status', {'state': 'maintenance'}),
+                                 ('info', dict(server['info'], hy2_port=9444)), ('enabled', False)]:
+                with self.subTest(field=field):
+                    previous = subscription.config_version(s, u, base)
+                    server[field] = value
+                    self.assertNotEqual(subscription.config_version(s, u, base), previous)
+
     def test_other_users_idmap_churn_does_not_bust_cache(self):
         s1 = _settings_with_servers({'1': 11, '2': 22})
         s2 = _settings_with_servers({'1': 11, '2': 22, '3': 33})
