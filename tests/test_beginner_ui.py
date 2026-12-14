@@ -44,6 +44,8 @@ SERVER_MESSAGES = [
     ('the domain was cleared: enter this server IP as the server address', 'web.py', 'the domain was cleared'),
     ('too long for a QR code; copy the link instead', 'web.py', 'too long for a QR code'),
     ('this account has no traffic limit', 'members.py', 'this account has no traffic limit'),
+    ('This account now has unlimited data. Decline the request or set a quota and try again.', 'members.py',
+     'This account now has unlimited data.'),
     ('managed by the main server: change it there', 'web.py', 'managed by the main server'),
     ('speed limit must be 0-100000 Mbps', 'web.py', "'%s must be 0-%d Mbps'"),
     ('slow-down speed must be 0-100000 Mbps', 'web.py', "('throttle_mbps', 'slow-down speed')"),

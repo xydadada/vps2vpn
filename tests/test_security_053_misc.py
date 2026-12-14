@@ -121,11 +121,13 @@ class DecideKeepsCurrentState(tu.Base):
     def test_concurrent_unlimited_or_already_decided(self):
         uid = db.add_user('dan', 10)
         rid = members.request_more(uid, 5, 'more')
-        self._run_with_concurrent(
-            lambda: members.decide(rid, True),
-            lambda: db.update_user(uid, quota_gb=0),
-        )
+        with self.assertRaisesRegex(members.Refused, 'unlimited'):
+            self._run_with_concurrent(
+                lambda: members.decide(rid, True),
+                lambda: db.update_user(uid, quota_gb=0),
+            )
         self.assertEqual(db.user(uid)['extra_gb'], 0)
+        self.assertEqual(db.request_by_id(rid)['status'], 'pending')
         rid2 = db.add_request(uid, 5, 'dup')
         with self.assertRaises(members.Refused):
             self._run_with_concurrent(
