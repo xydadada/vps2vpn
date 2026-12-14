@@ -15,8 +15,8 @@ const T = {
     used: '已用', quota: '总额度', left: '剩余', unlimited: '不限量', expires: '到期', never: '永久', reset: '下次重置', none: '不重置',
     down: '下行', up_: '上行', status: '状态', ok: '正常', paused: '已停用', r_quota: '流量已用完', r_expired: '已到期', r_manual: '已被管理员停用', r_remote: '已被主服务器停用', r_devices: '同时在线设备过多',
     shared: '分给受邀人', invited_by: '邀请人', online: '在线', online_now: '正在使用', devices: '个设备', offline: '暂无设备在线',
-    import: '导入到 App', import_tip: '手机上直接点击按钮；电脑上复制链接，在 App 中选择「从 URL 导入」。订阅会自动更新。', copy: '复制订阅链接',
-    sr_full: '小火箭', sr_full_tip: '「小火箭」导入完整配置：节点 + 分流 + DNS。', sr_nodes: '小火箭（只导入节点）', scan: '手机扫码导入',
+    import: '导入到 App', import_tip: '选择已安装的 App 导入。也可以复制链接，在 App 中选择「从 URL 导入」。订阅会自动更新。', copy: '复制订阅链接',
+    sr_full: '小火箭', sr_full_tip: '「小火箭」导入完整配置：节点 + 分流 + DNS。', sr_nodes: '小火箭（只导入节点）', scan: '手机扫码导入', other_device: '在另一台设备上扫码', other_apps: '其他客户端', show_link: '查看订阅链接',
     apps: '装哪个 App', open_app: '在 vps2vpn 客户端中打开', get_app: '还没有安装 vps2vpn 客户端？点击此处免费下载',
     opening: 'vps2vpn 客户端打开中…浏览器询问时请点击「打开」，勾选「始终允许」后，以后会直接跳转。如果没有反应，请先下载并安装客户端，再点击上面的按钮。',
     apps_list: [['Windows', 'vps2vpn 客户端（免费，推荐），或 Clash Verge Rev、FlClash'], ['macOS', 'Clash Verge Rev 或 FlClash（免费）'], ['Android', 'FlClash 或 Hiddify（免费）'], ['iPhone / iPad', 'Shadowrocket 小火箭或 Stash（都要付费），免费的用 Karing']],
@@ -66,8 +66,8 @@ const T = {
     used: 'Used', quota: 'Quota', left: 'Left', unlimited: 'unlimited', expires: 'Expires', never: 'never', reset: 'Next reset', none: 'never',
     down: 'down', up_: 'up', status: 'Status', ok: 'Active', paused: 'Paused', r_quota: 'Quota used up', r_expired: 'Expired', r_manual: 'Paused by admin', r_remote: 'Paused by the main server', r_devices: 'Too many devices',
     shared: 'Shared with invitees', invited_by: 'Invited by', online: 'Online', online_now: 'In use now', devices: 'devices', devices_1: 'device', offline: 'No device online',
-    import: 'Import into an app', import_tip: 'On a phone, tap a button; on a computer, copy the link and choose "Import from URL" in the app. The subscription updates itself.', copy: 'Copy subscription link',
-    sr_full: 'Shadowrocket', sr_full_tip: '"Shadowrocket" imports the full config: nodes + routing + DNS.', sr_nodes: 'Shadowrocket (nodes only)', scan: 'Scan with your phone',
+    import: 'Import into an app', import_tip: 'Choose an installed app, or copy the link and choose "Import from URL" in the app. The subscription updates itself.', copy: 'Copy subscription link',
+    sr_full: 'Shadowrocket', sr_full_tip: '"Shadowrocket" imports the full config: nodes + routing + DNS.', sr_nodes: 'Shadowrocket (nodes only)', scan: 'Scan with your phone', other_device: 'Scan on another device', other_apps: 'Other apps', show_link: 'Show subscription link',
     apps: 'Which app', open_app: 'Open in the vps2vpn app', get_app: 'No vps2vpn app yet? Download it here (free)',
     opening: 'Opening the vps2vpn app… When the browser asks, click "Open" (tick "Always allow" and later links open the app directly). Nothing happened? Install the app first, then click the button above.',
     apps_list: [['Windows', 'the vps2vpn app (free, recommended), or Clash Verge Rev / FlClash'], ['macOS', 'Clash Verge Rev or FlClash (free)'], ['Android', 'FlClash or Hiddify (free)'], ['iPhone / iPad', 'Shadowrocket or Stash (both paid), or Karing (free)']],
@@ -177,6 +177,11 @@ const dateStr = v => {
 // WeChat and QQ open links in their own browser, which cannot hand clash:// etc. to an app
 const inChatApp = () => /MicroMessenger|QQ\//i.test(navigator.userAgent || '');
 const onWindows = () => /Windows/i.test(navigator.userAgent || '') && !inChatApp();
+function appDownload(client, android) {
+  const files = client?.files || {};
+  if (android) return files.android;
+  return files.windows || (!Object.keys(files).length && client?.url) || 'https://github.com/xydadada/vps2vpn-client/releases/latest';
+}
 // Opened on Windows, the page hands the subscription to the vps2vpn app by itself, once per browser and
 // subscription (the browser asks first). It is remembered only when something took the focus, the browser's
 // question or the app: with no app installed nothing happens, and the next visit tries again.
@@ -304,27 +309,42 @@ async function renderHome() {
       me.shared_gb ? stat(t('shared'), me.shared_gb + ' GB') : me.invited_by ? stat(t('invited_by'), me.invited_by) : null))));
   const days = h('div', {class: 'chart h160'});
   const im = me.import;
+  const ua = navigator.userAgent || '';
+  const android = /Android/i.test(ua);
+  const mobile = android || /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+  const showApp = im.vps2vpn && (onWindows() || (android && !inChatApp()));
+  const download = showApp && appDownload(me.client, android);
+  const qr = h('img', {class: 'qr', alt: t('scan'), src: 'api/qr'});
   // the first visit from this browser opens the app and offers to import (see autoOpenApp)
   const autoOpen = onWindows() && im.vps2vpn ? autoOpenApp(im.vps2vpn, me.sub_url) : false;
-  const importP = panel(t('import'), null, null, h('div', {class: 'm-import'},
-    h('div', null, h('p', {class: 'muted m-tip'}, t('import_tip')),
-      h('div', {class: 'creds'}, me.sub_url),
-      // on Windows the big button opens our own app and imports in one click
-      onWindows() && im.vps2vpn ? h('div', {class: 'stack', style: 'margin:10px 0 0;gap:6px'},
+  const copy = h('button', {class: showApp ? 'btn' : 'btn primary', onclick: () => copyMemberText(me.sub_url, t('copy'), owner)}, icon('copy'), t('copy'));
+  const clash = h('a', {class: 'btn', href: im.clash}, 'Clash / FlClash');
+  const others = h('div', null,
+    h('div', {class: 'import-grid'},
+      mobile ? clash : null,
+      h('a', {class: 'btn', href: im.shadowrocket_conf, title: t('sr_full_tip')}, t('sr_full')), h('a', {class: 'btn', href: im.shadowrocket}, t('sr_nodes')),
+      h('a', {class: 'btn', href: im.hiddify}, 'Hiddify'), h('a', {class: 'btn', href: im.singbox}, 'sing-box'),
+      h('a', {class: 'btn', href: im.stash}, 'Stash'), h('a', {class: 'btn', href: im.karing}, 'Karing'),
+      h('a', {class: 'btn', href: im.v2rayng}, 'v2rayNG')),
+    h('p', {class: 'muted sr-tip'}, t('sr_full_tip')));
+  const link = h('div', {class: 'creds'}, me.sub_url);
+  const importP = panel(t('import'), null, null, h('div', {class: mobile ? 'm-import m-phone' : 'm-import'},
+    h('div', null, mobile ? null : h('p', {class: 'muted m-tip'}, t('import_tip')),
+      mobile ? null : link,
+      showApp ? h('div', {class: 'stack', style: 'margin:10px 0 0;gap:6px'},
         h('a', {class: 'btn primary', href: im.vps2vpn}, icon('bolt'), t('open_app')),
         autoOpen ? h('p', {class: 'muted', role: 'status', style: 'font-size:12px;margin:0'}, t('opening')) : null,
-        h('a', {class: 'muted', style: 'font-size:12px', href: (me.client && ((me.client.files || {}).windows || me.client.url)) || 'https://github.com/xydadada/vps2vpn-client/releases/latest', target: '_blank', rel: 'noopener noreferrer'}, t('get_app'))) : null,
-      h('div', {class: 'act-grid', style: 'margin:10px 0'}, h('button', {class: onWindows() && im.vps2vpn ? 'btn' : 'btn primary', onclick: () => copyMemberText(me.sub_url, t('copy'), owner)}, icon('copy'), t('copy')),
-        h('a', {class: 'btn', href: im.clash}, 'Clash / FlClash')),
-      h('div', {class: 'import-grid'},
-        h('a', {class: 'btn', href: im.shadowrocket_conf, title: t('sr_full_tip')}, t('sr_full')), h('a', {class: 'btn', href: im.shadowrocket}, t('sr_nodes')),
-        h('a', {class: 'btn', href: im.hiddify}, 'Hiddify'), h('a', {class: 'btn', href: im.singbox}, 'sing-box'),
-        h('a', {class: 'btn', href: im.stash}, 'Stash'), h('a', {class: 'btn', href: im.karing}, 'Karing'),
-        h('a', {class: 'btn', href: im.v2rayng}, 'v2rayNG')),
-      h('p', {class: 'muted sr-tip'}, t('sr_full_tip'))),
-    h('div', {class: 'm-qr'}, h('img', {class: 'qr', alt: t('scan'), src: 'api/qr'}), h('small', {class: 'muted'}, t('scan')))));
-  const apps = panel(t('apps'), null, null, h('ul', {class: 'm-apps'}, t('apps_list').map(([a, b]) => h('li', null, h('b', null, a), h('span', null, b)))),
-    h('p', {class: 'muted m-tip'}, t('apps_tip')));
+        download ? h('a', {class: 'muted m-download', href: download, target: '_blank', rel: 'noopener noreferrer'}, t('get_app')) : null) : null,
+      mobile ? h('div', {class: 'm-actions'}, copy,
+        !inChatApp() ? h('details', null, h('summary', null, t('other_apps')), others) : null,
+        h('details', null, h('summary', null, t('show_link')), link),
+        h('details', {class: 'm-qr'}, h('summary', null, t('other_device')), qr)) :
+        [h('div', {class: 'act-grid', style: 'margin:10px 0'}, copy, clash), others]),
+    mobile ? null : h('div', {class: 'm-qr'}, qr, h('small', {class: 'muted'}, t('scan')))));
+  const choices = [h('ul', {class: 'm-apps'}, t('apps_list').map(([a, b]) => h('li', null, h('b', null, a), h('span', null, b)))),
+    h('p', {class: 'muted m-tip'}, t('apps_tip'))];
+  const apps = mobile ? h('details', {class: 'panel m-help'}, h('summary', null, t('apps')), ...choices) :
+    panel(t('apps'), null, null, ...choices);
   const blocks = [];
   if (M.hello.requests && me.quota_gb) blocks.push(requestsPanel());   // unlimited: nothing to ask for
   if (M.hello.invites) blocks.push(invitesPanel());

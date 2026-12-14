@@ -53,11 +53,38 @@ const startRotation = async () => {const p=findButton(t('rotate')).onclick();con
 (async()=>{
 '''
         result = subprocess.run(
-            ['node', '-e', prelude + clipboard + source + helpers + code +
-             '\n})().then(()=>process.stdout.write("done")).catch(e=>{console.error(e);process.exit(1);});'],
-            text=True, capture_output=True, timeout=10)
+            ['node', '-'], input=prelude + clipboard + source + helpers + code +
+            '\n})().then(()=>process.stdout.write("done")).catch(e=>{console.error(e);process.exit(1);});',
+            encoding='utf-8', capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'done', 'the async scenario must complete')
+
+    def test_android_only_offers_a_matching_download_and_waits_for_a_tap(self):
+        self.run_js(r'''
+const render = async (ua, files) => {
+  navigator.userAgent = ua;
+  nodes.length = 0;
+  const i = pending.length, ready = renderHome();
+  answer(i, {...member('a'),import:{vps2vpn:'app-link',clash:'clash-link'},client:{files,url:'installer.exe'}});
+  await ready;
+  assert.equal(autoOpenTried, false);
+  assert.ok(nodes.some(n => n.attrs.href === 'clash-link'));
+  return nodes.filter(n => n.tag === 'a').map(n => n.attrs.href).filter(Boolean);
+};
+const android = 'Linux Android 14 Mobile';
+let links = await render(android, {windows:'installer.exe'});
+assert.ok(links.includes('app-link'));
+assert.ok(!links.includes('installer.exe'));
+assert.ok(!nodes.some(n => n.tag === 'a' && textOf(n) === t('get_app')));
+assert.ok(nodes.some(n => n.tag === 'details' && !n.attrs.open && textOf(n).includes(t('other_device'))));
+links = await render(android, {android:'app.apk',windows:'installer.exe'});
+assert.ok(links.includes('app.apk') && !links.includes('installer.exe'));
+for (const ua of [android+' MicroMessenger', android+' QQ/9', 'iPhone']) {
+  links = await render(ua, {android:'app.apk'});
+  assert.ok(!links.includes('app-link') && !links.includes('app.apk'));
+  assert.ok(findButton(t('copy')));
+}
+''')
 
     def test_late_rotation_cannot_reveal_a_link_to_the_next_account(self):
         self.run_js(r'''
