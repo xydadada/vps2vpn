@@ -27,7 +27,7 @@ const T = {
     invites: '邀请朋友', invites_tip: '从你的额度中分出一部分给朋友。朋友注册后，你每月的额度会立即减去分给对方的部分，直到对方的账号到期或被删除；对方的用量只从这部分中扣除。未使用的邀请码可以随时撤销；要收回已注册用户的额度，请联系管理员。你自己至少保留 1 GB。',
     can_share: '可分出', quota_each: '每人多少 GB', uses: '可用次数', valid: '邀请码有效天数', note: '备注（可选）', make: '生成邀请码',
     no_share: '不限量账号不能分出额度；如需邀请码，请联系管理员。', share_paused: '账号停用或到期期间不能生成邀请码。', share_none: '可分出的额度不足 0.1 GB（你自己至少保留 1 GB），暂时不能生成邀请码。', inv_none: '还没有生成过邀请码。', revoke: '撤销', revoked: '已撤销', q_revoke: '撤销这个邀请码？', revoke_tip: '撤销后，{c} 不能再用来注册；已经注册的账号不受影响。', q_rotate: '更换订阅链接？',
-    st_unused: '可用', st_used: '已用完', st_revoked: '已撤销', st_expired: '已过期', st_void: '已失效：你的额度不足', reserved: '已预留给邀请码', reserved_tip: '还没人用的邀请码预留了 {gb}。这部分你自己也能用，用掉后这些邀请码会失效。', used_by: '已注册', send_link: '复制注册链接',
+    st_unused: '可用', st_used: '已用完', st_revoked: '已撤销', st_expired: '已过期', st_void: '暂不可用', reserved: '已预留给邀请码', reserved_tip: '还没人用的邀请码预留了 {gb}。这部分你自己也能用，剩余额度不足时，对应的邀请码会暂时无法使用。', used_by: '已注册', send_link: '复制注册链接',
     invitees: '你邀请的人', pw: '登录密码', pw_tip: '设置密码后，可以用用户名和密码登录会员中心，忘记订阅链接时也能登录。', pw_tip_link: '通过专属链接打开此页时，无需输入旧密码即可设置新密码（链接本身就是凭证）。', pw_set: '设置密码', pw_change: '修改密码', pw_old: '当前密码',
     saved: '已保存', member_link: '会员中心网址', link_mode: '这是你的专属页面，链接即凭证，请勿发给他人。', days: '天',
     dv: '我的设备', dv_tip: '这里列出用 vps2vpn 客户端（1.0.29 及以上）连接过的设备；其他软件的设备不在列表中，但计入「同时在线」。「移除」只对 vps2vpn 客户端有效；要让所有设备都无法连接，请使用下方的「更换订阅链接」。',
@@ -47,6 +47,7 @@ const T = {
     new_link: '新的订阅链接', new_link_tip: '旧链接已失效。请复制并保存新链接，然后在每台设备上重新导入。', copy_short: '复制', close: '关闭',
     rt: '我的分流', rt_tip: '按自己的网络和习惯调整分流，只影响你自己的订阅。选「跟随管理员」时用管理员的设置。改完后，vps2vpn 客户端会自动更新；其他 App 在下次更新订阅时生效（也可以在 App 里手动更新）。',
     rt_follow: '跟随管理员', rt_on: '开', rt_off: '关', rt_saved: '已保存，App 更新订阅后生效',
+    rt_pending: '上次提交已保存。你又修改了规则，请再次点击「保存规则」。',
     rt_tcp_first: 'TCP 优先：先用 Reality，再用 Hysteria 2 / TUIC（UDP 常被限速的网络，如部分校园网、公司网）', rt_block_ads: '屏蔽广告',
     rt_ai_group: '单独的「AI 服务」分组（ChatGPT、Claude、Gemini 等）', rt_sub_compact: '有多台服务器时，「节点选择」只列出各台服务器（列表更短）',
     rt_sub_flags: '服务器名前加国旗', rt_auto_all_rates: '低倍率服务器都无法连接时，「自动选择」也可以换到高倍率服务器（会多扣流量）',
@@ -78,7 +79,7 @@ const T = {
     invites: 'Invite friends', invites_tip: 'Share part of your quota. As soon as a friend registers, your monthly quota drops by their share until their account expires or is deleted; what they use only comes out of that share. You can revoke a code nobody has used yet; taking a share back from someone who already registered needs the admin. You always keep at least 1 GB.',
     can_share: 'You can share', quota_each: 'GB per person', uses: 'Uses', valid: 'Code valid (days)', note: 'Note (optional)', make: 'Create code',
     no_share: 'Unlimited accounts cannot share quota; ask the admin for invite codes.', share_paused: 'A paused or expired account cannot create invite codes.', share_none: 'Less than 0.1 GB left to share (you always keep at least 1 GB), so no invite code for now.', inv_none: 'No invite codes yet.', revoke: 'Revoke', revoked: 'Revoked', q_revoke: 'Revoke this invite code?', revoke_tip: '{c} can no longer be used to sign up. Accounts already created stay.', q_rotate: 'Change your subscription link?',
-    st_unused: 'Usable', st_used: 'Used up', st_revoked: 'Revoked', st_expired: 'Expired', st_void: 'Void: not enough quota left', reserved: 'Kept for invite codes', reserved_tip: 'Your unused invite codes hold {gb}. You can still use it yourself; once you do, those codes stop working.', used_by: 'Registered', send_link: 'Copy sign-up link',
+    st_unused: 'Usable', st_used: 'Used up', st_revoked: 'Revoked', st_expired: 'Expired', st_void: 'Unavailable', reserved: 'Kept for invite codes', reserved_tip: 'Your unused invite codes reserve {gb}. You can still use it yourself. Each code works while you have enough data left for its share.', used_by: 'Registered', send_link: 'Copy sign-up link',
     invitees: 'People you invited', pw: 'Password', pw_tip: 'With a password you can sign in to the member center by name (handy if you lose the link).', pw_tip_link: 'Opened from your personal link, you can set a new password without the old one (the link itself is the key).', pw_set: 'Set password', pw_change: 'Change password', pw_old: 'Current password',
     saved: 'Saved', member_link: 'Member center', link_mode: 'This is your personal page. The link is the key: do not share it.', days: 'days',
     dv: 'My devices', dv_tip: 'Devices that connected with the vps2vpn app (1.0.29 or later) are listed here; devices using other apps are not, but they count as online. "Remove" works on the vps2vpn app only; to cut off every device, use "New subscription link" below.',
@@ -98,6 +99,7 @@ const T = {
     new_link: 'Your new subscription link', new_link_tip: 'The old link no longer works. Copy and keep this one, and re-import it on every device.', copy_short: 'Copy', close: 'Close',
     rt: 'My routing', rt_tip: 'Adjust routing to your own network and habits; only your own subscription changes. "Admin\u2019s choice" uses the admin\u2019s setting. The vps2vpn app picks a change up by itself; other apps at their next subscription update (or update it by hand in the app).',
     rt_follow: 'Admin\u2019s choice', rt_on: 'On', rt_off: 'Off', rt_saved: 'Saved; it applies once the app updates the subscription',
+    rt_pending: 'Your earlier changes were saved. Save again to include your latest edits.',
     rt_tcp_first: 'TCP first: Reality before Hysteria 2 / TUIC (for networks that slow UDP down, such as some campus or office networks)', rt_block_ads: 'Block ads',
     rt_ai_group: 'Separate "AI" group (ChatGPT, Claude, Gemini…)', rt_sub_compact: 'With several servers, "Proxy" lists the servers only (a shorter list)',
     rt_sub_flags: 'Country flag in front of server names', rt_auto_all_rates: '"Auto" may also move to a server with a higher rate when every cheaper one is down (uses more quota)',
@@ -477,7 +479,7 @@ function invList() {
       h('code', {class: 'code-chip'}, i.code),
       h('span', {class: 'muted'}, i.quota_gb + ' GB · ' + i.uses + '/' + i.max_uses + (i.used_by.length ? ' · ' + t('used_by') + ' ' + i.used_by.join(', ') : '') + ' · ' + fmt.time(i.valid_until)),
       h('span', {class: 'tl-acts'}, i.void ? chip('bad', t('st_void')) : chip(i.status === 'unused' ? 'ok' : 'off', t('st_' + i.status)),
-        i.status === 'unused' && i.register_url ? h('button', {class: 'btn sm', onclick: () => copyMemberText(i.register_url, t('send_link'), owner)}, icon('link')) : null,
+        i.status === 'unused' && !i.void && i.register_url ? h('button', {class: 'btn sm', title: t('send_link'), 'aria-label': t('send_link'), onclick: () => copyMemberText(i.register_url, t('send_link'), owner)}, icon('link')) : null,
         revBtn));
   });
   const sep = L === 'zh' ? '：' : ': ', joiner = L === 'zh' ? '，' : ', ';
@@ -515,11 +517,16 @@ function routingPanel() {
     if (!owner()) return;
     save.disabled = true;
     try {
-      const j = await api('routing', {lists: {block: ta.block.value, direct: ta.direct.value, proxy: ta.proxy.value}}, owner);
+      const lists = {block: ta.block.value, direct: ta.direct.value, proxy: ta.proxy.value};
+      const j = await api('routing', {lists}, owner);
       if (!owner()) return;
-      for (const k of Object.keys(ta)) ta[k].value = (j.routing.lists[k] || []).join('\n');   // as the server cleaned them
+      let pending = false;
+      for (const k of Object.keys(ta)) {
+        if (ta[k].value === lists[k]) ta[k].value = (j.routing.lists[k] || []).join('\n');
+        else pending = true;
+      }
       r.lists = j.routing.lists;
-      toast(t('rt_saved'));
+      toast(t(pending ? 'rt_pending' : 'rt_saved'));
     } catch (e) { err(e); }
     save.disabled = false;
   };
