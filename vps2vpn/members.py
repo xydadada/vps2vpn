@@ -9,6 +9,7 @@ Two kinds of invite codes, each usable `max_uses` times before it runs out:
 """
 import collections
 import functools
+import math
 import re
 import secrets
 import threading
@@ -177,11 +178,11 @@ def _live(inv, now):
     return inv['status'] == 'unused' and inv['valid_until'] > now and inv['uses'] < inv['max_uses']
 
 
-def reserved(uid, now=None):
+def reserved(uid, now=None, *, live=None):
     """GB promised by this member's still-usable codes (quota x remaining uses)."""
-    now = time.time() if now is None else now
-    return sum(i['quota_gb'] * (i['max_uses'] - i['uses'])
-               for i in db.member_live_invites(uid, now) if i['kind'] == 'member')
+    if live is None:
+        live = db.member_live_invites(uid, now)
+    return math.fsum(i['quota_gb'] * (i['max_uses'] - i['uses']) for i in live if i['kind'] == 'member')
 
 
 def capacity(u, now=None, *, shared=None, reserved_gb=None):
@@ -198,8 +199,10 @@ def capacity(u, now=None, *, shared=None, reserved_gb=None):
     # This period's top-up (approved requests) is used first: what it covers takes nothing from the room.
     # The top-up itself is never room to share: it ends at the next reset, a share would outlive it.
     used_from_base = max(0.0, used_gb - extra(u))
-    room = u['quota_gb'] - shared - reserved_gb - used_from_base - MIN_KEEP_GB
-    return max(0.0, round(room, 3))
+    # Creation compares this amount with every promised use. Rounding to display precision can
+    # either grant more than remains or reject a valid fractional share.
+    room = math.fsum((u['quota_gb'], -shared, -reserved_gb, -used_from_base, -MIN_KEEP_GB))
+    return max(0.0, room)
 
 
 def _redeem_room(inviter, grant, now, *, shared=None):
@@ -364,13 +367,15 @@ def create_invite(kind, quota_gb, valid_days, max_uses=1, inviter=0, expire_days
         low, high = MEMBER_VALID_DAYS if by_member else ADMIN_VALID_DAYS
         grant = _num(quota_gb, 0.1, 100000, 'quota (GB)')
         times = _num(max_uses, 1, MEMBER_MAX_USES, 'uses', True)
-        room = capacity(u, now)
+        live = db.member_live_invites(inviter, now)
+        room = capacity(u, now, reserved_gb=reserved(inviter, live=live))
         if room is None:
             raise Refused('unlimited accounts cannot share quota; ask the admin for an invite code')
-        if grant * times > room + 1e-9:
-            raise Refused('not enough quota: %d x %g GB is more than the %.2f GB you can share '
+        total = grant * times
+        if total > room and not math.isclose(total, room, rel_tol=1e-15, abs_tol=1e-12):
+            raise Refused('not enough quota: %d x %.12g GB is more than the %.12g GB you can share '
                           '(you always keep at least 1 GB)' % (times, grant, room))
-        if by_member and len(db.member_live_invites(inviter, now)) >= MEMBER_PENDING_MAX:
+        if by_member and len(live) >= MEMBER_PENDING_MAX:
             raise Refused('at most %d unused codes; use or revoke one first' % MEMBER_PENDING_MAX)
         # what the inviter may use is all the invitee may use: same servers, same speed rules
         rec.update(inviter=inviter, quota_gb=grant, max_uses=times, reset_day=u['reset_day'],

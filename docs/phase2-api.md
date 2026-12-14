@@ -29,6 +29,10 @@
 - 日期用 `expire_at`、`expire_day`、`expire_after_days`、`next_reset_day`。
 - 同时返回 `config_version`、`features`、`ai` 和 `client`。开启对应功能时，另有 `nodes`、`feedback_unread` 和 `feedback_replies`。
 
+### 会员中心的邀请额度（#493）
+
+完整的 `GET api/me` 返回可分出的 `capacity` 和按剩余次数算出的 `reserved_gb`，单位为 GB。创建时使用未按显示精度舍入的余额，按每人额度乘可用次数预留，保留至少 1 GB。临时加量不能转赠。`invite_limit_reached` 表示当前已达到有效码数量上限。列表优先展示仍可撤销的有效码，再用最近的历史记录补到 20 条。
+
 ### 自签名证书时的导入链接（2026-12-06 起）
 
 没有受信任证书时订阅链接是 `http://`，订阅内容和 `x-vps2vpn-pin` 都是明文，中间人第一次就能一起换掉。所以给 vps2vpn 客户端的导入链接多带两个参数（`subscription.import_links`，面板、会员中心、明文落地页、`vps2vpn info` 都一样）：

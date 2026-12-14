@@ -52,6 +52,34 @@ class UnlimitedInviterCodes(tu.Base):
         self.assertFalse(members.void_code(admin))
 
 
+class InviteCapacity(tu.Base):
+    def test_creation_uses_available_quota_before_display_rounding(self):
+        uid = db.add_user('small', 1.0996)
+        self.assertLess(members.capacity(db.user(uid)), 0.1)
+        with self.assertRaises(members.Refused):
+            members.create_invite('member', 0.1, 7, inviter=uid, by_member=True)
+        db.update_user(uid, quota_gb=1.2004)
+        code = members.create_invite('member', 0.1002, 7, 2, inviter=uid, by_member=True)
+        self.assertAlmostEqual(members.capacity(db.user(uid)), 0)
+        members.revoke_invite(code['id'], by_member=uid)
+        self.assertAlmostEqual(members.capacity(db.user(uid)), 0.2004)
+
+    def test_one_byte_and_topups_do_not_create_an_extra_use(self):
+        uid = mk('edge', 3, used_down=1)['id']
+        with self.assertRaises(members.Refused):
+            members.create_invite('member', 1, 7, 2, inviter=uid, by_member=True)
+        db.update_user(uid, extra_gb=50)
+        with self.assertRaises(members.Refused):
+            members.create_invite('member', 1, 7, 3, inviter=uid, by_member=True)
+        code = members.create_invite('member', 0.1, 7, 20, inviter=uid, by_member=True)
+        self.assertAlmostEqual(members.reserved(uid), 2)
+        members.register(code['code'], 'guest', 'member-test-password')
+        self.assertAlmostEqual(members.reserved(uid), 1.9)
+        self.assertAlmostEqual(members.capacity(db.user(uid)), 0)
+        members.revoke_invite(code['id'], by_member=uid)
+        self.assertAlmostEqual(members.capacity(db.user(uid)), 1.9)
+
+
 class Lists(tu.Base):
     def test_a_live_admin_code_is_listed_behind_500_newer_ones(self):
         # #301

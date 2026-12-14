@@ -944,7 +944,7 @@ INVITE_COLS = ('id', 'code', 'kind', 'inviter', 'quota_gb', 'expire_days', 'rese
 REQUEST_COLS = ('id', 'user_id', 'add_gb', 'reason', 'status', 'answer', 'created_at', 'decided_at', 'asked_gb')
 
 
-def invites(inviter=None, now=None):
+def invites(inviter=None, now=None, *, limit=100):
     if inviter is None:
         # Every code that still works, then the latest 500 of the rest: a live code older than 500 used or
         # expired ones must stay listed, or the admin can neither see nor revoke it.
@@ -952,7 +952,7 @@ def invites(inviter=None, now=None):
         return [dict(r) for r in q(
             "SELECT * FROM invites WHERE status='unused' AND valid_until>? AND uses<max_uses "
             'UNION SELECT * FROM (SELECT * FROM invites ORDER BY id DESC LIMIT 500) ORDER BY id DESC', (now,))]
-    return [dict(r) for r in q('SELECT * FROM invites WHERE inviter=? ORDER BY id DESC LIMIT 100', (inviter,))]
+    return [dict(r) for r in q('SELECT * FROM invites WHERE inviter=? ORDER BY id DESC LIMIT ?', (inviter, limit))]
 
 
 def member_live_invites(inviter, now=None):
