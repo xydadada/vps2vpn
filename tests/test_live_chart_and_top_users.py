@@ -218,7 +218,7 @@ updateHome();
 assert.equal(dom.topNow.replaceCount, 1, 'Top 5 skips DOM rebuild when unchanged');
 assert.equal(S.livePts.length, 1, 'updateHome persists live points into S.livePts');
 '''
-        res = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=15)
+        res = subprocess.run(['node'], input=script, capture_output=True, encoding='utf-8', timeout=15)
         self.assertEqual(res.returncode, 0, res.stderr)
 
     @unittest.skipUnless(shutil.which('node'), 'needs Node.js')
@@ -296,7 +296,7 @@ nav._active = a2;
 assert.equal(inst.sync(false), false, 'reveal after hidden snaps directly to target');
 assert.equal(inst.st.y, 94);
 '''
-        res = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=15)
+        res = subprocess.run(['node'], input=script, capture_output=True, encoding='utf-8', timeout=15)
         self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_mobile_dock_stays_fixed_and_top_bar_fits(self):
