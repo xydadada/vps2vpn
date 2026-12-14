@@ -385,7 +385,7 @@ def warning_text(u, quota_gb=None, now=None):
         parts.append(('%d 天后到期（%s）' % (days, date), 'expires in %d day(s) on %s' % (days, date)))
     quota = u.get('quota_gb') if quota_gb is None else quota_gb
     if u.get('throttled') and u.get('throttle_mbps'):
-        mbps = u['throttle_mbps']
+        mbps = db.limit_mbps(u) if u.get('speed_mbps') else u['throttle_mbps']
         parts.append(('流量已用完，已降速到 %g Mbps' % mbps, 'quota used up, slowed down to %g Mbps' % mbps))
     elif quota and quota > 0:
         total = quota * (1 << 30)

@@ -743,16 +743,12 @@ def delete_user(uid):
         if parent and c.execute('SELECT 1 FROM users WHERE id=?', (parent,)).fetchone():
             rem = max(0.0, float(row['invite_deduct'] or 0))
             now = time.time()
-            children = c.execute('SELECT id, invite_deduct, expire_at, enabled, disabled_reason FROM users '
+            from . import members        # members imports db
+            children = c.execute('SELECT id, invited_by, invite_deduct, expire_at, enabled, disabled_reason FROM users '
                                  'WHERE invited_by=? ORDER BY id', (uid,)).fetchall()
-
-            def charged(ch):
-                # As members.deducting: what is left to hand on goes first to accounts that still count,
-                # or an expired one would take it and leave a live one charged to nobody.
-                live = not (ch['expire_at'] and ch['expire_at'] <= now)
-                return live and (bool(ch['enabled']) or ch['disabled_reason'] in ('quota', 'devices'))
+            # Hand the remaining share to accounts that still count first.
             moved = []
-            for ch in sorted(children, key=lambda ch: not charged(ch)):
+            for ch in sorted(children, key=lambda ch: not members.deducting(dict(ch), now)):
                 ded = min(max(0.0, float(ch['invite_deduct'] or 0)), rem)
                 rem = max(0.0, rem - ded)
                 if ded > 0:
@@ -762,7 +758,6 @@ def delete_user(uid):
                     c.execute('UPDATE users SET invited_by=0, invite_deduct=0 WHERE id=?', (ch['id'],))
             if moved:
                 # now carved from `parent`: they share its lifetime and reset schedule (#308)
-                from . import members        # members imports db
                 inviter = user(parent)
                 for cid in moved:
                     members.inherit_lifetime(cid, inviter)
