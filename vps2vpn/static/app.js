@@ -94,7 +94,7 @@ const T = {
     online_now: '在线', devices: '个设备', shared_out: '分给邀请的人', extra_now: '本期临时加量（下次重置或手动清零时取消）', extra_gone: '本期临时加量也会一起取消。', invited_by: '邀请人', eff_quota: '实际可用额度', plan: '套餐', history: '每日用量', history_sub: '近 30 天',
     member_login: '会员中心登录', member_login_tip: '设置密码后，该用户可以用用户名和密码登录会员中心（查看用量、申请流量、邀请朋友）。不设密码也能通过订阅链接看到同样的页面。',
     login_on: '已设置密码', login_off: '未设置密码', set_pw: '设置 / 重置密码', clear_pw: '取消密码登录', pw_cleared: '已取消', pw_ph: '新密码（至少 8 位）', pw_first: '先在左边输入新密码（至少 8 位），再点击「设置 / 重置密码」',
-    requests: '流量申请', req_none: '没有待处理的申请。', approve: '批准', reject: '拒绝', approve_gb: '批准增加多少 GB', approve_tip: '留空 = 按申请的数量批准。只加到本期：下次重置日（或手动清零流量时）自动取消；没设重置日的账号会一直保留到手动清零。想长期提高，请在用户编辑里改「流量上限」。', answer: '回复（可选）', asked: '（申请了 {n} GB）',
+    requests: '流量申请', req_none: '没有待处理的申请。', request_reason: '申请理由', approve: '批准', reject: '拒绝', approve_gb: '本期增加的流量（GB）', approve_tip: '可修改批准数量。增加的流量在下次重置或手动清零时失效。没有重置日的账号会保留到手动清零。', answer: '回复（可选）', asked: '（申请了 {n} GB）',
     pending: '待处理', approved: '已批准', rejected: '已拒绝',
     invites: '邀请码', inv_tip: '管理员邀请码：自定义额度和有效期，不占用任何人的流量。会员也可以在会员中心用自己的额度生成邀请码。',
     inv_make: '生成邀请码', inv_quota: '每个账号的流量 (GB，0 = 不限)', inv_life: '账号有效期（天，0 = 永久）', inv_uses: '可使用次数', inv_valid: '邀请码几天内有效', inv_reset: '每月几号重置（0 = 不重置）',
@@ -266,7 +266,7 @@ const T = {
     online_now: 'online', devices: 'devices', devices_1: 'device', shared_out: 'Shared with invitees', extra_now: 'Top-up this period (ends at the next reset or manual reset)', extra_gone: 'The top-up for this period ends too.', invited_by: 'Invited by', eff_quota: 'Effective quota', plan: 'plan', history: 'Daily usage', history_sub: 'last 30 days',
     member_login: 'Member center sign-in', member_login_tip: 'With a password this user can sign in to the member center by name (usage, asking for more, inviting friends). Without one, their subscription link shows the same page.',
     login_on: 'password set', login_off: 'no password', set_pw: 'Set / reset password', clear_pw: 'Remove password sign-in', pw_cleared: 'Removed', pw_ph: 'New password (8+ characters)', pw_first: 'Type the new password first (8+ characters), then click "Set / reset password"',
-    requests: 'Quota requests', req_none: 'No pending requests.', approve: 'Approve', reject: 'Decline', approve_gb: 'GB to add', approve_tip: 'Leave it empty to approve what was asked. For the current period only: it ends at the next reset day or a manual traffic reset (accounts without a reset day keep it until a manual reset). To raise the plan for good, change the quota under Edit.', answer: 'Reply (optional)', asked: ' (asked for {n} GB)',
+    requests: 'Quota requests', req_none: 'No pending requests.', request_reason: 'Reason', approve: 'Approve', reject: 'Decline', approve_gb: 'GB to add this period', approve_tip: 'You can edit this amount. Extra data expires at the next automatic or manual reset. Without a reset day it lasts until a manual reset.', answer: 'Reply (optional)', asked: ' (asked for {n} GB)',
     pending: 'pending', approved: 'approved', rejected: 'declined',
     invites: 'Invite codes', inv_tip: 'Admin codes: any quota and lifetime, nobody is charged. Members can also make codes from their own quota in the member center.',
     inv_make: 'Create code', inv_quota: 'Quota per account (GB, 0 = unlimited)', inv_life: 'Account lifetime (days, 0 = forever)', inv_uses: 'Uses', inv_valid: 'Code valid for (days)', inv_reset: 'Monthly reset day (0 = never)',
@@ -646,10 +646,10 @@ async function renderShell() {
   const top = h('header', {class: 'top'}, h('div', null, h('div', {class: 'kicker', id: 'viewKicker'}), h('h1', {id: 'viewTitle'})),
     h('div', {class: 'top-actions'}, h('span', {id: 'livePill', class: 'live-pill'}, t('live_pill')), h('span', {class: 'sync', id: 'syncInfo'}, t('synced')),
       topGh, mobTheme, mobLogout,
-      h('button', {class: 'btn', onclick: () => refresh(true)}, icon('refresh'), t('refresh')),
+      h('button', {class: 'btn top-refresh', 'aria-label': t('refresh'), title: t('refresh'), onclick: () => refresh(true)}, icon('refresh'), h('span', null, t('refresh'))),
       h('button', {class: 'btn primary', id: 'newBtn', onclick: () => editUser(null)}, icon('plus'), t('add_user'))));
   const tabbar = h('nav', {class: 'tabbar'}, VIEWS.map(v => h('button', {'data-view': v[0], onclick: () => go(v[0])}, icon(v[1]), t('tab_' + v[0]), badge(v[0]))));
-  const drawer = h('aside', {class: 'drawer', id: 'drawer', 'aria-hidden': 'true'});
+  const drawer = h('aside', {class: 'drawer', id: 'drawer', inert: true, 'aria-hidden': 'true', role: 'dialog', 'aria-modal': 'true'});
   const scrim = h('div', {class: 'scrim', id: 'scrim', onclick: closeDrawer});
   document.body.replaceChildren(h('div', {class: 'app'}, side, h('main', {class: 'main'}, top, h('div', {id: 'view'}))), tabbar, scrim, drawer);
   Theme.mount();
@@ -662,7 +662,7 @@ async function renderShell() {
     S.escBound = true;
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape' && !document.querySelector('dialog.modal[open]')) { closeDrawer(); return; }
-      if (e.key === '/' && S.view === 'users' && !document.querySelector('dialog.modal[open]') &&
+      if (e.key === '/' && !$('drawer')?.classList.contains('on') && S.view === 'users' && !document.querySelector('dialog.modal[open]') &&
           !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || '')) {
         const box = $('uSearch');
         if (box) { e.preventDefault(); box.focus(); box.select(); }
@@ -699,6 +699,7 @@ async function renderShell() {
 }
 
 function go(v, how) {
+  if (S.view !== v) window.scrollTo(0, 0);
   if (how !== 'none' && S.backPending) S.hashAfterBack = v;        // a drawer close is stepping back: set it after
   else if (how !== 'none' && location.hash !== '#' + v) {
     try { history[how === 'replace' || S.view === v ? 'replaceState' : 'pushState'](null, '', '#' + v); } catch (e) { /* sandboxed: no history */ }
@@ -1302,7 +1303,7 @@ function batchAdd() {
     } catch (er) { if (current()) err(er); save.disabled = false; }
   };
   $('drawer').replaceChildren(h('div', {class: 'dr-h'}, h('span', {class: 'ava', style: 'background:var(--accent)'}, icon('users')),
-      h('div', null, h('b', null, t('batch_add'))), h('button', {class: 'btn ghost icon', onclick: closeDrawer}, icon('x'))),
+      h('div', null, h('b', null, t('batch_add'))), h('button', {class: 'btn ghost icon', onclick: closeDrawer, title: KT.cancel}, icon('x'))),
     h('div', {class: 'dr-b'}, h('div', {class: 'dr-sec'}, form)));
   openDrawer(); setTimeout(() => f.prefix.focus(), 250);
 }
@@ -1313,14 +1314,38 @@ function drawerPush() {
   if (S.backPending) { S.pushAfterBack = true; return; }      // a close is still being undone: push after it
   try { history.pushState({drawer: 1}, '', location.hash); S.drawerHist = true; } catch (e) { /* no history */ }
 }
-function openDrawer() { drawerPush(); $('drawer').classList.add('on'); $('drawer').setAttribute('aria-hidden', 'false'); $('scrim').classList.add('on'); document.body.style.overflow = 'hidden'; }
+function openDrawer() {
+  const d = $('drawer');
+  if (!d.classList.contains('on')) S.drawerOpener = document.activeElement;
+  drawerPush();
+  d.inert = false;
+  d.classList.add('on');
+  d.setAttribute('aria-hidden', 'false');
+  d.setAttribute('aria-label', d.querySelector('.dr-h b')?.textContent || t('users'));
+  $('scrim').classList.add('on');
+  document.body.style.overflow = 'hidden';
+  d.querySelector('.dr-h button')?.focus({preventScroll: true});
+  for (const el of document.querySelectorAll('.app,.tabbar')) el.inert = true;
+}
 function closeDrawer(fromBack) {
   S.pushAfterBack = false;
   if (S.drawerHist) {
+    // Click listeners receive an Event. Only popstate has already gone back.
     S.drawerHist = false;
-    if (!fromBack) { S.backPending = true; try { history.back(); } catch (e) { S.backPending = false; } }
+    if (fromBack !== true) { S.backPending = true; try { history.back(); } catch (e) { S.backPending = false; } }
   }
-  S.drawerSeq++; const d = $('drawer'); if (!d) return; d.classList.remove('on'); d.setAttribute('aria-hidden', 'true'); $('scrim').classList.remove('on'); document.body.style.overflow = ''; }
+  S.drawerSeq++;
+  const d = $('drawer');
+  if (!d || !d.classList.contains('on')) return;
+  d.classList.remove('on');
+  $('scrim').classList.remove('on');
+  document.body.style.overflow = '';
+  for (const el of document.querySelectorAll('.app,.tabbar')) el.inert = false;
+  d.inert = true;
+  S.drawerOpener?.focus({preventScroll: true});
+  S.drawerOpener = null;
+  d.setAttribute('aria-hidden', 'true');
+}
 
 async function openUser(id, first) {
   const u = S.data.users.find(x => x.id === id); if (!u) return;
@@ -1414,10 +1439,7 @@ async function openUser(id, first) {
     if (seq !== S.drawerSeq || !reqBox.isConnected || !mine.length) return;
     reqBox.replaceChildren(h('div', {class: 'dr-sec'}, ...mine.map(x => h('div', {class: 'alert warn'}, icon('inbox'),
       h('div', {style: 'flex:1'}, t('req_from'), h('b', {class: 'num'}, '+' + x.add_gb + ' GB'), x.reason ? h('div', {class: 'muted', style: 'font-size:12.5px'}, x.reason) : null),
-      h('span', {class: 'tl-acts'}, actBtn('btn sm primary', 'check', t('approve'), b => act(b, () => api(`requests/${x.id}/approve`, {}), t('saved'))),
-        actBtn('btn sm', null, t('reject'), async b => {
-          const ans = await modal({title: t('reject') + ' · ' + u.name, input: true, placeholder: t('answer'), confirm: t('reject'), danger: true});
-          if (ans != null) await act(b, () => api(`requests/${x.id}/reject`, {answer: ans})); }))))));
+      requestActions({...x, name: u.name}, current, (path, body) => act(null, () => api(path, body)))))));
   }).catch(() => {});
   api('users/' + u.id + '/history?days=30').then(r => {
     if (seq === S.drawerSeq && histBox.isConnected) new DayBars(histBox).set(r.days.map(x => ({day: x.day, upload: x.up, download: x.down})), last30(r.today));
@@ -1496,13 +1518,36 @@ function editUser(u) {
   };
   $('drawer').replaceChildren(h('div', {class: 'dr-h'}, h('span', {class: 'ava', style: 'background:var(--accent)'}, icon(isNew ? 'plus' : 'edit')),
       h('div', null, h('b', null, isNew ? t('add_user') : u.name), h('small', null, isNew ? '' : '#' + u.id)),
-      h('button', {class: 'btn ghost icon', onclick: closeDrawer}, icon('x'))),
+      h('button', {class: 'btn ghost icon', onclick: closeDrawer, title: KT.cancel}, icon('x'))),
     h('div', {class: 'dr-b'}, h('div', {class: 'dr-sec'}, form)));
   openDrawer(); setTimeout(() => f.name.focus(), 250);
 }
 
 
 /* ---------------- members: requests, invite codes, member center ---------------- */
+// Use the same confirmation and limits in the user drawer and the request list.
+function requestActions(r, current, submit) {
+  const approve = h('button', {class: 'btn sm primary'}, icon('check'), t('approve'));
+  const reject = h('button', {class: 'btn sm'}, t('reject'));
+  const decide = async ok => {
+    if (!current() || approve.disabled) return;
+    const action = ok ? 'approve' : 'reject';
+    const title = t(action) + ' · ' + r.name + t('asked').replace('{n}', r.add_gb);
+    const text = r.reason ? t('request_reason') + (L === 'zh' ? '：' : ': ') + r.reason : '';
+    const value = await modal({title, text, input: true, confirm: t(action), ...(ok
+      ? {type: 'number', label: t('approve_gb'), hint: t('approve_tip'), min: 0.1, max: 100000, value: String(r.add_gb)}
+      : {label: t('answer'), maxlength: 200, danger: true})});
+    if (value == null || !current() || approve.disabled) return;
+    approve.disabled = reject.disabled = true;
+    try { await submit(`requests/${r.id}/${action}`, ok ? {add_gb: Number(value)} : {answer: value}); }
+    catch (e) { if (current()) err(e); }
+    finally { approve.disabled = reject.disabled = false; }
+  };
+  approve.onclick = () => decide(true);
+  reject.onclick = () => decide(false);
+  return h('span', {class: 'tl-acts request-actions'}, approve, reject);
+}
+
 async function drawMembers() {
   const current = pageCurrent('members', true);
   if (!current()) return;
@@ -1514,23 +1559,18 @@ async function drawMembers() {
   catch (e) { if (current()) { view.replaceChildren(retryBox(e.message, redraw)); err(e); } return; }
   if (!current()) return;
   const pend = req.requests.filter(r => r.status === 'pending'), done = req.requests.filter(r => r.status !== 'pending').slice(0, 10);
-  const decide = async (r, ok) => {
+  const decide = async (path, body) => {
+    await api(path, body);
     if (!current()) return;
-    let body = {};
-    if (ok) {
-      const gb = await modal({title: t('approve') + ' · ' + r.name, text: (r.reason ? r.reason + ' · ' : '') + t('approve_tip'), input: true, type: 'number', value: String(r.add_gb), confirm: t('approve')});
-      if (gb == null) return; body = {add_gb: numOrNull(gb.trim())};
-    } else {
-      const ans = await modal({title: t('reject') + ' · ' + r.name, input: true, placeholder: t('answer'), confirm: t('reject'), danger: true});
-      if (ans == null) return; body = {answer: ans};
-    }
+    toast(t('saved'));
+    await load();
     if (!current()) return;
-    try { await api(`requests/${r.id}/${ok ? 'approve' : 'reject'}`, body); if (!current()) return; toast(t('saved')); await load(); if (!current()) return; updateReqBadges(); redraw(); } catch (e) { if (current()) err(e); }
+    updateReqBadges();
+    await redraw();
   };
   const reqRows = pend.map(r => h('div', {class: 'tl-row'}, h('b', null, r.name), h('b', {class: 'num'}, '+' + r.add_gb + ' GB'),
     h('span', {class: 'muted'}, fmt.time(r.created_at) + (r.reason ? ' · ' + r.reason : '')),
-    h('span', {class: 'tl-acts'}, h('button', {class: 'btn sm primary', onclick: () => decide(r, true)}, icon('check'), t('approve')),
-      h('button', {class: 'btn sm', onclick: () => decide(r, false)}, t('reject')))));
+    requestActions(r, current, decide)));
   const histRows = done.map(r => h('div', {class: 'tl-row'}, h('b', null, r.name), h('span', {class: 'num'}, '+' + r.add_gb + ' GB' + (r.asked_gb ? t('asked').replace('{n}', r.asked_gb) : '')),
     h('span', {class: 'muted'}, fmt.time(r.decided_at) + (r.answer ? ' · ' + r.answer : '')), h('span', {class: 'tl-acts'}, chip(r.status === 'approved' ? 'ok' : 'off', t(r.status)))));
   const f = {quota: h('input', {type: 'number', min: '0', step: 'any', value: '100'}), life: h('input', {type: 'number', min: '0', value: '30'}),
@@ -1670,7 +1710,7 @@ async function drawServers() {
     h('span', {class: 'tl-acts'}, x.error ? chip('bad', t('sync_failed')) : x.enabled ? chip('ok', t('running')) : chip('off', t('off')),
       srvUpgrade(x, act),
       h('button', {class: 'btn sm', title: t('rate_set'), onclick: async e => { const b = e.currentTarget;
-        const v = await modal({title: t('rate_set') + ' · ' + x.name, text: t('rate_tip'), input: true, type: 'number', value: String(x.rate), confirm: t('save')});
+        const v = await modal({title: t('rate_set') + ' · ' + x.name, text: t('rate_tip'), input: true, type: 'number', min: 0, max: 100, value: String(x.rate), confirm: t('save')});
         if (v != null) act(b, x.id, 'save', {rate: Number(v)}); }}, '×' + x.rate),
       h('button', {class: 'btn sm', title: t('sync_now'), 'aria-label': t('sync_now'), onclick: e => act(e.currentTarget, x.id, 'sync')}, icon('refresh')),
       h('button', {class: 'btn sm', title: t(x.enabled ? 'srv_pause' : 'srv_resume'), 'aria-label': t(x.enabled ? 'srv_pause' : 'srv_resume'), onclick: e => act(e.currentTarget, x.id, 'save', {enabled: !x.enabled})}, icon(x.enabled ? 'pause' : 'play')),
