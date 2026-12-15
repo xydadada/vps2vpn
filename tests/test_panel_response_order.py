@@ -25,13 +25,14 @@ const assert = require('node:assert/strict');
 const S = {data:null, days:[], charts:{}, view:'settings', viewSeq:1,
   refreshSeq:0, refreshing:false, loadSeq:0, daysSeq:0, sysSeq:0};
 let L = 'en', redraws = 0;
-const KT = {locale:'en-US'};
+const KT = {locale:'en-US',failed:'failed'}, errText = text => text;
 const Clock = {seen() {}};
 const setLang = l => { L = l; };
 const messages = [], errors = [], t = key => key;
 const toast = text => messages.push(text), err = e => errors.push(e.message);
-const h = (tag, attrs) => ({...attrs}), check = (label, input) => input;
+const h = (tag, attrs) => ({...attrs}), check = (label, input) => Object.assign(input, {note:label[1]});
 const elements = {
+  settingsNotice:{},
   view:{querySelector:()=>null}, syncInfo:{textContent:''},
   livePill:{stale:false, classList:{
     add() {elements.livePill.stale=true;}, remove() {elements.livePill.stale=false;}
@@ -104,24 +105,31 @@ assert.equal(input.disabled, true);
 pending[1].resolve({settings:{client_devices:false}}); await first;
 assert.equal(input.checked, false);
 assert.equal(input.disabled, false);
-assert.deepEqual(errors, ['rejected']);
+assert.deepEqual(errors, []);
+assert.equal(input.note.textContent, 'rejected');
+assert.equal(input.note.className, 'setting-note failed');
+assert.equal(input.note.role, 'status');
 assert.deepEqual(messages, []);
 input.checked = true;
 const second = input.onchange();
+assert.equal(input.note.textContent, '');
 pending[2].reject(Error('response lost')); await settle();
 pending[3].resolve({settings:{client_devices:true}}); await second;
 assert.equal(input.checked, true);
 assert.equal(S.data.settings.client_devices, true);
 assert.deepEqual(changes, [true]);
-assert.deepEqual(messages, ['saved']);
+assert.deepEqual(messages, []);
+assert.equal(input.note.textContent, 'quick_saved');
+assert.equal(input.note.className, 'setting-note');
 input.checked = false;
 const third = input.onchange();
 pending[4].resolve({}); await settle();
 pending[5].reject(Error('offline')); await third;
 assert.equal(input.checked, true, 'keep the last confirmed value when neither response is usable');
 assert.equal(input.disabled, false);
-assert.equal(errors.length, 2);
-assert.deepEqual(messages, ['saved']);
+assert.equal(input.note.textContent, 'failed');
+assert.deepEqual(errors, []);
+assert.deepEqual(messages, []);
 input.checked = false;
 const fourth = input.onchange();
 pending[6].resolve({ok:true}); await fourth;
@@ -199,6 +207,7 @@ assert.equal(pending[0].body.node_name,'first');
 assert.equal(pending[0].body.reality_port,null);
 pending[0].resolve({ok:true}); await settle();
 pending[1].resolve(state('first')); await first;
+assert.equal(elements.settingsNotice.textContent, 'kept_edits');
 assert.equal(redraws,0);
 assert.equal(saveBtn.disabled,false);
 const second = saveBtn.onclick();
@@ -214,11 +223,14 @@ assert.equal(pending[4].body.reality_port,443);
 pending[4].resolve({ok:true}); await settle();
 pending[5].resolve(state('third')); await third;
 assert.equal(redraws,1);
-assert.deepEqual(messages,['kept_edits','kept_edits','saved']);
+assert.deepEqual(messages,[]);
+assert.equal(elements.settingsNotice.textContent, 'saved');
 const invalid = saveBtn.onclick();
 pending[6].resolve({}); await invalid;
 assert.equal(pending.length, 7);
-assert.equal(errors.length, 1);
+assert.equal(elements.settingsNotice.textContent, 'failed');
+assert.equal(elements.settingsNotice.className, 'setting-note failed');
+assert.deepEqual(errors, []);
 assert.equal(saveBtn.disabled, false);
 assert.equal(redraws, 1);
 ''')
@@ -246,7 +258,7 @@ assert.equal(toggle.disabled, false);
     def test_check_targets_only_applies_a_result_to_an_unchanged_field(self):
         pick = section('  pick.onclick = async () => {', '  const proto = (k, title, desc, ...grid)')
         self.run_js('''
-const current = pageCurrent('settings', true), pick = {}, pickRes = {}, target = {value:'first'};
+const current = pageCurrent('settings', true), pick = {}, pickRes = {}, target = {value:'first',oninput(){this.edited=true;}};
 ''' + pick + '''
 const checkFirst = pick.onclick();
 target.value = 'manual';
@@ -256,6 +268,7 @@ assert.deepEqual(messages,['target_kept']);
 const checkAgain = pick.onclick();
 pending[1].resolve({best:'chosen',results:[]}); await checkAgain;
 assert.equal(target.value,'chosen');
+assert.equal(target.edited,true);
 assert.equal(pick.disabled,false);
 ''')
 

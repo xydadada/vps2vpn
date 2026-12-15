@@ -44,7 +44,7 @@ const T = {
     domain: '域名（可选）', email: '邮箱（可选，证书快过期时提醒）', cert_now: '立即申请证书',
     cert_ok: '受信任证书', cert_self_s: '自签名证书', cert_self_tip: '代理连接仍然加密，但浏览器会提示不安全，订阅链接也会改用 HTTP：链接和其中的账号信息可能在传输途中被读取或篡改。建议放行 TCP 80，申请受信任证书。',
     cert_st_ok: '上次申请证书成功。', cert_st_failed: '上次申请证书失败。最常见的原因是云服务商的防火墙没有放行 TCP 80。点击查看原因。',
-    saved: '已保存，生效中…', change_pw: '修改管理员密码', old_pw: '当前密码', new_pw: '新密码',
+    unsaved: '有修改未保存', quick_saved: '已保存', saved: '已保存，生效中…', change_pw: '修改管理员密码', old_pw: '当前密码', new_pw: '新密码',
     backup: '备份与恢复', backup_tip: '每天自动备份一次（保留 14 天）。更换服务器时下载备份，在新服务器上恢复即可。',
     download_backup: '下载备份', restore: '从备份恢复', restore_ok: '已恢复', confirm_restore: '恢复会覆盖当前所有用户、邀请码和设置。', retry: '重试',
     ports: '防火墙端口', ports_tip: '需要在云服务商的防火墙 / 安全组里放行这些端口（服务器自己的防火墙已自动放行）。',
@@ -219,7 +219,7 @@ const T = {
     domain: 'Domain (optional)', email: 'E-mail (optional, expiry notices)', cert_now: 'Get certificate now',
     cert_ok: 'Trusted certificate', cert_self_s: 'Self-signed', cert_self_tip: 'Proxy connections stay encrypted, but browsers show a warning and subscription links use plain HTTP, so a link and the account details in it can be read or changed on the way. Open TCP 80 and get a trusted certificate.',
     cert_st_ok: 'The last certificate request worked.', cert_st_failed: 'The last certificate request failed, most often because TCP 80 is closed in the provider firewall. Click for the reason.',
-    saved: 'Saved, applying…', change_pw: 'Change admin password', old_pw: 'Current password', new_pw: 'New password',
+    unsaved: 'Unsaved changes', quick_saved: 'Saved', saved: 'Saved, applying…', change_pw: 'Change admin password', old_pw: 'Current password', new_pw: 'New password',
     backup: 'Backup & restore', backup_tip: 'A backup is made every day (14 kept). To move servers, download one here and restore it on the new server.',
     download_backup: 'Download backup', restore: 'Restore from backup', restore_ok: 'Restored', confirm_restore: 'Restoring replaces all current users, invite codes and settings.', retry: 'Retry',
     ports: 'Firewall ports', ports_tip: 'Open these in your cloud provider\'s firewall / security group (the server\'s own firewall is already open).',
@@ -345,7 +345,7 @@ const T = {
     q_restart: 'Restart proxy services?', restart_tip: 'Connections in use drop for a few seconds, then reconnect by themselves.', restart_ok: 'Restart',
     clear_filter: 'Clear filters', reveal: 'Show', hide_secret: 'Hide',
     quick_tip: 'These switches save automatically.', manual_tip: 'Click "Save" to apply changes to the fields below.',
-    kept_edits: 'Earlier settings saved. Your newer edits are still unsaved.', target_kept: 'Check finished. Your new address was kept.',
+    kept_edits: 'Saved. New edits are still unsaved.', target_kept: 'Check finished. Your new address was kept.',
     refresh_kept: 'Data refreshed. Your settings edits were kept.',
     gh_repo: 'GitHub repository', gh_server: 'Server', gh_client: 'Client',
     top_now: 'Active now · Top 5', top_now_sub: 'Ranked by live speed', no_active_now: 'No one online right now', dev_n: n => n === 1 ? '1 device' : `${n} devices`,
@@ -583,6 +583,12 @@ function logoField() {
       S.brand.logo ? h('button', {class: 'btn sm ghost', type: 'button', onclick: () => save('')}, t('logo_reset')) : null, file),
     h('em', null, t('logo_hint')));
 }
+function settingsNotice(text, kind = '') {
+  const note = $('settingsNotice');
+  if (!note) return;
+  note.className = 'setting-note' + (kind ? ' ' + kind : '');
+  note.textContent = text;
+}
 async function saveSettings(body, redraw) {
   const current = pageCurrent(S.view);
   if (!current()) return;
@@ -592,10 +598,13 @@ async function saveSettings(body, redraw) {
 function quickSetting(key, enabled, changed, label = key) {
   const current = pageCurrent(S.view);
   const input = h('input', {type: 'checkbox', checked: !!enabled});
+  const note = h('span', {class: 'setting-note', role: 'status'});
   let confirmed = !!enabled;
   input.onchange = async () => {
     if (!current() || input.disabled || input.checked === confirmed) return;
     const wanted = input.checked;
+    note.textContent = '';
+    note.className = 'setting-note';
     input.disabled = true;
     try {
       const result = await api('settings', {[key]: wanted});
@@ -609,7 +618,10 @@ function quickSetting(key, enabled, changed, label = key) {
       if (!current()) return;
       const actual = state?.settings?.[key];
       if (typeof actual === 'boolean') confirmed = actual;
-      if (confirmed !== wanted) err(e);
+      if (confirmed !== wanted && e.message !== 'login') {
+        note.className = 'setting-note failed';
+        note.textContent = errText(e.message);
+      }
     } finally {
       input.checked = confirmed;
       input.disabled = false;
@@ -618,11 +630,11 @@ function quickSetting(key, enabled, changed, label = key) {
     S.data.settings[key] = confirmed;
     if (S.loadingSettings) S.loadingSettings.add(key);
     if (confirmed === wanted) {
-      toast(t('saved'));
+      note.textContent = t('quick_saved');
       if (changed) changed(confirmed);
     }
   };
-  return check(t(label), input);
+  return check([t(label), note], input);
 }
 async function load() {
   const seq = ++S.loadSeq, writes = S.loadingSettings = new Set();
@@ -1928,7 +1940,10 @@ function drawSettings() {
     try {
       const r = await api('check-targets');
       if (!current()) return;
-      if (target.value === before) target.value = r.best;
+      if (target.value === before) {
+        target.value = r.best;
+        target.oninput();
+      }
       else toast(t('target_kept'));
       pickRes.textContent = r.results.map(x => `${x.host}: ${x.ok ? x.ms + ' ms ✓' : '✗'}`).join(' · ');
     }
@@ -1943,10 +1958,11 @@ function drawSettings() {
   const saveBtn = h('button', {class: 'btn primary'}, icon('check'), t('save'));
   saveBtn.onclick = async () => {
     if (!current() || saveBtn.disabled) return;
+    settingsNotice('');
     const read = el => el.type === 'checkbox' ? el.checked : el.type === 'number' ? numOrNull(el.value) : el.value;
     const body = {};
     for (const el of inputs) body[el.dataset.k] = read(el);
-    if (!body.reality_enabled && !body.hy2_enabled && !body.tuic_enabled) return toast(t('proto_one'), 'err');
+    if (!body.reality_enabled && !body.hy2_enabled && !body.tuic_enabled) return settingsNotice(t('proto_one'), 'failed');
     saveBtn.disabled = true;
     try {
       const result = await api('settings', body);
@@ -1954,11 +1970,11 @@ function drawSettings() {
       if (result?.ok !== true) throw Error(KT.failed);
       await load();
       if (!current()) return;
-      if (inputs.some(el => read(el) !== body[el.dataset.k])) return toast(t('kept_edits'));
-      toast(t('saved'));
-      if ($('view').querySelector('.quick-settings input:disabled')) return;
+      if (inputs.some(el => read(el) !== body[el.dataset.k])) return settingsNotice(t('kept_edits'), 'pending');
+      if ($('view').querySelector('.quick-settings input:disabled')) return settingsNotice(t('saved'));
       if (L !== renderedLang) await renderShell(); else redraw();
-    } catch (e) { if (current()) err(e); }
+      settingsNotice(t('saved'));
+    } catch (e) { if (current() && e.message !== 'login') settingsNotice(errText(e.message), 'failed'); }
     finally { saveBtn.disabled = false; }
   };
   $('view').replaceChildren(h('section', {class: 'page'},
@@ -1988,10 +2004,11 @@ function drawSettings() {
       S.data.cert.trusted ? null : h('div', {class: 'muted', style: 'font-size:12.5px'}, t('cert_self_tip')),
       certStatus(S.data.cert.status), h('div', null, certBtn))),
     clientPanel(s, inp),
-    h('div', {class: 'save-bar'}, saveBtn)));
+    h('div', {class: 'save-bar'}, h('span', {id: 'settingsNotice', class: 'setting-note', role: 'status'}), saveBtn)));
   const initial = inputs.map(el => el.type === 'checkbox' ? el.checked : el.value);
-  S.settingsEdited = () => saveBtn.disabled || pick.disabled || document.querySelector('.quick-settings input:disabled') ||
-    inputs.some((el, i) => (el.type === 'checkbox' ? el.checked : el.value) !== initial[i]);
+  const dirty = () => inputs.some((el, i) => (el.type === 'checkbox' ? el.checked : el.value) !== initial[i]);
+  for (const el of inputs) el.oninput = () => settingsNotice(dirty() ? t('unsaved') : '', 'pending');
+  S.settingsEdited = () => saveBtn.disabled || pick.disabled || document.querySelector('.quick-settings input:disabled') || dirty();
 }
 function clientPanel(s, inp) {
   const c = S.data.client || {}, f = c.found;
