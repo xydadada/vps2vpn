@@ -162,6 +162,9 @@ const T = {
     q_bulk_extend: n => `给 ${n} 个用户延期`, q_bulk_addgb: n => `提高 ${n} 个用户的流量上限`, q_bulk_addextra: n => `给 ${n} 个用户本期加流量`,
     b_addextra: '本期加流量', add_extra_q: '这一期多给多少 GB（到下次重置日自动取消，不改套餐；不限量的用户不受影响）', add_extra_one: '这一期多给多少 GB（到下次重置日自动取消，不改套餐）', add_extra_nr: '多给多少 GB（这个用户不按月重置，会一直保留到手动清零流量；不改套餐）',
     q_add_extra: n => `给 ${n} 本期加流量`, q_extend: n => `给 ${n} 延期`, extend_one: '往后延多少天（已经过期的从今天算起）', extended: '已延期', added: '已加上',
+    bulk_result: (changed, skipped) => `已更新 ${changed} 个用户，跳过 ${skipped} 个`,
+    skip_unlimited: '当前套餐不限量，未增加流量。', skip_no_expiry: '当前没有到期日，未延期。',
+    skip_unavailable: '此用户已删除或由主服务器管理，未修改。', skip_unchanged: '未生效，请检查输入的数值。',
     req_from: '有一条流量申请：', req_open: '待处理',
     local_accts: '这台服务器由主服务器「{m}」管理，但还有 {n} 个本机自己的账号（{names}）。它们照样能连，可主服务器看不到它们，流量也不计入主服务器。用户请在主服务器上添加。',
     local_del: '删除本机账号', q_local_del: n => `删除 ${n} 个本机账号？`, local_del_tip: '只删除这台服务器自己的账号，从主服务器同步来的不受影响。用这些账号订阅链接的设备会马上断开。',
@@ -334,6 +337,9 @@ const T = {
     q_bulk_extend: n => `Extend ${n} ${n === 1 ? 'user' : 'users'}`, q_bulk_addgb: n => `Raise the quota of ${n} ${n === 1 ? 'user' : 'users'}`, q_bulk_addextra: n => `Add data for this period to ${n} ${n === 1 ? 'user' : 'users'}`,
     b_addextra: 'Add data', add_extra_q: 'GB to add for this period only (it ends at the next reset day; the plan is unchanged; unlimited users are unchanged)', add_extra_one: 'GB to add for this period only (it ends at the next reset day; the plan is unchanged)', add_extra_nr: 'GB to add (this user has no reset day, so it stays until a manual usage reset; the plan is unchanged)',
     q_add_extra: n => `Add data for ${n}`, q_extend: n => `Extend ${n}`, extend_one: 'Days to add (an expired account counts from today)', extended: 'Extended', added: 'Added',
+    bulk_result: (changed, skipped) => `Updated ${changed} ${changed === 1 ? 'user' : 'users'}, skipped ${skipped}`,
+    skip_unlimited: 'This plan is unlimited. No data was added.', skip_no_expiry: 'There is no expiry date to extend.',
+    skip_unavailable: 'This user was deleted or is managed by the main server. Nothing changed.', skip_unchanged: 'Nothing changed. Check the amount entered.',
     req_from: 'Asks for more data: ', req_open: 'Pending',
     local_accts: 'This server is managed by the main server "{m}", but {n} accounts of its own are still here ({names}). They keep working, yet the main server neither sees nor bills them. Add users on the main server.',
     local_del: 'Delete local accounts', q_local_del: n => `Delete ${n} local ${n === 1 ? 'account' : 'accounts'}?`, local_del_tip: 'Only this server\'s own accounts are deleted; the ones synced from the main server are not touched. Devices using their links disconnect at once.',
@@ -1153,7 +1159,9 @@ async function bulk(action) {
   try {
     const r = await api('users-bulk', {ids, action, value});
     if (!current()) return;
-    toast(t('bulk_done') + ' ' + r.done);
+    if (r.skip_reason) toast(t('skip_' + r.skip_reason), 'err');
+    else if (r.skipped) toast(t('bulk_result')(r.applied, r.skipped), r.applied ? undefined : 'err');
+    else toast(t('bulk_done') + ' ' + r.done);
     if (r.still_paused) toast(t('still_n').replace('{n}', r.still_paused), 'err');
     if (action === 'delete') S.sel.clear();
     await load(); if (current()) drawUsers();
@@ -1336,7 +1344,17 @@ async function openUser(id, first) {
   const act = async (btn, fn, ok) => {
     if (!current()) return;
     if (btn) btn.disabled = true;
-    try { const r = await fn(); if (!current()) return; if (r && r.still_paused) toast(t('still_' + r.still_paused), 'err'); else toast(ok || t('saved')); await load(); if (!current()) return; closeDrawer(); if (S.view === 'users') drawUsers(); }
+    try {
+      const r = await fn();
+      if (!current()) return;
+      if (r?.skip_reason) toast(t('skip_' + r.skip_reason), 'err');
+      else if (r?.still_paused) toast(t('still_' + r.still_paused), 'err');
+      else toast(ok || t('saved'));
+      await load();
+      if (!current()) return;
+      closeDrawer();
+      if (S.view === 'users') drawUsers();
+    }
     catch (e) { if (current()) err(e); if (btn) btn.disabled = false; }
   };
   const actBtn = (cls, ic, label, onClick) => { const b = h('button', {class: cls}, ...(ic ? [icon(ic)] : []), label); b.onclick = () => onClick(b); return b; };

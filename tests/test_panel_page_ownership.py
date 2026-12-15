@@ -179,6 +179,50 @@ assert.equal(closed,0);assert.equal(drawings,0);process.stdout.write('done');
 '''.replace('INVOKE', invoke).replace('BEFORE', '' if phase == 'request' else 'pending[0]({ids:[2],id:2});await settle();assert.equal(pending.length,2);')
                     self.run_js(prelude + OWNER + '\n(async()=>{\n' + owner + callback + scenario + '\n})().catch(e=>{console.error(e);process.exit(1);});')
 
+    def test_direct_and_bulk_additions_report_skips_in_both_languages(self):
+        # The real translations exceed the Windows command-line limit. Send the script on stdin.
+        source = section('const T =', 'const PROTO =') + OWNER + CALLBACKS['users'][0]
+        action = section('  const act = async (btn, fn, ok)', '  const actBtn =')
+        script = '''
+const assert=require('node:assert/strict'), navigator={language:'en'};
+const S={view:'users',sel:new Set([1,2]),viewSeq:1,pageSeq:1,sessionSeq:1};
+const view={},$=()=>view,current=()=>true,messages=[];
+let reply,refreshes=0;
+const api=async()=>reply,modal=async()=>5,load=async()=>{refreshes++;},drawUsers=()=>{},closeDrawer=()=>{};
+const toast=(text,kind)=>messages.push([text,kind]),err=e=>{throw e;};
+''' + source + action + '''
+(async()=>{
+  for (L of ['zh','en']) {
+    const previous=refreshes;
+    for (const why of ['unlimited','no_expiry','unavailable','unchanged']) {
+      reply={done:1,applied:0,skipped:1,skip_reason:why};
+      const key='skip_'+why;
+      assert.ok(T[L][key]);
+      await act({},api,t(why==='no_expiry'?'extended':'added'));
+      assert.deepEqual(messages.pop(),[T[L][key],'err']);
+    }
+    reply={done:2,applied:1,skipped:1};
+    await bulk('add_gb');
+    assert.deepEqual(messages.pop(),[L==='zh'?'已更新 1 个用户，跳过 1 个':'Updated 1 user, skipped 1',undefined]);
+    reply={done:2,applied:0,skipped:2};
+    await bulk('extend');
+    assert.deepEqual(messages.pop(),[t('bulk_result')(0,2),'err']);
+    reply={done:1,applied:1,skipped:0};
+    await act({},api,t('added'));
+    assert.deepEqual(messages.pop(),[t('added'),undefined]);
+    reply={done:2}; // A cached page can also meet an older server.
+    await bulk('add_extra');
+    assert.deepEqual(messages.pop(),[t('bulk_done')+' 2',undefined]);
+    assert.equal(refreshes,previous+8);
+    assert.equal(messages.length,0);
+  }
+  process.stdout.write('done');
+})().catch(e=>{console.error(e);process.exit(1);});
+'''
+        result = subprocess.run(['node', '-'], input=script, encoding='utf-8', capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'done')
+
     def test_drawer_ownership_survives_an_unrelated_page_redraw(self):
         self.run_js('''
 const assert=require('node:assert/strict'),S={view:'settings',viewSeq:1,pageSeq:0,sessionSeq:1,drawerSeq:1};
