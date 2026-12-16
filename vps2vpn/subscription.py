@@ -643,18 +643,15 @@ def clash(s, u, base_url, _tls=None):
             rule_lines.append(line)
         elif kind == 'suffix':
             rule_lines.append('DOMAIN-SUFFIX,%s,%s' % (value, t))
-        elif kind == 'custom':           # one of the owner's long lists, as a rule file (rules.CUSTOM_INLINE_MAX)
-            name = rules.custom_name(value)
-            providers[name] = {'type': 'http', 'behavior': 'domain', 'format': 'text',
-                               'url': base_url + rules.custom_path(s, value, 'clash'),
-                               'path': './vps2vpn/%s.txt' % name, 'interval': 86400, 'proxy': 'DIRECT'}
-            rule_lines.append('RULE-SET,%s,%s' % (name, t))
-        elif kind == 'custom-ip':        # the same for its address blocks
-            name = rules.custom_name(value, ip=True)
-            providers[name] = {'type': 'http', 'behavior': 'ipcidr', 'format': 'text',
-                               'url': base_url + rules.custom_path(s, value, 'clash', ip=True),
-                               'path': './vps2vpn/%s.txt' % name, 'interval': 86400, 'proxy': 'DIRECT'}
-            rule_lines.append('RULE-SET,%s,%s,no-resolve' % (name, t))
+        elif kind in ('custom', 'custom-ip'):
+            ip = kind == 'custom-ip'
+            name = rules.custom_name(value, ip=ip)
+            path = rules.custom_path(s, value, 'clash', ip=ip)
+            # Mihomo reads an existing cache file before checking the URL. Keep the content digest in both.
+            providers[name] = {'type': 'http', 'behavior': 'ipcidr' if ip else 'domain', 'format': 'text',
+                               'url': base_url + path, 'path': './vps2vpn/' + path.rsplit('/', 1)[1],
+                               'interval': 86400, 'proxy': 'DIRECT'}
+            rule_lines.append('RULE-SET,%s,%s%s' % (name, t, ',no-resolve' if ip else ''))
         elif kind == 'keyword':
             rule_lines.append('DOMAIN-KEYWORD,%s,%s' % (value, t))
         elif kind == 'cidr':             # only connections made to an address: no lookup for every name here
