@@ -678,8 +678,8 @@ def clash(s, u, base_url, _tls=None):
     cn_dns = ['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']
     remote_dns = ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query']
     # in route_plan's order (first match wins): the named domains, then the Chinese lists
-    ns_policy = {'rule-set:' + name: cn_dns if where == 'local' else remote_dns for name, where in rules.dns_files(s)}
-    ns_policy.update(('+.' + d, cn_dns if where == 'local' else remote_dns) for d, where in rules.dns_plan(s))
+    ns_policy = {('rule-set:' if kind == 'custom' else '+.') + value: cn_dns if where == 'local' else remote_dns
+                 for kind, value, where in rules.dns_entries(s)}
     ns_policy['rule-set:cn,cn-download,steam-cn,apple-cn,microsoft-cn,private'] = cn_dns
     return {
         'mixed-port': 7890, 'allow-lan': False, 'mode': 'rule', 'log-level': 'warning', 'ipv6': True,
@@ -843,7 +843,13 @@ def config_version(s, u, base_url):
                 return cached
     except TypeError:
         key = None
-    body = json.dumps(clash(sa, u, base_url, _tls=tls), sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+    config = clash(sa, u, base_url, _tls=tls)
+    # Moving a rule file behind an inline exception changes DNS selection even if all key/value pairs are
+    # identical. Preserve their order in the version hash without forcing a refresh on profiles without files.
+    policy = config['dns'].get('nameserver-policy', {})
+    if any(k.startswith('rule-set:custom-') for k in policy):
+        config['dns']['nameserver-policy'] = list(policy.items())
+    body = json.dumps(config, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
     ver = hashlib.sha256(body.encode()).hexdigest()[:16]
     if key is not None:
         with _cfg_ver_lock:
@@ -981,20 +987,17 @@ def singbox(s, u, base_url):
     # round trip to the VPS (150-300 ms from China) for each new foreign name. Only addresses (A/AAAA) are
     # faked; other record types of those names are asked through the proxy, as before.
     runs = []
-    for d, where in rules.dns_plan(s):
-        if runs and runs[-1][1] == where:
-            runs[-1][0].append(d)
+    for kind, value, where in rules.dns_entries(s):
+        field = 'rule_set' if kind == 'custom' else 'domain_suffix'
+        if field == 'domain_suffix' and runs and runs[-1][:2] == (field, where):
+            runs[-1][2].append(value)
         else:
-            runs.append(([d], where))
+            runs.append((field, where, [value]))
     dns_rules = []
-    for name, where in rules.dns_files(s):       # the owner's long lists come first, as in route_plan
+    for field, where, values in runs:
         if where == 'remote':
-            dns_rules.append({'rule_set': [name], 'query_type': ['A', 'AAAA'], 'server': 'fakeip'})
-        dns_rules.append({'rule_set': [name], 'server': where})
-    for names_, where in runs:
-        if where == 'remote':
-            dns_rules.append({'domain_suffix': names_, 'query_type': ['A', 'AAAA'], 'server': 'fakeip'})
-        dns_rules.append({'domain_suffix': list(names_), 'server': where})
+            dns_rules.append({field: values, 'query_type': ['A', 'AAAA'], 'server': 'fakeip'})
+        dns_rules.append({field: list(values), 'server': where})
     dns_rules.append({'rule_set': cn_sets, 'server': 'local'})
     # names that need a real address: the local network, and Windows' connectivity check (with a fake one it
     # reports "no internet")

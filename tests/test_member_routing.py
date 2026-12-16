@@ -1,6 +1,7 @@
 """#468: members set their own routing. The admin's settings stay everyone's default; a member overrides six
 switches (follow the admin / on / off) and keeps three short lists of their own. The admin's BitTorrent block and
 block list stay hard rules; the admin can close the whole feature."""
+import hashlib
 import json
 import unittest
 
@@ -133,6 +134,57 @@ class Order(tu.Base):
         self.assertEqual(dns['mine-direct.example'], 'local')
         self.assertEqual(dns['mine-proxy.example'], 'remote')
 
+    def test_dns_follows_member_priority_and_returns_to_inherited_rules(self):
+        db.set_settings(custom_direct=['same.example', 'sub.parent.example', 'child.example'],
+                        custom_proxy=['other.example'])
+        s, u = db.settings(), _user()
+
+        def policy(user):
+            return subscription.clash(subscription.for_account(s, user), user, BASE)['dns']['nameserver-policy']
+
+        inherited = policy(u)
+        local, remote = inherited['+.same.example'], inherited['+.other.example']
+        self.assertNotEqual(local, remote)
+        u = _set(u, lists={'direct': ['other.example'],
+                           'proxy': ['same.example', 'parent.example', 'sub.child.example']})
+        p = policy(u)
+        self.assertEqual(p['+.same.example'], remote)
+        self.assertEqual(p['+.other.example'], local)
+        # Mihomo prefers a more specific suffix within one trie. A later child cannot override an earlier parent.
+        self.assertEqual(p['+.parent.example'], remote)
+        self.assertNotIn('+.sub.parent.example', p)
+        self.assertEqual(p['+.sub.child.example'], remote)
+        self.assertEqual(p['+.child.example'], local)
+        self.assertEqual(policy(_user('bob')), inherited)
+        self.assertEqual(policy(_set(u, lists={'direct': [], 'proxy': []})), inherited)
+
+    def test_dns_keeps_member_names_before_long_lists_in_both_formats(self):
+        big = ['d%d.example' % i for i in range(rules.CUSTOM_INLINE_MAX + 1)]
+        db.set_settings(custom_direct=big, custom_proxy=['proxy.' + d for d in big])
+        u = _set(_user(), lists={'direct': ['proxy.' + big[0]], 'proxy': [big[1]]})
+        s = subscription.for_account(db.settings(), u)
+        policy = list(subscription.clash(s, u, BASE)['dns']['nameserver-policy'])
+        self.assertEqual(policy[:4], ['+.proxy.d0.example', '+.d1.example',
+                                     'rule-set:custom-direct', 'rule-set:custom-proxy'])
+        dns = subscription.singbox(s, u, BASE)['dns']['rules']
+        self.assertEqual(dns[:4], [
+            {'domain_suffix': ['proxy.d0.example'], 'server': 'local'},
+            {'domain_suffix': ['d1.example'], 'server': 'fakeip', 'query_type': ['A', 'AAAA']},
+            {'domain_suffix': ['d1.example'], 'server': 'remote'},
+            {'rule_set': ['custom-direct'], 'server': 'local'},
+        ])
+        self.assertEqual(dns[4]['rule_set'], ['custom-proxy'])
+
+    def test_dns_keeps_an_inline_admin_rule_before_the_next_file(self):
+        big = ['d%d.example' % i for i in range(rules.CUSTOM_INLINE_MAX + 1)]
+        db.set_settings(custom_direct=['sub.d0.example'], custom_proxy=big)
+        s, u = db.settings(), _user()
+        policy = list(subscription.clash(s, u, BASE)['dns']['nameserver-policy'])
+        self.assertEqual(policy[:2], ['+.sub.d0.example', 'rule-set:custom-proxy'])
+        dns = subscription.singbox(s, u, BASE)['dns']['rules']
+        self.assertEqual(dns[0], {'domain_suffix': ['sub.d0.example'], 'server': 'local'})
+        self.assertEqual(dns[1]['rule_set'], ['custom-proxy'])
+
     def test_switches_change_the_subscription(self):
         s = db.settings()
         u = _user()
@@ -166,6 +218,17 @@ class Order(tu.Base):
 
 
 class Version(tu.Base):
+    def test_dns_file_order_reaches_the_app_version(self):
+        big = ['d%d.example' % i for i in range(rules.CUSTOM_INLINE_MAX + 1)]
+        u = _set(_user(), lists={'proxy': [big[0]]})
+        s = dict(db.settings(), custom_direct=big)
+        config = subscription.clash(subscription.for_account(s, u), u, BASE)
+        policy = config['dns']['nameserver-policy']
+        # The previous version moved all files first and sorted away this ordering in its hash.
+        config['dns']['nameserver-policy'] = {'rule-set:custom-direct': policy['rule-set:custom-direct'], **policy}
+        previous = json.dumps(config, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+        self.assertNotEqual(subscription.config_version(s, u, BASE), hashlib.sha256(previous.encode()).hexdigest()[:16])
+
     def test_only_this_accounts_version_changes(self):
         a, b = _user('ann'), _user('bob')
         s = db.settings()
