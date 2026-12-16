@@ -340,12 +340,16 @@ def _ai_groups(ns, per, s):
     candidates = auto + [g['proxy']]
     if not manual:
         return [(g['ai'], 'fallback', candidates)]
+    # Proxy may default to an app-generated smart line whose standby pool includes manual servers.
+    # Keep Proxy selectable, but out of the automatic path. One eligible server needs no wrapper.
+    if len(auto) == 1:
+        return [(g['ai'], 'select', candidates + manual)]
     # Avoid renaming existing servers (including names normalized by Shadowrocket).
     label = 'AI Auto' if s.get('language') == 'en' else 'AI 自动选择'
     taken = {_sr_label(n[key]) for n in ns for key in ('group', 'name')}
     while label in taken:
         label += '_'
-    return [(g['ai'], 'select', [label] + candidates + manual), (label, 'fallback', candidates)]
+    return [(g['ai'], 'select', [label] + candidates + manual), (label, 'fallback', auto)]
 
 
 def userinfo_header(u, quota_gb=None):
