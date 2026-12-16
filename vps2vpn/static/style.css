@@ -415,7 +415,8 @@ textarea.mono{font:12.5px/1.7 var(--mono)}
  .bulk-acts .btn{flex:none}}
 /* Reserve both rows of the floating selection bar for the last account and action receipts. */
 @media (max-width:860px){
- .acct-head + .acct-row{border-top-left-radius:var(--r);border-top-right-radius:var(--r)}
+ .bulk-acts .btn:focus-visible{outline-offset:-3px}
+ #uBody .acct-head + .acct-row{border-top-left-radius:var(--r);border-top-right-radius:var(--r)}
  body:has(.bulk-bar){--bulk-space:max(132px,8.25rem)}
  #uBody:has(.bulk-bar){padding-bottom:var(--bulk-space)}
  body:has(.bulk-bar) #toasts{margin-bottom:var(--bulk-space)}}
