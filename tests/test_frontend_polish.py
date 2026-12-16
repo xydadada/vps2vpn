@@ -188,6 +188,20 @@ const fmt = {ago: () => '1m'};
   nowMs += 60000;
   renderUsersList();
   assert.equal(replaceCalls, 5, 'minute rollover refreshes relative times');
+
+  S.f = 'all'; S.sel = new Set([1, 2]); S.q = 'ali';
+  renderUsersList();
+  assert.deepEqual([...S.sel], [1], 'keep matches, remove users hidden by search');
+  S.q = '';
+  renderUsersList();
+  assert.deepEqual([...S.sel], [1], 'clearing the search must not restore a hidden selection');
+  S.sel.add(2); S.f = 'active';
+  renderUsersList();
+  assert.deepEqual([...S.sel], [1], 'filters must also narrow the action scope');
+  S.data.users[0].enabled = false;
+  renderUsersList();
+  assert.equal(S.sel.size, 0, 'a poll can move a selected account out of the active list');
+  assert.ok(!uBody.last.some(c => c.props?.class === 'bulk-bar'), 'no bulk bar for zero visible matches');
 })().catch(e => { console.error(e); process.exit(1); });
 '''
         res = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=15)

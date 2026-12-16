@@ -158,6 +158,8 @@ const T = {
     c_direct: '直连（不走代理）', c_proxy: '走代理', c_block: '屏蔽（拒绝连接）', ip_limit_pause: '设备超过上限时暂停 10 分钟（关掉则只提醒）',
     tg_bot: '接受机器人命令', tg_backup: '每天把备份发到 Telegram', tg_cmds: '在 Telegram 里给机器人发：/status 服务器状态 · /users 每人用量 · /user 名字 · /doctor 体检 · /fix 自动修复 · /upgrade 升级 · /ai AI 可用性 · /expiring 快到期或流量快用完的人 · /backup 立即要一份备份。只回复你自己的聊天。',
     sys24: '服务器负载', sys24_sub: 'CPU、内存 · 24 小时', net24: '服务器网络', net24_sub: '24 小时 · 每分钟一个点', cpu: 'CPU', no_hist: '每分钟记录一次，稍后再来看。', dev_events: '设备超限记录',
+    q_bulk_reset: n => `清零这 ${n} 个用户的本期流量？`, confirm_bulk_reset: '本期用量会归零，临时加量也会取消。因流量用完而暂停的用户可能恢复使用。',
+    selection_changed: '用户列表已变化，请核对勾选的用户后重试。',
     q_reset: '清零本期流量？', q_rotate: '更换订阅链接？', q_del: n => `删除「${n}」？`, q_bulk_del: n => `删除这 ${n} 个用户？`, q_bulk_rotate: n => `更换这 ${n} 个用户的订阅链接？`,
     q_bulk_extend: n => `给 ${n} 个用户延期`, q_bulk_addgb: n => `提高 ${n} 个用户的流量上限`, q_bulk_addextra: n => `给 ${n} 个用户本期加流量`,
     b_addextra: '本期加流量', add_extra_q: '这一期多给多少 GB（到下次重置日自动取消，不改套餐；不限量的用户不受影响）', add_extra_one: '这一期多给多少 GB（到下次重置日自动取消，不改套餐）', add_extra_nr: '多给多少 GB（这个用户不按月重置，会一直保留到手动清零流量；不改套餐）',
@@ -330,6 +332,8 @@ const T = {
     c_direct: 'Direct (no proxy)', c_proxy: 'Through the proxy', c_block: 'Block', ip_limit_pause: 'Pause for 10 minutes when over the device limit (off = warn only)',
     tg_bot: 'Answer bot commands', tg_backup: 'Send the daily backup to Telegram', tg_cmds: 'Send your bot: /status server status · /users usage per person · /user NAME · /doctor health check · /fix repair · /upgrade upgrade · /ai AI availability · /expiring who ends or runs out soon · /backup a backup now. Only your own chat is answered.',
     sys24: 'Server load', sys24_sub: 'CPU, memory · 24 hours', net24: 'Server network', net24_sub: '24 hours · one point a minute', cpu: 'CPU', no_hist: 'Recorded once a minute; check back soon.', dev_events: 'Device limit events',
+    q_bulk_reset: n => `Reset usage for ${n} ${n === 1 ? 'user' : 'users'}?`, confirm_bulk_reset: 'This clears usage and removes any top-ups for this period. Users paused for running out of data may be enabled again.',
+    selection_changed: 'The list changed. Check the selected users and try again.',
     q_reset: 'Reset usage?', q_rotate: 'Change the subscription link?', q_del: n => `Delete “${n}”?`, q_bulk_del: n => `Delete ${n} ${n === 1 ? 'user' : 'users'}?`, q_bulk_rotate: n => `Change the links of ${n} ${n === 1 ? 'user' : 'users'}?`,
     q_bulk_extend: n => `Extend ${n} ${n === 1 ? 'user' : 'users'}`, q_bulk_addgb: n => `Raise the quota of ${n} ${n === 1 ? 'user' : 'users'}`, q_bulk_addextra: n => `Add data for this period to ${n} ${n === 1 ? 'user' : 'users'}`,
     b_addextra: 'Add data', add_extra_q: 'GB to add for this period only (it ends at the next reset day; the plan is unchanged; unlimited users are unchanged)', add_extra_one: 'GB to add for this period only (it ends at the next reset day; the plan is unchanged)', add_extra_nr: 'GB to add (this user has no reset day, so it stays until a manual usage reset; the plan is unchanged)',
@@ -511,6 +515,7 @@ function renderLogin() {
   clearInterval(S.timer);
   S.viewSeq++; S.drawerSeq++; S.refreshSeq++; S.refreshing = false;
   S.loadSeq++; S.daysSeq++; S.sysSeq++; S.sessionSeq++;
+  S.sel.clear(); S.q = ''; S.f = 'all';
   document.body.style.overflow = '';
   const u = h('input', {type: 'text', autocomplete: 'username', required: true});
   const p = h('input', {type: 'password', autocomplete: 'current-password', required: true});
@@ -1140,6 +1145,10 @@ async function bulk(action) {
   const current = pageCurrent('users');
   if (!current()) return;
   const ids = [...S.sel]; if (!ids.length) return;
+  // Search input can be ahead of its debounced results. Never use the old selection then.
+  const selectionChanged = () => ($('uSearch')?.value ?? S.q) !== S.q ||
+    ids.length !== S.sel.size || ids.some(id => !S.sel.has(id));
+  if (selectionChanged()) return toast(t('selection_changed'), 'err');
   let value = 0;
   if (action === 'extend' || action === 'add_gb' || action === 'add_extra') {
     const k = {extend: ['q_bulk_extend', 'extend_days', '30', 'b_extend'], add_gb: ['q_bulk_addgb', 'add_gb_q', '50', 'b_addgb'],
@@ -1147,15 +1156,17 @@ async function bulk(action) {
     const v = await modal({title: t(k[0])(ids.length), text: t(k[1]), input: true, type: 'number', value: k[2], confirm: t(k[3])});
     if (v == null) return; value = Number(v);
   }
+  if (action === 'reset' && !await confirmBox(t('q_bulk_reset')(ids.length), t('confirm_bulk_reset'), {danger: true, confirm: t('b_reset')})) return;
   if (action === 'delete' && !await confirmBox(t('q_bulk_del')(ids.length), t('confirm_bulk_del'), {danger: true, confirm: t('del')})) return;
   if (action === 'rotate' && !await confirmBox(t('q_bulk_rotate')(ids.length), t('confirm_bulk_rotate'), {confirm: t('b_rotate')})) return;
   if (!current()) return;
+  if (selectionChanged()) return toast(t('selection_changed'), 'err');
   try {
     const r = await api('users-bulk', {ids, action, value});
     if (!current()) return;
     toast(t('bulk_done') + ' ' + r.done);
     if (r.still_paused) toast(t('still_n').replace('{n}', r.still_paused), 'err');
-    if (action === 'delete') S.sel.clear();
+    if (action === 'delete') for (const id of ids) S.sel.delete(id);
     await load(); if (current()) drawUsers();
   } catch (e) { if (current()) err(e); }
 }
@@ -1167,10 +1178,6 @@ function usageBar(u) {
 function renderUsersList() {
   const body = $('uBody'); if (!body || !S.data) return;
   const us = S.data.users, q = S.q.toLowerCase();
-  if (S.sel.size) {
-    const idSet = new Set(us.map(u => u.id));
-    for (const id of [...S.sel]) if (!idSet.has(id)) S.sel.delete(id);
-  }
   const filterKeys = Object.keys(FILTERS), chipCounts = new Array(filterKeys.length).fill(0);
   const activeFilter = FILTERS[S.f] || FILTERS.all;
   const list = [];
@@ -1180,6 +1187,11 @@ function renderUsersList() {
     if (q && !u.name.toLowerCase().includes(q) && !(u.note || '').toLowerCase().includes(q)) continue;
     for (let i = 0; i < filterKeys.length; i++) if (FILTERS[filterKeys[i]](u)) chipCounts[i]++;
     if (activeFilter(u)) list.push(u);
+  }
+  // A search, filter or poll can remove rows. Only visible matches may remain selected.
+  if (S.sel.size) {
+    const visible = new Set(list.map(u => u.id));
+    for (const id of S.sel) if (!visible.has(id)) S.sel.delete(id);
   }
   list.sort(SORTS[S.sort] || SORTS.id);
   const sig = JSON.stringify([L, S.data.node_master || '', S.q, S.f, S.sort, us.length, localCount,
@@ -1252,7 +1264,11 @@ function drawUsers() {
   if ($('uBody')) { renderUsersList(); return; }
   const search = h('input', {id: 'uSearch', type: 'search', placeholder: t('search'), value: S.q});
   let composing = false, searchTimer = 0;
-  const applySearch = () => { clearTimeout(searchTimer); searchTimer = 0; S.q = search.value; renderUsersList(); };
+  const applySearch = () => {
+    clearTimeout(searchTimer); searchTimer = 0;
+    if ($('uSearch') !== search) return;
+    S.q = search.value; renderUsersList();
+  };
   search.addEventListener('compositionstart', () => { composing = true; });
   search.addEventListener('compositionend', () => { composing = false; applySearch(); });
   search.oninput = e => {
@@ -1298,7 +1314,9 @@ function batchAdd() {
       await load(); if (!current()) return;
       toast(t('batch_made') + ' ' + r.ids.length); closeDrawer();
       if (visit !== S.viewSeq) return;
-      S.sel = new Set(r.ids); S.f = 'all'; if (S.view === 'users') drawUsers(); else go('users');
+      S.sel = new Set(r.ids); S.f = 'all'; S.q = '';
+      const search = $('uSearch'); if (search) search.value = '';
+      if (S.view === 'users') drawUsers(); else go('users');
     } catch (er) { if (current()) err(er); save.disabled = false; }
   };
   $('drawer').replaceChildren(h('div', {class: 'dr-h'}, h('span', {class: 'ava', style: 'background:var(--accent)'}, icon('users')),
