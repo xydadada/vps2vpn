@@ -124,21 +124,30 @@ class Deadline:
         """socket.create_connection() whose lookup, connect and every later wait are inside the budget."""
         host, port = address[:2]
         err = None
-        for af, kind, proto, _, sa in self.resolve(host, port):
-            sock = socket.socket(af, kind, proto)
-            dup = None
+        # Preserve resolver order, but do not spend the full deadline on a stalled
+        # first family or give duplicate answers extra attempts.
+        targets = dict.fromkeys((af, kind, proto, sa) for af, kind, proto, _, sa in self.resolve(host, port))
+        for index, (af, kind, proto, sa) in enumerate(targets):
+            wait = min(self.bound(timeout), self.left() / (len(targets) - index))
+            sock = dup = None
             try:
-                dup = self.watch(sock)
-                sock.settimeout(self.bound(timeout))
+                sock = socket.socket(af, kind, proto)
+                sock.settimeout(wait)
                 if source_address:
                     sock.bind(source_address)
                 sock.connect(sa)
+                # Duplicate the connected socket. On Windows a pre-connect duplicate
+                # may fail to interrupt a trickling response when the timer fires.
+                dup = self.watch(sock)
+                # TLS and reads get the remaining budget, not the shorter connect slice.
+                sock.settimeout(self.bound(timeout))
                 return sock
             except OSError as e:
                 err = e
                 if dup is not None:
                     self.unwatch(dup)
-                sock.close()
+                if sock is not None:
+                    sock.close()
                 if self.expired:
                     raise
         raise err or OSError('no address for %s' % host)
