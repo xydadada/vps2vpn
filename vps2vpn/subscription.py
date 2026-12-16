@@ -325,11 +325,27 @@ def ai_servers(ns, per):
 def ai_failover(ns, per, s=None):
     """(servers the AI group may move to by itself, the others): the best server for AI first, as before, then
     the next best among those "Auto" may use. It moves only when the server it is on stops answering, and never
-    by itself to one costing more or in maintenance; those stay behind "Proxy", to pick by hand."""
+    to any other server outside that pool. The rest must only appear in a manual selector."""
     order = ai_servers(ns, per)
     allowed = set(auto_servers(ns, per, s))
     auto = order[:1] + [label for label in order[1:] if label in allowed]
     return auto, [label for label in order if label not in auto]
+
+
+def _ai_groups(ns, per, s):
+    """Clash and Shadowrocket try every fallback member, even those after Proxy (#544).
+    Wrap the fallback in a selector only when there are manual-only choices to preserve."""
+    g = names(s)
+    auto, manual = ai_failover(ns, per, s)
+    candidates = auto + [g['proxy']]
+    if not manual:
+        return [(g['ai'], 'fallback', candidates)]
+    # Avoid renaming existing servers (including names normalized by Shadowrocket).
+    label = 'AI Auto' if s.get('language') == 'en' else 'AI 自动选择'
+    taken = {_sr_label(n[key]) for n in ns for key in ('group', 'name')}
+    while label in taken:
+        label += '_'
+    return [(g['ai'], 'select', [label] + candidates + manual), (label, 'fallback', candidates)]
 
 
 def userinfo_header(u, quota_gb=None):
@@ -601,10 +617,11 @@ def clash(s, u, base_url, _tls=None):
                    for label, members in per]
     if s.get('ai_group', True):
         if many:
-            # stays on the best server for AI; moves to the next only when that one is down (see ai_failover)
-            auto_ai, rest = ai_failover(ns, per, s)
-            groups.append({'name': g['ai'], 'type': 'fallback', 'proxies': auto_ai + [g['proxy']] + rest,
-                           'url': 'https://www.gstatic.com/generate_204', 'interval': 300, 'lazy': True})
+            for label, kind, members in _ai_groups(ns, per, s):
+                group = {'name': label, 'type': kind, 'proxies': members}
+                if kind == 'fallback':
+                    group.update(url='https://www.gstatic.com/generate_204', interval=300, lazy=True)
+                groups.append(group)
         else:
             groups.append({'name': g['ai'], 'type': 'select', 'proxies': [g['proxy']] + pn})
     groups += [{'name': g['cn'], 'type': 'select', 'proxies': ['DIRECT', g['proxy']]},
@@ -1166,9 +1183,9 @@ def shadowrocket(s, u, base_url, sub_url=''):
         groups.append(_sr_line_group(s, g['auto'], pn, test))
     if s.get('ai_group', True):
         if many:
-            auto_ai, rest = ai_failover(ok, raw_per, s)
-            groups.append('%s = fallback, %s, %s' % (g['ai'], ', '.join([_sr_label(l) for l in auto_ai] + [g['proxy']] +
-                                                                        [_sr_label(l) for l in rest]), test))
+            for label, kind, members in _ai_groups(ok, raw_per, s):
+                choices = ', '.join(_sr_label(m) for m in members)
+                groups.append('%s = %s, %s%s' % (label, kind, choices, ', ' + test if kind == 'fallback' else ''))
         else:
             groups.append('%s = select, %s' % (g['ai'], ', '.join([g['proxy']] + pn)))
     groups += ['%s = select, DIRECT, %s' % (g['cn'], g['proxy']), '%s = select, %s, DIRECT' % (g['final'], g['proxy'])]

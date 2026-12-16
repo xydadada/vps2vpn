@@ -171,8 +171,17 @@ class NodesForTheApp(tu.Base):
         self.assertTrue([t for t in sb_auto if t.startswith('Tokyo')])
         self.assertNotIn('Osaka', sr_auto)
         self.assertEqual(names2, names)                                   # names never change: the app matches them
-        # AI group: the one in maintenance last, behind "Proxy": the group never moves there by itself
-        self.assertEqual(ai, ['Tokyo', subscription.names(db.settings())['proxy'], 'Osaka'])
+        # The manual selector can still pick Osaka, but the automatic fallback cannot (#544).
+        s, u = db.settings(), db.user(self.uid)
+        g = subscription.names(s)
+        self.assertEqual(ai[1:], ['Tokyo', g['proxy'], 'Osaka'])
+        clash, sb, _ = self._formats()
+        groups = {x['name']: x for x in clash['proxy-groups']}
+        self.assertEqual(groups[g['ai']]['type'], 'select')
+        self.assertEqual(groups[ai[0]]['proxies'], ['Tokyo', g['proxy']])
+        self.assertEqual(next(o for o in sb['outbounds'] if o['tag'] == g['ai'])['outbounds'], ['Tokyo', g['proxy']])
+        sr = subscription.shadowrocket(s, u, 'https://192.0.2.1:1')
+        self.assertIn('%s = fallback, Tokyo, %s, url=' % (ai[0], g['proxy']), sr)
         # until it is over
         st = db.settings()['servers']
         st[0]['status']['until'] = int(time.time()) - 1

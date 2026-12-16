@@ -55,11 +55,34 @@ class StickyExit(_SubBase):
         with unittest.mock.patch.object(subscription, 'ai_servers', return_value=['Tokyo', 'Seoul \u00d75']):
             self.assertEqual(subscription.ai_failover(ns, per), (['Tokyo'], ['Seoul \u00d75']))
             clash, sb, sr = self._formats(s, u)
-        ai = next(x for x in clash['proxy-groups'] if x['name'] == g['ai'])
-        self.assertEqual(ai['proxies'], ['Tokyo', g['proxy'], 'Seoul \u00d75'])
+        groups = {x['name']: x for x in clash['proxy-groups']}
+        ai = groups[g['ai']]
+        # A fallback tries every member in order, including those after Proxy (#544).
+        self.assertEqual(ai['type'], 'select')
+        self.assertEqual(ai['proxies'], ['AI Auto', 'Tokyo', g['proxy'], 'Seoul ×5'])
+        self.assertEqual(groups['AI Auto']['type'], 'fallback')
+        self.assertEqual(groups['AI Auto']['proxies'], ['Tokyo', g['proxy']])
         ai_sb = next(o for o in sb['outbounds'] if o['tag'] == g['ai'])
         self.assertEqual(ai_sb['outbounds'], ['Tokyo', g['proxy']])
-        self.assertIn('%s = fallback, Tokyo, %s, Seoul \u00d75, url=' % (g['ai'], g['proxy']), sr)
+        self.assertIn('AI = select, AI Auto, Tokyo, Proxy, Seoul ×5\n', sr)
+        self.assertIn('AI Auto = fallback, Tokyo, Proxy, url=', sr)
+        self._assert_unique(s, u)
+
+    def test_manual_ai_choice_does_not_rename_a_server_or_break_import(self):
+        s, u = self._two_servers('AI,Auto', 'Seoul', 'en')
+        s['servers'][0]['rate'] = 5
+        clash = self._assert_unique(s, u)
+        groups = {x['name']: x for x in clash['proxy-groups']}
+        self.assertEqual(groups['AI']['proxies'][0], 'AI Auto_')
+        self.assertEqual(groups['AI Auto_']['proxies'], ['AI,Auto', 'Proxy'])
+        self.assertIn('AI Auto_ = fallback, AI Auto, Proxy, url=', subscription.shadowrocket(s, u, BASE))
+        # An explicit opt-in keeps the original automatic group, with the costly backup.
+        clash, sb, sr = self._formats(dict(s, auto_all_rates=True), u)
+        ai = next(x for x in clash['proxy-groups'] if x['name'] == 'AI')
+        self.assertEqual(ai['type'], 'fallback')
+        self.assertEqual(ai['proxies'], ['AI,Auto', 'Seoul ×5', 'Proxy'])
+        self.assertIn('AI = fallback, AI Auto, Seoul ×5, Proxy, url=', sr)
+        self.assertEqual(next(o for o in sb['outbounds'] if o['tag'] == 'AI')['outbounds'], ai['proxies'])
 
     def test_one_server_keeps_its_groups(self):
         db.set_settings(hy2_enabled=True, reality_enabled=True, tuic_enabled=True)
