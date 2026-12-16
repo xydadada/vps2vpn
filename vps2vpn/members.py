@@ -158,6 +158,46 @@ def given_away(uid, users=None, now=None, index=None):
     return _given_away(uid, index, now, set())
 
 
+def reparent_shares(uid, children, remaining, now):
+    """Distribute a deleted inviter's share among its children, ordered by id.
+
+    Directly charged accounts come first. A paused branch still passes on its active descendants'
+    deductions, capped at each level. Reserve those amounts before handing out any unused room.
+    """
+    shares = {ch['id']: max(0.0, float(ch['invite_deduct'] or 0)) for ch in children}
+    if sum(shares.values()) <= remaining:
+        return shares
+    assigned = dict.fromkeys(shares, 0.0)
+
+    def allocate(cid, wanted):
+        nonlocal remaining
+        amount = min(remaining, shares[cid] - assigned[cid], wanted)
+        assigned[cid] += amount
+        remaining -= amount
+        # A sub-byte rounding residue (e.g. 0.9 - 0.3 - 0.6) must not transfer a whole account's lifetime.
+        if remaining * (1 << 30) < 1:
+            remaining = 0.0
+
+    held = []
+    for ch in children:
+        cid = ch['id']
+        if deducting(ch, now):
+            allocate(cid, shares[cid])
+        elif shares[cid]:
+            held.append(cid)
+    if remaining and held:
+        index = invitee_index(db.invite_tree(uid))
+        for cid in held:
+            allocate(cid, given_away(cid, now=now, index=index))
+            if not remaining:
+                break
+        for cid in held:
+            if not remaining:
+                break
+            allocate(cid, shares[cid])
+    return assigned
+
+
 def effective_quota(u, users=None, now=None, index=None, shared=None):
     """Quota in GB after what the user shares with invitees (0 = unlimited)."""
     if not u['quota_gb']:

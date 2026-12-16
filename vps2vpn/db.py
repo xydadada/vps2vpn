@@ -746,16 +746,14 @@ def delete_user(uid):
             from . import members        # members imports db
             children = c.execute('SELECT id, invited_by, invite_deduct, expire_at, enabled, disabled_reason FROM users '
                                  'WHERE invited_by=? ORDER BY id', (uid,)).fetchall()
-            # Hand the remaining share to accounts that still count first.
+            shares = members.reparent_shares(uid, [dict(ch) for ch in children], rem, now)
             moved = []
-            for ch in sorted(children, key=lambda ch: not members.deducting(dict(ch), now)):
-                ded = min(max(0.0, float(ch['invite_deduct'] or 0)), rem)
-                rem = max(0.0, rem - ded)
+            for cid, ded in shares.items():
                 if ded > 0:
-                    c.execute('UPDATE users SET invited_by=?, invite_deduct=? WHERE id=?', (parent, ded, ch['id']))
-                    moved.append(ch['id'])
+                    c.execute('UPDATE users SET invited_by=?, invite_deduct=? WHERE id=?', (parent, ded, cid))
+                    moved.append(cid)
                 else:
-                    c.execute('UPDATE users SET invited_by=0, invite_deduct=0 WHERE id=?', (ch['id'],))
+                    c.execute('UPDATE users SET invited_by=0, invite_deduct=0 WHERE id=?', (cid,))
             if moved:
                 # now carved from `parent`: they share its lifetime and reset schedule (#308)
                 inviter = user(parent)

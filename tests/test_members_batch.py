@@ -91,6 +91,47 @@ class DeleteReparent(tu.Base):
         u = db.user(uid)
         return (u['invited_by'], u['expire_at'], u['expire_after_days'], u['reset_day'])
 
+    def test_paused_leaf_cannot_take_a_live_descendants_share(self):
+        root = db.add_user('root', 100)
+        middle = db.add_user('middle', 40, invited_by=root, invite_deduct=10)
+        held = dict(invited_by=middle, enabled=0, disabled_reason='manual')
+        leaf = db.add_user('leaf', 15, invite_deduct=15, **held)
+        branch = db.add_user('branch', 12, invite_deduct=12, **held)
+        db.add_user('active', 7, invited_by=branch, invite_deduct=7)
+        self.assertEqual(members.given_away(middle), 7)
+        db.delete_user(middle)
+        self.assertEqual(members.effective_quota(db.user(root)), 93)
+        self.assertEqual(db.user(branch)['invited_by'], root)
+        self.assertEqual(db.user(branch)['invite_deduct'], 7)
+        self.assertEqual(db.user(leaf)['invite_deduct'], 3)  # spare room still follows id order
+        self.assertEqual(db.user(branch)['disabled_reason'], 'manual')
+
+    def test_share_only_the_part_still_charged_through_each_paused_branch_first(self):
+        root = db.add_user('root', 100)
+        middle = db.add_user('middle', 60, invited_by=root, invite_deduct=10)
+        held = dict(invited_by=middle, enabled=0, disabled_reason='manual', invite_deduct=12)
+        first = db.add_user('first', 12, **held)
+        second = db.add_user('second', 12, **held)
+        live = db.add_user('direct', 2, invited_by=middle, invite_deduct=2)
+        nested = db.add_user('nested', 8, invited_by=first, invite_deduct=3, enabled=0, disabled_reason='manual')
+        db.add_user('deep', 5, invited_by=nested, invite_deduct=5)  # nested branch only passes on 3
+        db.add_user('other', 6, invited_by=second, invite_deduct=6)
+        self.assertEqual(members.given_away(middle), 11)
+        db.delete_user(middle)
+        self.assertEqual([db.user(i)['invite_deduct'] for i in (live, first, second)], [2, 3, 5])
+        self.assertEqual(members.effective_quota(db.user(root)), 90)
+
+    def test_roundoff_must_not_reparent_an_unfunded_branch(self):
+        root = db.add_user('root', 100, reset_day=15)
+        middle = db.add_user('middle', 10, invited_by=root, invite_deduct=0.9)
+        leaf = db.add_user('leaf', 2, invited_by=middle, invite_deduct=2,
+                           enabled=0, disabled_reason='manual', reset_day=7)
+        db.add_user('first', 0.3, invited_by=middle, invite_deduct=0.3)
+        db.add_user('second', 0.6, invited_by=middle, invite_deduct=0.6)
+        db.delete_user(middle)
+        self.assertEqual(self.life(leaf), (0, 0, 0, 7))
+        self.assertAlmostEqual(members.given_away(root), 0.9)
+
     def test_reparented_invitees_take_the_new_inviters_lifetime(self):
         # #308: delete_user moved the share to the grandparent but kept the deleted account's lifetime.
         ea, eb = int(time.time()) + 90 * 86400, int(time.time()) + 10 * 86400
