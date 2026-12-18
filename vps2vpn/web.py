@@ -353,7 +353,7 @@ def _client_asset(name):
     modern = CLIENT_FILE_RELEASE.fullmatch(name)
     if modern:
         line, version, platform, arch, form, ext = modern.groups()
-        # The member API exposes one download per OS. Prefer common builds
+        # The updater consumes one download per OS. Prefer common builds
         # and a Windows installer when several architectures/forms coexist.
         ranks = {
             'windows': ('amd64', 'arm64', 'universal', 'armv7'),
@@ -377,7 +377,8 @@ def _copy_client_files(v):
     if v is None:
         return None
     return {'version': v['version'], 'files': dict(v['files']),
-            'versions': dict(v['versions']), 'unsigned': list(v['unsigned'])}
+            'versions': dict(v['versions']), 'unsigned': list(v['unsigned']),
+            'android_apks': dict(v['android_apks'])}
 
 
 def client_files():
@@ -392,12 +393,20 @@ def client_files():
         cached = _client_files_cache.get('entry')
         if cached is not None and cached[0] == stamp:
             return _copy_client_files(cached[1])
-    best = {}
+    best, apks = {}, {}
     for name in regular:
         asset = _client_asset(name)
         if not asset:
             continue
         version, platform, preference = asset
+        # A browser cannot tell which Android ABIs the device supports. Keep same-release
+        # alternatives for the member page without changing the updater's preferred file.
+        if platform == 'android':
+            match = re.search(r'-android-(arm64|armv7|amd64|universal)\.apk$', name)
+            if match:
+                key = (version, match.group(1))
+                if key not in apks or preference > apks[key][0]:
+                    apks[key] = (preference, name)
         current = best.get(platform)
         if current is None or (_ver(version), preference) > (_ver(current[0]), current[1]):
             best[platform] = (version, preference, name)
@@ -407,9 +416,11 @@ def client_files():
         versions = {platform: entry[0] for platform, entry in best.items()}
         v = max(versions.values(), key=_ver)
         files = {platform: entry[2] for platform, entry in best.items()}
+        choices = {arch: entry[1] for (version, arch), entry in apks.items() if version == versions.get('android')}
         # The app refuses an installer without its signature (<installer>.sig from the same GitHub release).
-        unsigned = sorted(n for n in files.values() if (n + '.sig') not in regular)
-        out = {'version': v, 'files': files, 'versions': versions, 'unsigned': unsigned}
+        offered = set(files.values()) | set(choices.values())
+        unsigned = sorted(n for n in offered if (n + '.sig') not in regular)
+        out = {'version': v, 'files': files, 'versions': versions, 'unsigned': unsigned, 'android_apks': choices}
     with _client_files_lock:
         _client_files_cache['entry'] = (stamp, out)
     return _copy_client_files(out)
@@ -438,7 +449,10 @@ def client_info(s, link):
     url = (s['client_url'] if link_ok else '') or files.get('windows') or next(iter(files.values()), '')
     if not version or not url:
         return None
-    return {'version': version, 'url': url, 'notes': s['client_notes'], 'files': files, 'versions': versions}
+    info = {'version': version, 'url': url, 'notes': s['client_notes'], 'files': files, 'versions': versions}
+    if 'android' in files and found.get('android_apks'):
+        info['android_apks'] = {arch: '%s/download/%s' % (link, name) for arch, name in found['android_apks'].items()}
+    return info
 
 
 _apply_retry = [0]          # seconds until the next retry after a failed apply (0 = last apply worked)

@@ -18,6 +18,8 @@ const T = {
     import: '导入到 App', import_tip: '选择已安装的 App 导入。也可以复制链接，在 App 中选择「从 URL 导入」。订阅会自动更新。', copy: '复制订阅链接',
     sr_full: '小火箭', sr_full_tip: '「小火箭」导入完整配置：节点 + 分流 + DNS。', sr_nodes: '小火箭（只导入节点）', scan: '手机扫码导入', other_device: '在另一台设备上扫码', other_apps: '其他客户端', show_link: '查看订阅链接',
     apps: '装哪个 App', open_app: '在 vps2vpn 客户端中打开', get_app: '还没有安装 vps2vpn 客户端？点击此处免费下载',
+    apk_universal: '下载 Android 通用版', apk_arm64: '下载 64 位 ARM 版（多数手机）',
+    apk_armv7: '下载 32 位 ARM 版（旧款手机）', apk_amd64: '下载 x86-64 版',
     opening: 'vps2vpn 客户端打开中…浏览器询问时请点击「打开」，勾选「始终允许」后，以后会直接跳转。如果没有反应，请先下载并安装客户端，再点击上面的按钮。',
     apps_list: [['Windows', 'vps2vpn 客户端（免费，推荐），或 Clash Verge Rev、FlClash'], ['macOS', 'Clash Verge Rev 或 FlClash（免费）'], ['Android', 'FlClash 或 Hiddify（免费）'], ['iPhone / iPad', 'Shadowrocket 小火箭或 Stash（都要付费），免费的用 Karing']],
     apps_tip: '导入后，在 App 中打开「系统代理」或「VPN / TUN 模式」开关即可。',
@@ -68,6 +70,8 @@ const T = {
     shared: 'Shared with invitees', invited_by: 'Invited by', online: 'Online', online_now: 'In use now', devices: 'devices', devices_1: 'device', offline: 'No device online',
     import: 'Import into an app', import_tip: 'Choose an installed app, or copy the link and choose "Import from URL" in the app. The subscription updates itself.', copy: 'Copy subscription link',
     sr_full: 'Shadowrocket', sr_full_tip: '"Shadowrocket" imports the full config: nodes + routing + DNS.', sr_nodes: 'Shadowrocket (nodes only)', scan: 'Scan with your phone', other_device: 'Scan on another device', other_apps: 'Other apps', show_link: 'Show subscription link',
+    apk_universal: 'Download the universal Android app', apk_arm64: 'Download for 64-bit ARM (most phones)',
+    apk_armv7: 'Download for 32-bit ARM (older phones)', apk_amd64: 'Download for x86-64',
     apps: 'Which app', open_app: 'Open in the vps2vpn app', get_app: 'No vps2vpn app yet? Download it here (free)',
     opening: 'Opening the vps2vpn app… When the browser asks, click "Open" (tick "Always allow" and later links open the app directly). Nothing happened? Install the app first, then click the button above.',
     apps_list: [['Windows', 'the vps2vpn app (free, recommended), or Clash Verge Rev / FlClash'], ['macOS', 'Clash Verge Rev or FlClash (free)'], ['Android', 'FlClash or Hiddify (free)'], ['iPhone / iPad', 'Shadowrocket or Stash (both paid), or Karing (free)']],
@@ -177,10 +181,15 @@ const dateStr = v => {
 // WeChat and QQ open links in their own browser, which cannot hand clash:// etc. to an app
 const inChatApp = () => /MicroMessenger|QQ\//i.test(navigator.userAgent || '');
 const onWindows = () => /Windows/i.test(navigator.userAgent || '') && !inChatApp();
-function appDownload(client, android) {
+function appDownloads(client, android) {
   const files = client?.files || {};
-  if (android) return files.android;
-  return files.windows || (!Object.keys(files).length && client?.url) || 'https://github.com/xydadada/vps2vpn-client/releases/latest';
+  const link = (href, label = t('get_app')) => h('a', {class: 'muted m-download', href, target: '_blank', rel: 'noopener noreferrer'}, label);
+  if (!android) return link(files.windows || (!Object.keys(files).length && client?.url) || 'https://github.com/xydadada/vps2vpn-client/releases/latest');
+  const apks = client?.android_apks || {};
+  if (apks.universal) return link(apks.universal, t('apk_universal'));
+  const builds = ['arm64', 'armv7', 'amd64'].filter(arch => apks[arch]);
+  if (builds.length) return builds.map(arch => link(apks[arch], t('apk_' + arch)));
+  return /\.apk$/i.test(files.android || '') ? link(files.android) : null;
 }
 // Opened on Windows, the page hands the subscription to the vps2vpn app by itself, once per browser and
 // subscription (the browser asks first). It is remembered only when something took the focus, the browser's
@@ -313,7 +322,6 @@ async function renderHome() {
   const android = /Android/i.test(ua);
   const mobile = android || /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
   const showApp = im.vps2vpn && (onWindows() || (android && !inChatApp()));
-  const download = showApp && appDownload(me.client, android);
   const qr = h('img', {class: 'qr', alt: t('scan'), src: 'api/qr'});
   // the first visit from this browser opens the app and offers to import (see autoOpenApp)
   const autoOpen = onWindows() && im.vps2vpn ? autoOpenApp(im.vps2vpn, me.sub_url) : false;
@@ -334,7 +342,7 @@ async function renderHome() {
       showApp ? h('div', {class: 'stack', style: 'margin:10px 0 0;gap:6px'},
         h('a', {class: 'btn primary', href: im.vps2vpn}, icon('bolt'), t('open_app')),
         autoOpen ? h('p', {class: 'muted', role: 'status', style: 'font-size:12px;margin:0'}, t('opening')) : null,
-        download ? h('a', {class: 'muted m-download', href: download, target: '_blank', rel: 'noopener noreferrer'}, t('get_app')) : null) : null,
+        appDownloads(me.client, android)) : null,
       mobile ? h('div', {class: 'm-actions'}, copy,
         !inChatApp() ? h('details', null, h('summary', null, t('other_apps')), others) : null,
         h('details', null, h('summary', null, t('show_link')), link),
