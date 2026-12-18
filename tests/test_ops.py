@@ -423,6 +423,10 @@ class OpsWeb(tf.MemberWeb):
             self.assertTrue(client['files'][platform].endswith(url))
             status, data, _ = self.req('GET', url)
             self.assertEqual((status, data), (200, expected))
+        for arch in ('arm64', 'armv7'):
+            url = base + 'download/vps2vpn-rs-1.11.0-android-%s.apk' % arch
+            self.assertTrue(client['android_apks'][arch].endswith(url))
+            self.assertEqual(self.req('GET', url)[:2], (200, arch.encode()))
         # A valid old installer still works, but a crafted filename does not.
         self.assertEqual(self.req('GET', base + 'download/vps2vpn-1.10.0-windows-setup.exe')[0], 200)
         self.assertEqual(self.req('GET', base + 'download/vps2vpn-rs-1.11.0-windows-amd64-setup.exe.bak')[0], 404)

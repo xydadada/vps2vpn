@@ -44,12 +44,40 @@ class PlatformMetadata(unittest.TestCase):
         self.assertIn('2.1.0-windows-arm64', found['files']['windows'])
         self.assertIn('android-arm64', found['files']['android'])
 
+    def test_android_choices_stay_on_the_current_android_version_and_member_link(self):
+        for arch in ('arm64', 'armv7', 'universal'):
+            self.asset('vps2vpn-rs-2.1.0-android-%s.apk' % arch)
+        self.asset('vps2vpn-rs-2.0.0-android-amd64.apk')
+        self.asset('vps2vpn-rs-3.0.0-windows-amd64-setup.exe')
+        self.asset('vps2vpn-dev-2.1.0-android-armv7.apk')
+        self.asset('vps2vpn-rs-2.1.0-android-amd64.zip')
+        link = 'https://example.com/s/REDACTED'
+        info = web.client_info(self.settings, link)
+        self.assertEqual(info['android_apks'], {
+            arch: link + '/download/vps2vpn-rs-2.1.0-android-%s.apk' % arch
+            for arch in ('arm64', 'armv7', 'universal')})
+        self.assertEqual(info['files']['android'], info['android_apks']['arm64'])
+        self.assertIn('vps2vpn-rs-2.1.0-android-universal.apk', web.client_files()['unsigned'])
+        web.client_files()['android_apks'].clear()
+        other = web.client_info(self.settings, link + '-other')
+        self.assertEqual(other['android_apks']['universal'],
+                         link + '-other/download/vps2vpn-rs-2.1.0-android-universal.apk')
+
+    def test_legacy_android_choices_do_not_offer_an_older_universal(self):
+        self.asset('vps2vpn-1.0.0-android-universal.apk')
+        self.asset('vps2vpn-1.2.0-android-armv7.apk')
+        self.asset('vps2vpn-1.2.0-android-arm64.apk')
+        info = web.client_info(self.settings, 'https://example.com/s/REDACTED')
+        self.assertEqual(set(info['android_apks']), {'armv7', 'arm64'})
+
     def test_manual_newer_release_clears_files_and_versions_together(self):
         self.asset('vps2vpn-1.0.0-windows-setup.exe')
+        self.asset('vps2vpn-1.0.0-android-universal.apk')
         self.settings.update(client_version='3.0.0', client_url='https://example.com/download')
         info = web.client_info(self.settings, 'https://example.com/s/REDACTED')
         self.assertEqual(info['version'], '3.0.0')
         self.assertEqual((info['files'], info['versions']), ({}, {}))
+        self.assertNotIn('android_apks', info)
 
     def test_stale_manual_release_does_not_relabel_platforms(self):
         self.asset('vps2vpn-2.0.0-windows-setup.exe')
