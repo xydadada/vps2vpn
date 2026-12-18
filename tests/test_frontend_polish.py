@@ -111,7 +111,7 @@ dbars.draw(1);
 assert.ok(lineDashCalls.some(d => d.length === 2), 'DayBars draws dashed Y-axis gridlines');
 assert.ok(fillTexts.some(t => t.endsWith(' B')), 'DayBars labels Y-axis gridlines');
 '''
-        res = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=15)
+        res = subprocess.run(['node', '-'], input=script, capture_output=True, encoding='utf-8', timeout=15)
         self.assertEqual(res.returncode, 0, res.stderr)
 
     @unittest.skipUnless(shutil.which('node'), 'needs Node.js')
@@ -125,7 +125,8 @@ assert.ok(fillTexts.some(t => t.endsWith(' B')), 'DayBars labels Y-axis gridline
         self.assertIn("toggleBtn.setAttribute('aria-pressed'", app)
 
         sec_days = app[app.index('async function loadDays('):app.index('async function renderShell(')]
-        sec_users = app[app.index('function renderUsersList('):app.index('// A server managed by')]
+        sec_users = app[app.index('function matchesUserSearch('):app.index('async function bulk(')]
+        sec_users += app[app.index('function renderUsersList('):app.index('// A server managed by')]
         script = r'''
 const assert = require('node:assert/strict');
 let apiCalls = 0, intervals = [], clears = [], nowMs = 600000;
@@ -204,7 +205,7 @@ const fmt = {ago: () => '1m'};
   assert.ok(!uBody.last.some(c => c.props?.class === 'bulk-bar'), 'no bulk bar for zero visible matches');
 })().catch(e => { console.error(e); process.exit(1); });
 '''
-        res = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=15)
+        res = subprocess.run(['node', '-'], input=script, capture_output=True, encoding='utf-8', timeout=15)
         self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_html_skeletons_and_css_polish_rules(self):
@@ -329,7 +330,7 @@ updateHome();
 assert.equal(dom.svcList.replaceCount, 2, 'service change rebuilds svcList');
 assert.equal(dom.alerts.replaceCount, 2, 'service outage rebuilds alerts');
 '''
-        res = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=15)
+        res = subprocess.run(['node', '-'], input=script, capture_output=True, encoding='utf-8', timeout=15)
         self.assertEqual(res.returncode, 0, res.stderr)
 
 

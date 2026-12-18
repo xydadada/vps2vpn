@@ -1141,6 +1141,9 @@ const SORTS = {
   exp: (a, b) => (a.expire_at || 9e12) - (b.expire_at || 9e12) || a.id - b.id,
   seen: (a, b) => (b.online ? 1 : 0) - (a.online ? 1 : 0) || b.last_seen - a.last_seen
 };
+function matchesUserSearch(u, q) {
+  return !q || u.name.toLowerCase().includes(q) || (u.note || '').toLowerCase().includes(q);
+}
 async function bulk(action) {
   const current = pageCurrent('users');
   if (!current()) return;
@@ -1161,6 +1164,16 @@ async function bulk(action) {
   if (action === 'rotate' && !await confirmBox(t('q_bulk_rotate')(ids.length), t('confirm_bulk_rotate'), {confirm: t('b_rotate')})) return;
   if (!current()) return;
   if (selectionChanged()) return toast(t('selection_changed'), 'err');
+  // Polling updates the data even while a dialog defers the list redraw.
+  const q = S.q.toLowerCase(), activeFilter = FILTERS[S.f] || FILTERS.all;
+  const missing = new Set(ids);
+  for (const u of S.data.users) {
+    if (missing.has(u.id) && matchesUserSearch(u, q) && activeFilter(u)) missing.delete(u.id);
+  }
+  if (missing.size) {
+    drawUsers();
+    return toast(t('selection_changed'), 'err');
+  }
   try {
     const r = await api('users-bulk', {ids, action, value});
     if (!current()) return;
@@ -1184,7 +1197,7 @@ function renderUsersList() {
   let localCount = 0;
   for (const u of us) {
     if (S.data.node_master && !u.remote_id) localCount++;
-    if (q && !u.name.toLowerCase().includes(q) && !(u.note || '').toLowerCase().includes(q)) continue;
+    if (!matchesUserSearch(u, q)) continue;
     for (let i = 0; i < filterKeys.length; i++) if (FILTERS[filterKeys[i]](u)) chipCounts[i]++;
     if (activeFilter(u)) list.push(u);
   }

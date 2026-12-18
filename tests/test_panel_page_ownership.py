@@ -20,7 +20,7 @@ DRAW = {
     'monitor': section('async function drawMonitor()', '/* ---------------- settings'),
 }
 CALLBACKS = {
-    'users': (section('async function bulk(', 'function usageBar('), "bulk('disable')"),
+    'users': (section('const FILTERS =', 'function usageBar('), "bulk('disable')"),
     'members': (section('  const fbAct =', '  const fbDetail ='), "fbAct({id:1},'done')"),
     'servers': ('const add={},code={value:"REDACTED"},name={value:"REDACTED"};\n' +
                 section('  add.onclick =', '  const act = async (btn, id,'), 'add.onclick()'),
@@ -51,7 +51,7 @@ class PanelPageOwnership(unittest.TestCase):
         callback, invoke = CALLBACKS[page]
         prelude = '''
 const assert=require('node:assert/strict');
-const S={view:PAGE,viewSeq:1,pageSeq:0,sessionSeq:1,data:{settings:{}},sel:new Set([1])};
+const S={view:PAGE,viewSeq:1,pageSeq:0,sessionSeq:1,data:{settings:{},users:[{id:1}]},q:'',sel:new Set([1])};
 let view={},drawings=0,loads=0,L='en';
 const $=id=>id==='view'?view:null;
 const pending=[],api=()=>new Promise((resolve,reject)=>pending.push({resolve,reject}));
