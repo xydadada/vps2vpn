@@ -612,12 +612,19 @@ class _Deadline:
 
     def __init__(self, conn, seconds):
         self.conn, self.expired = conn, False
+        self._response_sock = None
         self._timer = threading.Timer(max(0.0, seconds), self._fire)
         self._timer.daemon = True
 
+    def getresponse(self):
+        # With Connection: close, getresponse() clears conn.sock but the response's
+        # makefile keeps that same socket open until the body has been read.
+        self._response_sock = self.conn.sock
+        return self.conn.getresponse()
+
     def _fire(self):
         self.expired = True
-        sock = self.conn.sock
+        sock = self.conn.sock or self._response_sock
         if sock is not None:
             try:
                 socket.socket.shutdown(sock, socket.SHUT_RDWR)  # the plain socket's: leaves the TLS state alone
@@ -716,7 +723,7 @@ def _request(server, body, timeout=15):
                 conn.request('POST', url.path + '/api/node/sync', body=payload,
                              headers={'Content-Type': 'application/json', 'X-V2V': '1',
                                       'Authorization': 'Bearer ' + server['key']})
-                r = conn.getresponse()
+                r = limit.getresponse()
                 # one byte past the limit tells a complete answer from a cut one: a cut answer can still be valid
                 # JSON (an object that simply ends early), so it must be refused, not parsed
                 data = r.read(SYNC_ANSWER_MAX + 1)

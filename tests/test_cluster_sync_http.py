@@ -2,6 +2,7 @@
 
 The main sync loop catches SyncError to keep unrelated nodes running.
 """
+import http.client
 import socket
 import threading
 import time
@@ -130,6 +131,53 @@ class NodeSyncBudget(unittest.TestCase):
         with self.assertRaisesRegex(cluster.SyncError, 'longer than'):
             self.request(mock.Mock(return_value=sock), tls_time=16)
         sock.getpeercert.assert_not_called()
+
+    def test_response_owned_socket_is_cut_off_at_the_deadline(self):
+        """Connection: close hands the socket to HTTPResponse before the body is read."""
+        ours, theirs = socket.socketpair()
+        self.addCleanup(ours.close)
+        self.addCleanup(theirs.close)
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+        detached = []
+
+        class Connection(http.client.HTTPConnection):
+            def __init__(self, host, port, context, timeout):
+                super().__init__(host, port, timeout=timeout)
+
+            def connect(self):
+                self.sock = ours
+                ours.settimeout(1)
+
+            def getresponse(self):
+                response = super().getresponse()
+                detached.append(self.sock is None)
+                return response
+
+        def drip():
+            try:
+                theirs.recv(4096)
+                theirs.sendall(b'HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n'
+                               b'{"ok":true,"info":{},"idmap":{},"traffic":{}}')
+                # The prefix is valid JSON even if the response is cut short.
+                for _ in range(120):
+                    if stop.wait(0.02):
+                        return
+                    theirs.sendall(b' ')
+                theirs.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+        threading.Thread(target=drip, daemon=True).start()
+        with mock.patch.object(cluster.paths, 'LIVE', False), \
+                mock.patch.object(cluster, '_ssl_context', return_value=None), \
+                mock.patch.object(socket.socket, 'getpeercert', create=True, return_value=b'fixture cert'), \
+                mock.patch.object(http.client, 'HTTPSConnection', Connection):
+            started = time.monotonic()
+            with self.assertRaisesRegex(cluster.SyncError, 'longer than'):
+                cluster._request(self.server, {}, timeout=0.2)
+            self.assertEqual(detached, [True])
+            self.assertLess(time.monotonic() - started, 2)
 
 
 class NodeSyncHttpErrors(tu.Base):
