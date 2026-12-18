@@ -1956,21 +1956,25 @@ function drawSettings() {
   const certBtn = h('button', {class: 'btn sm', type: 'button'}, icon('lock'), t('cert_now'));
   certBtn.onclick = async () => { if (!current()) return; certBtn.disabled = true; try { await api('cert', {}); if (current()) toast('…'); } catch (e) { if (current()) err(e); } finally { certBtn.disabled = false; } };
   const saveBtn = h('button', {class: 'btn primary'}, icon('check'), t('save'));
+  const formValue = el => el.type === 'checkbox' ? el.checked : el.value;
+  let savedValues;
+  const dirty = () => inputs.some((el, i) => formValue(el) !== savedValues[i]);
   saveBtn.onclick = async () => {
     if (!current() || saveBtn.disabled) return;
     settingsNotice('');
-    const read = el => el.type === 'checkbox' ? el.checked : el.type === 'number' ? numOrNull(el.value) : el.value;
-    const body = {};
-    for (const el of inputs) body[el.dataset.k] = read(el);
+    const submitted = inputs.map(formValue), body = {};
+    inputs.forEach((el, i) => { body[el.dataset.k] = el.type === 'number' ? numOrNull(submitted[i]) : submitted[i]; });
     if (!body.reality_enabled && !body.hy2_enabled && !body.tuic_enabled) return settingsNotice(t('proto_one'), 'failed');
     saveBtn.disabled = true;
     try {
       const result = await api('settings', body);
       if (!current()) return;
       if (result?.ok !== true) throw Error(KT.failed);
+      // A confirmed write changes the baseline even if reloading the state fails.
+      savedValues = submitted;
       await load();
       if (!current()) return;
-      if (inputs.some(el => read(el) !== body[el.dataset.k])) return settingsNotice(t('kept_edits'), 'pending');
+      if (dirty()) return settingsNotice(t('kept_edits'), 'pending');
       if ($('view').querySelector('.quick-settings input:disabled')) return settingsNotice(t('saved'));
       if (L !== renderedLang) await renderShell(); else redraw();
       settingsNotice(t('saved'));
@@ -2005,8 +2009,7 @@ function drawSettings() {
       certStatus(S.data.cert.status), h('div', null, certBtn))),
     clientPanel(s, inp),
     h('div', {class: 'save-bar'}, h('span', {id: 'settingsNotice', class: 'setting-note', role: 'status'}), saveBtn)));
-  const initial = inputs.map(el => el.type === 'checkbox' ? el.checked : el.value);
-  const dirty = () => inputs.some((el, i) => (el.type === 'checkbox' ? el.checked : el.value) !== initial[i]);
+  savedValues = inputs.map(formValue);
   for (const el of inputs) el.oninput = () => settingsNotice(dirty() ? t('unsaved') : '', 'pending');
   S.settingsEdited = () => saveBtn.disabled || pick.disabled || document.querySelector('.quick-settings input:disabled') || dirty();
 }
