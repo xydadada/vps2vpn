@@ -558,13 +558,13 @@ def decide(rid, approve, add_gb=None, answer=''):
         db.decide_request(rid, 'approved', answer, gb)
 
 
-def top_up(u, gb):
+def top_up(u, gb, now=None):
     """`gb` more for the current period ("exams this month"), dropped at the account's next traffic reset. Raising
     the plan itself is the owner's edit. An approved request and the owner's own "Add data" both come here.
     Call it inside a transaction; returns True when the account had a quota to add to (unlimited stays so)."""
     if not u['quota_gb']:
         return False
-    now = time.time()
+    now = time.time() if now is None else now
     if u['reset_day']:
         db.advance_period(u, now)
     db.update_user(u['id'], extra_gb=extra(u) + gb)
