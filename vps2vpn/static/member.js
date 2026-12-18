@@ -515,12 +515,15 @@ function routingPanel() {
     return h('div', {class: 'm-rt-row'}, h('span', null, t('rt_' + k)), seg);
   });
   const ta = {}, draft = M.routingDraft;
+  let submitted = null;
   const unsaved = h('span', {class: 'muted m-tip', role: 'status'}, t('rt_unsaved'));
   const savedText = k => (r.lists[k] || []).join('\n');
   const track = () => {
     if (r !== M.me?.routing) return;
     for (const k of Object.keys(ta)) {
-      if (ta[k].value === savedText(k)) delete draft[k];
+      // Reverting to the old value is still an edit while a different value is being saved.
+      // A refreshed panel compares that draft against the new server response.
+      if (ta[k].value === savedText(k) && (!submitted || ta[k].value === submitted[k])) delete draft[k];
       else draft[k] = ta[k].value;
     }
     const pending = Object.keys(draft).length > 0;
@@ -534,19 +537,26 @@ function routingPanel() {
   track();
   const save = h('button', {class: 'btn primary'}, icon('check'), t('rt_save'));
   save.onclick = async () => {
-    if (!owner()) return;
+    if (!owner() || submitted) return;
     save.disabled = true;
+    const lists = {block: ta.block.value, direct: ta.direct.value, proxy: ta.proxy.value};
+    submitted = lists;
     try {
-      const lists = {block: ta.block.value, direct: ta.direct.value, proxy: ta.proxy.value};
       const j = await api('routing', {lists}, owner);
       if (!owner()) return;
+      submitted = null;
       r.lists = j.routing.lists;
       for (const k of Object.keys(ta)) {
         if (ta[k].value === lists[k]) ta[k].value = savedText(k);
       }
       const pending = track();
       toast(t(pending ? 'rt_pending' : 'rt_saved'));
-    } catch (e) { err(e); }
+    } catch (e) {
+      if (!owner()) return;
+      submitted = null;
+      track();
+      err(e);
+    }
     save.disabled = false;
   };
   return panel(t('rt'), null, null, h('div', {class: 'stack'},

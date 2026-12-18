@@ -187,6 +187,45 @@ assert.equal(notices.at(-1)[0],t('rt_saved'));
 assert.deepEqual(M.me.routing.lists.direct,['new.example']);
 ''')
 
+    def test_reverting_a_submitted_rule_survives_an_invite_refresh(self):
+        self.run_js(r'''
+M.hello.invites=true;
+const data=rule=>({...member('member'),routing:{switches:{},max:100,
+  lists:{block:[rule],direct:[],proxy:[]}}});
+const ready=renderHome();answer(0,data('before.example'));await ready;
+const inputs=()=>nodes.filter(n=>n.tag==='textarea').slice(-3);
+const hint=()=>[...nodes].reverse().find(n=>n.attrs.role==='status' && textOf(n)===t('rt_unsaved'));
+const [block]=inputs(), edit=text=>{block.value=text;block.oninput();};
+edit('submitted.example');
+const saving=findButton(t('rt_save')).onclick(), request=pending.length-1;
+edit('before.example');
+const invite=findButton(t('make')).onclick();
+answer(pending.length-1,{code:'EXAMPLE'});await flush();
+assert.equal(pending.at(-1).url,'api/me');answer(pending.length-1,data('submitted.example'));await invite;
+answer(request,{routing:data('submitted.example').routing});await saving;
+assert.equal(inputs()[0].value,'before.example');assert.equal(hint().hidden,false);
+assert.deepEqual(M.me.routing.lists.block,['submitted.example']);
+const retry=findButton(t('rt_save')).onclick();
+assert.equal(JSON.parse(pending.at(-1).opt.body).lists.block,'before.example');
+answer(pending.length-1,{routing:data('before.example').routing});await retry;
+assert.equal(hint().hidden,true);
+''')
+
+    def test_revert_is_clean_again_if_the_save_is_rejected(self):
+        self.run_js(r'''
+await showHome('member');
+M.me.routing={switches:{},lists:{block:[],direct:[],proxy:[]},max:100};
+routingPanel();
+const block=nodes.filter(n=>n.tag==='textarea').at(-3);
+const hint=nodes.find(n=>n.attrs.role==='status' && textOf(n)===t('rt_unsaved'));
+block.value='new.example';block.oninput();
+const saving=findButton(t('rt_save')).onclick();
+block.value='';block.oninput();assert.equal(hint.hidden,false);
+answer(pending.length-1,{error:'invalid rule'},400);await saving;
+assert.equal(block.value,'');assert.equal(hint.hidden,true);
+assert.deepEqual(M.routingDraft,{});
+''')
+
     def test_invite_refresh_preserves_only_edited_rules_for_the_same_member(self):
         self.run_js(r'''
 M.hello.invites=true;
