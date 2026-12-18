@@ -26,7 +26,7 @@ CALLBACKS = {
                 section('  add.onclick =', '  const act = async (btn, id,'), 'add.onclick()'),
     'monitor': ('const scan={};\n' + section('  scan.onclick =', '  const sep ='), 'scan.onclick()'),
     'settings': ('const saveBtn={},inputs=[{dataset:{k:"reality_enabled"},type:"checkbox",checked:true}];\n' +
-                 section('  saveBtn.onclick = async () => {', "  $('view').replaceChildren(h('section', {class: 'page'},\n    panel(t('s_proto')"), 'saveBtn.onclick()'),
+                 section('  const formValue = el =>', "  $('view').replaceChildren(h('section', {class: 'page'},\n    panel(t('s_proto')"), 'saveBtn.onclick()'),
     'system': ('const tgOffBtn={};\n' + section('  tgOffBtn.onclick =', '  const tgConnBtn ='), 'tgOffBtn.onclick()'),
 }
 

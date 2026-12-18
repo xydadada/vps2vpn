@@ -1941,20 +1941,23 @@ function drawSettings() {
   const certBtn = h('button', {class: 'btn sm', type: 'button'}, icon('lock'), t('cert_now'));
   certBtn.onclick = async () => { if (!current()) return; certBtn.disabled = true; try { await api('cert', {}); if (current()) toast('…'); } catch (e) { if (current()) err(e); } finally { certBtn.disabled = false; } };
   const saveBtn = h('button', {class: 'btn primary'}, icon('check'), t('save'));
+  const formValue = el => el.type === 'checkbox' ? el.checked : el.value;
+  let savedValues;
   saveBtn.onclick = async () => {
     if (!current() || saveBtn.disabled) return;
-    const read = el => el.type === 'checkbox' ? el.checked : el.type === 'number' ? numOrNull(el.value) : el.value;
-    const body = {};
-    for (const el of inputs) body[el.dataset.k] = read(el);
+    const submitted = inputs.map(formValue), body = {};
+    inputs.forEach((el, i) => { body[el.dataset.k] = el.type === 'number' ? numOrNull(submitted[i]) : submitted[i]; });
     if (!body.reality_enabled && !body.hy2_enabled && !body.tuic_enabled) return toast(t('proto_one'), 'err');
     saveBtn.disabled = true;
     try {
       const result = await api('settings', body);
       if (!current()) return;
       if (result?.ok !== true) throw Error(KT.failed);
+      // A confirmed write changes the baseline even if reloading the state fails.
+      savedValues = submitted;
       await load();
       if (!current()) return;
-      if (inputs.some(el => read(el) !== body[el.dataset.k])) return toast(t('kept_edits'));
+      if (inputs.some((el, i) => formValue(el) !== savedValues[i])) return toast(t('kept_edits'));
       toast(t('saved'));
       if ($('view').querySelector('.quick-settings input:disabled')) return;
       if (L !== renderedLang) await renderShell(); else redraw();
@@ -1989,9 +1992,9 @@ function drawSettings() {
       certStatus(S.data.cert.status), h('div', null, certBtn))),
     clientPanel(s, inp),
     h('div', {class: 'save-bar'}, saveBtn)));
-  const initial = inputs.map(el => el.type === 'checkbox' ? el.checked : el.value);
+  savedValues = inputs.map(formValue);
   S.settingsEdited = () => saveBtn.disabled || pick.disabled || document.querySelector('.quick-settings input:disabled') ||
-    inputs.some((el, i) => (el.type === 'checkbox' ? el.checked : el.value) !== initial[i]);
+    inputs.some((el, i) => formValue(el) !== savedValues[i]);
 }
 function clientPanel(s, inp) {
   const c = S.data.client || {}, f = c.found;

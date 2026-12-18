@@ -182,7 +182,7 @@ assert.equal(redraws, 1);
 ''')
 
     def test_settings_edits_during_post_or_reload_survive_and_can_be_saved(self):
-        save = section('  saveBtn.onclick = async () => {', "  $('view').replaceChildren(h('section', {class: 'page'},\n    panel(t('s_proto')")
+        save = section('  const formValue = el =>', "  $('view').replaceChildren(h('section', {class: 'page'},\n    panel(t('s_proto')")
         self.run_js('''
 const current = pageCurrent('settings', true), renderedLang = L, saveBtn = {};
 const name = {dataset:{k:'node_name'},type:'text',value:'first'};
@@ -223,8 +223,49 @@ assert.equal(saveBtn.disabled, false);
 assert.equal(redraws, 1);
 ''')
 
+    def test_reverting_to_the_original_value_during_save_survives_refresh(self):
+        save = section('  const formValue = el =>', "  $('view').replaceChildren(h('section', {class: 'page'},\n    panel(t('s_proto')")
+        baseline = section('  savedValues = inputs.map(', '\n}')
+        self.run_js('''
+const current = pageCurrent('settings', true), renderedLang = L, saveBtn = {}, pick = {};
+const name = {dataset:{k:'node_name'},type:'text',value:'A'};
+const toggle = {dataset:{k:'hy2_enabled'},type:'checkbox',checked:false};
+const port = {dataset:{k:'reality_port'},type:'number',value:''};
+const numOrNull = v => v === '' ? null : Number(v);
+const inputs = [name, toggle, port, {dataset:{k:'reality_enabled'},type:'checkbox',checked:true}];
+const redraw = () => {redraws++;};
+''' + save + baseline + '''
+name.value = 'B'; toggle.checked = true; port.value = '443';
+const saving = saveBtn.onclick();
+name.value = 'A';
+pending[0].resolve({ok:true}); await settle();
+toggle.checked = false; port.value = '';
+const fresh = state('saved');
+Object.assign(fresh.settings, pending[0].body);
+pending[1].resolve(fresh); await saving;
+assert.ok(S.settingsEdited(), 'the original values are now unsaved edits');
+const refreshing = refresh(true);
+pending[2].resolve(fresh); await settle(); pending[3].resolve({days:[]}); await refreshing;
+assert.equal(redraws, 0);
+assert.deepEqual(messages, ['kept_edits','refresh_kept']);
+name.value = 'B'; toggle.checked = true;
+assert.ok(S.settingsEdited(), 'a cleared numeric field is still an edit');
+port.value = '443';
+assert.equal(S.settingsEdited(), false);
+toggle.checked = false;
+assert.ok(S.settingsEdited(), 'a reverted checkbox is still an edit');
+const failed = saveBtn.onclick();
+pending[4].reject(Error('rejected')); await failed;
+assert.ok(S.settingsEdited(), 'a failed write must not move the baseline');
+const retry = saveBtn.onclick();
+toggle.checked = true;
+pending[5].resolve({ok:true}); await settle(); pending[6].reject(Error('offline')); await retry;
+assert.ok(S.settingsEdited(), 'a confirmed write still counts if the reload failed');
+assert.deepEqual(errors, ['rejected','offline']);
+''')
+
     def test_saving_the_form_does_not_retire_a_pending_switch(self):
-        save = section('  saveBtn.onclick = async () => {', "  $('view').replaceChildren(h('section', {class: 'page'},\n    panel(t('s_proto')")
+        save = section('  const formValue = el =>', "  $('view').replaceChildren(h('section', {class: 'page'},\n    panel(t('s_proto')")
         self.run_js('''
 S.data = state('original');
 const current = pageCurrent('settings', true), renderedLang = L, saveBtn = {};
@@ -268,7 +309,7 @@ assert.equal(S.sys[0].t, 750);
 ''')
 
     def test_settings_button_preserves_the_page_selected_while_saving(self):
-        save = section('  saveBtn.onclick = async () => {', "  $('view').replaceChildren(h('section', {class: 'page'},\n    panel(t('s_proto')")
+        save = section('  const formValue = el =>', "  $('view').replaceChildren(h('section', {class: 'page'},\n    panel(t('s_proto')")
         self.run_js('''
 const current = pageCurrent('settings', true), saveBtn = {}, inputs = [
   {dataset:{k:'reality_enabled'},type:'checkbox',checked:true}
