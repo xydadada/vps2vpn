@@ -511,6 +511,7 @@ async function renderSetup() {
 /* ---------------- login ---------------- */
 function renderLogin() {
   clearInterval(S.timer);
+  S.refreshFeedback = null;
   S.viewSeq++; S.drawerSeq++; S.refreshSeq++; S.refreshing = false;
   S.loadSeq++; S.daysSeq++; S.sysSeq++; S.sessionSeq++;
   document.body.style.overflow = '';
@@ -705,6 +706,8 @@ function go(v, how) {
   else if (how !== 'none' && location.hash !== '#' + v) {
     try { history[how === 'replace' || S.view === v ? 'replaceState' : 'pushState'](null, '', '#' + v); } catch (e) { /* sandboxed: no history */ }
   }
+  if (v === 'feedback' && S.refreshFeedback?.()) return;
+  S.refreshFeedback = null;
   S.view = v;
   S.viewSeq++;
   for (const ch of Object.values(S.charts)) if (ch && ch.destroy) ch.destroy();
@@ -1589,6 +1592,14 @@ async function drawFeedback(drafts = new Map()) {
   const current = pageCurrent('feedback', true);
   if (!current()) return;
   const redraw = () => { if (current()) return drawFeedback(drafts); };
+  let writes = 0, changed = false;
+  S.refreshFeedback = () => {
+    if (!current()) return false;
+    // Leave the editor and its request together until all replies have settled.
+    if (writes) changed = true;
+    else redraw();
+    return true;
+  };
   const s = S.data.settings, view = $('view');
   view.replaceChildren(h('div', {class: 'skeleton', style: 'height:200px'}));
   let fb;
@@ -1596,7 +1607,6 @@ async function drawFeedback(drafts = new Map()) {
   catch (e) { if (current()) { view.replaceChildren(retryBox(e.message, redraw)); err(e); } return; }
   if (!current()) return;
   const cb = k => { const e = h('input', {type: 'checkbox', checked: !!s[k]}); e.onchange = () => saveSettings({[k]: e.checked}); return check(t(k), e); };
-  let writes = 0, changed = false;
   const fbAct = async (x, a, body) => {
     if (!current() || x.saving) return;
     x.saving = true;
