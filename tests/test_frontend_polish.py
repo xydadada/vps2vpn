@@ -14,6 +14,63 @@ def _read(name):
 
 class FrontendPolishTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'needs Node.js')
+    def test_request_confirmation_is_scoped_and_blocks_duplicate_decisions(self):
+        app = _read('app.js')
+        actions = app[app.index('function requestActions('):app.index('async function drawMembers()')]
+        script = r'''
+const assert = require('node:assert/strict');
+const h = (tag, attrs, ...kids) => ({tag, ...attrs, kids});
+const L = 'en', t = key => key === 'asked' ? ' (asked for {n} GB)' : key;
+const icon = x => x, errors = [], err = e => errors.push(e);
+const numOrNull = v => v === '' ? null : Number(v);
+let options, answer, finish, current = true;
+const modal = o => { options = o; return new Promise(resolve => { answer = resolve; }); };
+const calls = [], submit = (url, body) => {
+  calls.push([url, body]);
+  return new Promise((resolve, reject) => { finish = {resolve, reject}; });
+};
+''' + actions + r'''
+(async () => {
+  const r = {id:7, name:'Example', reason:'Travel', add_gb:30};
+  const [yes, no] = requestActions(r, () => current, submit).kids;
+  const cancel = yes.onclick();
+  assert.equal(options.value, '30');
+  assert.equal(options.min, 0.1);
+  assert.equal(options.max, 100000);
+  assert.match(options.title, /30 GB/);
+  assert.match(options.text, /Travel/);
+  assert.equal(options.label, 'approve_gb');
+  assert.equal(options.hint, 'approve_tip');
+  answer(null); await cancel;
+  const stale = yes.onclick(); current = false; answer('20'); await stale;
+  assert.deepEqual(calls, []);
+  current = true;
+  const saving = yes.onclick(); answer('1.5'); await Promise.resolve();
+  assert.ok(yes.disabled && no.disabled);
+  await no.onclick();
+  assert.deepEqual(calls, [['requests/7/approve', {add_gb:1.5}]]);
+  finish.reject(Error('failed')); await saving;
+  assert.equal(errors.length, 1);
+  assert.ok(!yes.disabled && !no.disabled);
+  const decline = no.onclick();
+  assert.equal(options.maxlength, 200);
+  answer('Later'); await Promise.resolve();
+  assert.deepEqual(calls[1], ['requests/7/reject', {answer:'Later'}]);
+  finish.resolve(); await decline;
+  const original = yes.onclick();
+  assert.equal(options.required, false);
+  assert.equal(options.placeholder, '30');
+  answer(''); await Promise.resolve();
+  assert.deepEqual(calls[2], ['requests/7/approve', {add_gb:null}]);
+  finish.resolve(); await original;
+  process.stdout.write('done');
+})().catch(e => {console.error(e); process.exit(1);});
+'''
+        result = subprocess.run(['node'], input=script, encoding='utf-8', capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'done')
+
+    @unittest.skipUnless(shutil.which('node'), 'needs Node.js')
     def test_js_files_parse_cleanly(self):
         for name in ('kit.js', 'app.js', 'member.js'):
             res = subprocess.run(['node', '--check', str(STATIC / name)],
