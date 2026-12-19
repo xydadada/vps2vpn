@@ -1936,7 +1936,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.json({'ok': True, 'ids': made})
 
     def api_users_bulk(self, method, s):
-        """One action on many users: enable, disable, reset, rotate, delete, extend (days), add_gb, set_quota."""
+        """Apply one action to selected users. For extensions and additions distinguish processed from changed."""
         if method != 'POST':
             return self.json({'error': 'POST only'}, 405)
         d = self.body_json()
@@ -1986,6 +1986,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             and int(max(user['expire_at'], now) + value * 86400) > MAX_ACCOUNT_EXPIRE_AT):
                         return self.json({'error': 'expire_at is out of supported range'}, 400)
             done = 0
+            applied = 0
+            skip_reason = 'unavailable'   # missing or managed by another server
             managed = bool(db.settings()['node_master'])
             covered = set()
             if action in ('extend', 'delete'):
@@ -2031,17 +2033,38 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 elif action == 'delete':
                     db.delete_user(uid)
                 elif action == 'extend':
+                    skip_reason = 'unchanged' if u['expire_at'] else 'no_expiry'
                     if u['expire_at'] and uid not in covered:  # from the old date, or today if it passed
                         new_exp = int(max(u['expire_at'], now) + value * 86400)
+                        if new_exp == u['expire_at']:
+                            continue
                         db.update_user(uid, expire_at=new_exp)
-                        _propagate_lifetime(uid, u['expire_at'], new_exp)
+                        updated = _propagate_lifetime(uid, u['expire_at'], new_exp)
+                        # Count selected descendants here, even if their turn came first. The owner may
+                        # have selected just part of a tree or a child already at the resulting date.
+                        applied += 1
+                        for cid in covered.intersection(updated):
+                            child = chosen[cid]
+                            if child['expire_at'] != new_exp and not (managed and child['remote_id']):
+                                applied += 1
                 elif action == 'add_gb':
+                    skip_reason = 'unchanged' if u['quota_gb'] else 'unlimited'
                     if u['quota_gb']:      # unlimited stays unlimited
+                        if u['quota_gb'] + value == u['quota_gb']:
+                            continue
                         db.update_user(uid, quota_gb=u['quota_gb'] + value)
+                        applied += 1
                         reset_ids.append(uid)          # more quota: running out again is told again
                 elif action == 'add_extra':
                     # this period only, like an approved request: what the owner gives without being asked
-                    if members.top_up(u, value):
+                    skip_reason = 'unlimited'
+                    if members.top_up(u, value, now):
+                        # top_up can roll the period forward. Use its updated snapshot as the base.
+                        base = members.extra(u)
+                        if base + value == base:
+                            skip_reason = 'unchanged'
+                            continue
+                        applied += 1
                         reset_ids.append(uid)          # more quota: running out again is told again
                 elif action == 'set_quota':
                     db.update_user(uid, quota_gb=value)
@@ -2050,6 +2073,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     ded = members.deduct_after_quota(u, value)
                     if ded is not None:
                         db.update_user(uid, invite_deduct=ded)
+            if action == 'add_extra' and reset_ids:
+                # The batch becomes visible together. If it crossed local midnight, carry just this
+                # grant into each newly due period, leaving other accounts' accumulated extras alone.
+                finished = time.time()
+                if clock.date_of(finished) != clock.date_of(now):
+                    cache = {}
+                    for uid in reset_ids:
+                        u = db.user(uid)
+                        if u['reset_day'] and db.advance_period(u, finished, cache):
+                            db.update_user(uid, extra_gb=value)
         # Alert receipts include an in-memory cache: change them only after commit.
         for uid in reset_ids:
             jobs.forget_quota_alerts(uid)
@@ -2058,7 +2091,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         still = 0
         if action == 'enable':
             still = sum(1 for uid in ids if (lambda x: x and not x['enabled'] and x['disabled_reason'] in ('expired', 'quota'))(db.user(uid)))
-        return self.json({'ok': True, 'done': done, 'still_paused': still})
+        result = {'ok': True, 'done': done, 'still_paused': still}
+        if action in ('extend', 'add_gb', 'add_extra'):
+            result.update(applied=applied, skipped=len(ids) - applied)
+            if len(ids) == 1 and not applied:
+                result['skip_reason'] = skip_reason
+        return self.json(result)
 
     def api_users_export(self, method, s):
         """All users as CSV (opens in Excel / Numbers). Contains subscription links: keep it private."""
