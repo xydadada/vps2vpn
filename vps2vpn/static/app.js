@@ -564,10 +564,21 @@ function drawerCurrent(sequence) {
 }
 // Logo: picked, checked and saved on its own (it is not part of the form or the 5 s state poll)
 function logoField() {
+  const current = pageCurrent('settings'), session = S.sessionSeq;
   const file = h('input', {type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', hidden: true});
   const save = async logo => {
-    try { await api('settings', {brand_logo: logo}); S.brand.logo = logo; toast(t('saved')); renderShell(); }
-    catch (e) { err(e); }
+    if (!current() || file.disabled) return;
+    file.disabled = true;
+    try {
+      const result = await api('settings', {brand_logo: logo});
+      if (session !== S.sessionSeq) return;
+      if (result?.ok !== true) throw Error(KT.failed);
+      S.brand.logo = logo;
+      document.querySelector('.brand .seal')?.replaceWith(seal());
+      document.querySelector('.logo-field')?.replaceWith(logoField());
+      if (current()) toast(t('saved'));
+    } catch (e) { if (current()) err(e); }
+    finally { file.disabled = false; }
   };
   file.onchange = () => {
     const f = file.files && file.files[0];
@@ -578,7 +589,7 @@ function logoField() {
     r.onload = () => save(String(r.result));
     r.readAsDataURL(f);
   };
-  return h('div', {class: 'field'}, h('span', null, t('logo')),
+  return h('div', {class: 'field logo-field'}, h('span', null, t('logo')),
     h('div', {class: 'logo-row'}, seal(), h('button', {class: 'btn sm', type: 'button', onclick: () => file.click()}, t('logo_pick')),
       S.brand.logo ? h('button', {class: 'btn sm ghost', type: 'button', onclick: () => save('')}, t('logo_reset')) : null, file),
     h('em', null, t('logo_hint')));
@@ -1145,7 +1156,7 @@ function updateHome() {
   loadSys(false);
 }
 
-async function changePort(line, name, redraw) {
+async function changePort(line, name, redraw, applied) {
   const current = pageCurrent(S.view);
   if (!current()) return;
   if (!await confirmBox(t('change_port_q')(name), t('change_port_tip'), {confirm: t('change_port')})) return;
@@ -1153,6 +1164,8 @@ async function changePort(line, name, redraw) {
   try {
     const r = await api('change-port', {line});
     if (!current()) return;
+    if (r?.ok !== true || !Number.isInteger(r.port)) throw Error(KT.failed);
+    if (applied) applied(r.port);
     const ff = r.firewall_failed && r.firewall_failed.length;
     toast(ff ? t('port_changed_fw')(r.port, r.firewall_failed.join(', ')) : t('port_changed')(r.port), ff ? 'err' : undefined);
     await load();
@@ -1936,8 +1949,23 @@ function drawSettings() {
     pick.disabled = false;
   };
   const proto = (k, title, desc, ...grid) => h('div', {class: 'proto'}, check(title, cb(k)), h('em', null, desc), h('div', {class: 'form-grid'}, ...grid));
-  const portBtn = (line, name) => s[line === 'reality' ? 'reality_enabled' : line + '_enabled'] ?
-    h('div', {class: 'full'}, h('button', {class: 'btn sm', type: 'button', title: t('change_port_tip'), onclick: () => { if (current()) changePort(line, name, redraw); }}, icon('refresh'), t('change_port'))) : null;
+  const rotatePort = async (line, name) => {
+    if (!current() || saveBtn.disabled) return;
+    const key = line + '_port', i = inputs.findIndex(el => el.dataset.k === key);
+    const input = inputs[i], before = input.value;
+    saveBtn.disabled = true;
+    try {
+      await changePort(line, name, null, port => {
+        // Only this port was saved. Keep other drafts and edits made during the request.
+        S.data.settings[key] = port;
+        savedValues[i] = String(port);
+        if (input.value === before) input.value = String(port);
+        input.oninput?.();
+      });
+    } finally { saveBtn.disabled = false; }
+  };
+  const portBtn = (line, name) => s[line + '_enabled'] ?
+    h('div', {class: 'full'}, h('button', {class: 'btn sm', type: 'button', title: t('change_port_tip'), onclick: () => rotatePort(line, name)}, icon('refresh'), t('change_port'))) : null;
   const certBtn = h('button', {class: 'btn sm', type: 'button'}, icon('lock'), t('cert_now'));
   certBtn.onclick = async () => { if (!current()) return; certBtn.disabled = true; try { await api('cert', {}); if (current()) toast('…'); } catch (e) { if (current()) err(e); } finally { certBtn.disabled = false; } };
   const saveBtn = h('button', {class: 'btn primary'}, icon('check'), t('save'));
