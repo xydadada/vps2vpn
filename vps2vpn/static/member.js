@@ -554,8 +554,9 @@ function watchReplies(replies, current, badge, receipt) {
 
 function feedbackPanel() {
   const owner = memberOwner();
-  const ta = h('textarea', {rows: '3', maxlength: '1000', style: 'width:100%;resize:vertical', placeholder: t('fb_ph'), 'aria-label': t('fb')});
+  const ta = h('textarea', {rows: '3', style: 'width:100%;resize:vertical', placeholder: t('fb_ph'), 'aria-label': t('fb')});
   const list = h('div', {class: 'tl'}), b = h('button', {class: 'btn primary'}, icon('check'), t('fb_send'));
+  const limit = feedbackLimit(ta, b, 1000);
   const receipt = h('div', {class: 'act-grid fb-receipt'}), badge = chip('info', t('fb_new'));
   badge.hidden = !M.me.feedback_unread;
   const load = memberList(list, owner, 'feedback?peek=1', (r, current) => {
@@ -579,11 +580,10 @@ function feedbackPanel() {
   };
   let attempt;
   b.onclick = async () => {
-    if (b.disabled || !owner()) return;
+    if (!owner() || !limit.update()) return;
     const text = ta.value;
-    if (!text.trim()) return ta.focus();
     if (attempt?.text !== text) attempt = {text, request_id: globalThis.crypto?.randomUUID?.()};
-    b.disabled = true;
+    limit.setBusy(true);
     try {
       const sent = await api('feedback', {...attempt, client: {platform: 'web', version: 'web'}}, owner);
       if (!owner()) return;
@@ -594,11 +594,11 @@ function feedbackPanel() {
       toast(t(edited ? 'fb_kept' : 'fb_sent'));
       fill();
     } catch (e) { err(e); }
-    finally { b.disabled = false; }
+    finally { limit.setBusy(false); }
   };
   fill();
   return panel(t('fb'), null, badge, h('div', {class: 'stack'},
-    h('p', {class: 'muted m-tip'}, t('fb_tip')), ta, h('div', {class: 'act-grid'}, b,
+    h('p', {class: 'muted m-tip'}, t('fb_tip')), h('div', null, ta, limit.count), h('div', {class: 'act-grid'}, b,
       h('button', {class: 'btn', onclick: fill}, icon('refresh'), t('fb_refresh'))), receipt, list));
 }
 function invitesPanel() {

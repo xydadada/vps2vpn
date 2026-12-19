@@ -21,7 +21,7 @@ DRAW = {
 }
 CALLBACKS = {
     'users': (section('const FILTERS =', 'function usageBar('), "bulk('disable')"),
-    'members': (section('  const fbAct =', '  const fbDetail ='), "fbAct({id:1},'done')"),
+    'feedback': ('const drafts=new Map();\n' + section('  const fbAct =', '  const fbDetail ='), "fbAct({id:1},'done')"),
     'servers': ('const add={},code={value:"REDACTED"},name={value:"REDACTED"};\n' +
                 section('  add.onclick =', '  const act = async (btn, id,'), 'add.onclick()'),
     'monitor': ('const scan={};\n' + section('  scan.onclick =', '  const sep ='), 'scan.onclick()'),
@@ -35,7 +35,7 @@ def scope(page):
     if page == 'users':
         return ''
     name = 'draw' + page.title()
-    start = SOURCE.index('function ' + name + '() {')
+    start = SOURCE.index('function ' + name + '(')
     end = SOURCE.index('  const d =' if page == 'system' else '  const s =', start)
     return SOURCE[SOURCE.index('\n', start) + 1:end]
 
@@ -105,6 +105,93 @@ process.stdout.write('done');
 '''
                         before = '' if stage == 'mutation' else 'pending[0].resolve({ok:true});await settle();assert.equal(loads,1);'
                         self.run_js(self.callback_script(page, script.replace('BEFORE', before).replace('TRANSITION', transition)))
+
+    def test_reply_success_only_clears_its_own_unchanged_draft(self):
+        self.run_js(self.callback_script('feedback', '''
+const row={id:1}, other={id:2};
+drafts.set(1,'first');drafts.set(2,'other');
+const a=fbAct(row,'answer',{answer:'first'});
+await fbAct(row,'answer',{answer:'first'});
+assert.equal(pending.length,1);
+const b=fbAct(other,'answer',{answer:'other'});
+drafts.set(1,'newer');
+pending[0].resolve({});await settle();pending.at(-1).resolve({});await a;
+assert.equal(drawings,0,'another reply is still in flight');
+pending[1].resolve({});await settle();pending.at(-1).resolve({});await b;
+assert.equal(drawings,1);assert.equal(drafts.get(1),'newer');assert.ok(!drafts.has(2));
+process.stdout.write('done');
+'''))
+
+    def test_manual_refresh_keeps_feedback_drafts_only_for_the_current_visit(self):
+        kit = (Path(__file__).resolve().parents[1] / 'vps2vpn/static/kit.js').read_text(encoding='utf-8')
+        limit = kit[kit.index('function feedbackLimit('):kit.index('/* ---------- animation loop')]
+        self.run_js('''
+const assert = require('node:assert/strict'), nodes = [], messages = [];
+const h = (tag, attrs, ...kids) => {
+  const el = {tag,...attrs,kids,focus(){},setAttribute(k,v){this[k]=v;},
+    replaceChildren(...items){this.kids=items;this.firstChild=items[0];}};
+  nodes.push(el); return el;
+};
+const view = h('div'), $ = id => id === 'view' ? view : ['viewTitle','viewKicker'].includes(id) ? {} : null;
+const S = {view:'feedback',viewSeq:1,sessionSeq:1,pageSeq:1,data:{settings:{}},refreshSeq:0,charts:{},sel:new Set([1])};
+const scrolls = [], window = {scrollTo:(...args) => scrolls.push(args)};
+const document = {body:{style:{}},querySelectorAll:()=>[]}, location = {hash:'#feedback'};
+const noop = () => {}, drawHome = noop, drawUsers = noop, drawMembers = noop, drawServers = noop,
+  drawMonitor = noop, drawSettings = noop, drawSystem = noop, schedulePoll = noop, setTimeout = noop;
+const t = k => k, icon = noop, fmt = {time:String}, KT = {}, PLATFORM_NAMES = {}, chip = noop,
+  tip = noop, check = noop, panel = noop, field = () => ({}), loginFrame = noop, L = 'en';
+const load = async () => {}, loadDays = load, err = e => {throw e;}, toast = text => messages.push(text);
+let finish, lists = 0;
+const api = async path => {
+  if (path === 'feedback') {lists++; return {items:[{id:1,status:'open',name:'test'}]};}
+  if (path === 'feedback/1/answer') return new Promise(resolve => finish = resolve);
+  return {text:'test'};
+};
+''' + section('function renderLogin(', 'function drawerCurrent(') +
+                    section('function go(v, how)', '/* ---------------- overview') +
+                    section('async function drawFeedback(', '/* ---------------- servers:') + limit + '''
+(async () => {
+  const last = fn => nodes.filter(fn).at(-1);
+  const open = async () => {
+    await Promise.resolve();
+    await last(n => n['aria-expanded'] === 'false').onclick();
+    return last(n => n.tag === 'textarea');
+  };
+  const edit = (area, text) => {area.value = text; area.oninput();};
+  await drawFeedback();
+  const original = await open(); edit(original, 'unsent');
+  await refresh(true);
+  const restored = await open();
+  assert.equal(restored.value, 'unsent');
+  assert.equal(lists, 2, 'the list still refreshes');
+  const sending = last(n => n.tag === 'button' && n.kids.includes('fb_answer')).onclick();
+  await refresh(true);
+  assert.equal(lists, 2, 'keep the current editor until the reply finishes');
+  edit(restored, 'newer');
+  finish({}); await sending;
+  assert.equal((await open()).value, 'newer');
+  assert.deepEqual(messages, ['fb_kept']);
+  assert.deepEqual(scrolls, [], 'manual refresh keeps the scroll position');
+  go('home', 'none'); go('feedback', 'none');
+  assert.deepEqual(scrolls, [[0,0],[0,0]], 'fresh visits start at the top');
+  const next = await open(); assert.equal(next.value, '');
+  edit(next, 'private'); renderLogin(); assert.equal(S.sel.size, 0); go('feedback', 'none');
+  assert.equal((await open()).value, '', 'a new session cannot recover another login’s text');
+  process.stdout.write('done');
+})().catch(e => {console.error(e); process.exit(1);});
+''')
+
+    def test_failed_reply_is_editable_and_can_be_retried(self):
+        self.run_js(self.callback_script('feedback', '''
+const row={id:1};drafts.set(1,'draft');
+const a=fbAct(row,'answer',{answer:'draft'});
+pending[0].reject(Error('offline'));await a;
+assert.equal(drawings,0);assert.equal(errors.length,1);assert.equal(drafts.get(1),'draft');
+const b=fbAct(row,'answer',{answer:'draft'});
+assert.equal(pending.length,2);pending[1].resolve({});await settle();
+pending.at(-1).resolve({});await b;
+assert.equal(drawings,1);assert.equal(drafts.size,0);process.stdout.write('done');
+'''))
 
     def test_current_mutations_still_refresh(self):
         for page in CALLBACKS:

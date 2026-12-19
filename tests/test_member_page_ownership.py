@@ -424,7 +424,7 @@ await showHome('member');
 M.me.features={feedback_receipts:true,feedback_seen_versions:true};
 const panel=feedbackPanel(), old=pending.length-1;
 assert.equal(pending[old].url,'api/feedback?peek=1');
-const area=nodes.find(n=>n.tag==='textarea' && n.attrs.maxlength==='1000'), send=findButton(t('fb_send'));
+const area=nodes.find(n=>n.tag==='textarea' && n.attrs['aria-label']===t('fb')), send=findButton(t('fb_send'));
 area.value='first';
 const a=send.onclick(), i=pending.length-1;
 const first=JSON.parse(pending[i].opt.body);
@@ -441,6 +441,25 @@ assert.match(textOf(panel),/new result/); assert.doesNotMatch(textOf(panel),/lat
 const c=send.onclick(), k=pending.length-1;
 assert.notEqual(JSON.parse(pending[k].opt.body).request_id,first.request_id);
 answer(k,{id:3,ok:true}); await c; assert.equal(area.value,'');
+""")
+
+    def test_feedback_counts_code_points_without_cutting_pasted_text(self):
+        self.run_js(r"""
+await showHome('member');
+feedbackPanel();
+const area=nodes.find(n=>n.tag==='textarea' && n.attrs['aria-label']===t('fb')), send=findButton(t('fb_send'));
+assert.equal(area.attrs.maxlength,undefined);
+const edit=value=>{area.value=value;area.oninput();};
+edit('  '); assert.ok(send.disabled);
+edit('e\u0301'.repeat(500)); assert.ok(!send.disabled);
+const full='字'.repeat(999)+'🙂';
+edit(full+'a'); assert.ok(send.disabled); assert.equal(area.value,full+'a');
+const n=pending.length; await send.onclick(); assert.equal(pending.length,n);
+edit(full); assert.ok(!send.disabled);
+const action=send.onclick(); assert.equal(JSON.parse(pending[n].opt.body).text,full);
+edit('new'); assert.ok(send.disabled); await send.onclick(); assert.equal(pending.length,n+1);
+edit(full+'!'); answer(n,{ok:true,id:2}); await action;
+assert.ok(send.disabled); assert.equal(area.value,full+'!');
 """)
 
     def test_only_visible_current_replies_are_acknowledged_by_version(self):
