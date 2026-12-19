@@ -137,6 +137,11 @@ def clean(d, u):
 def add(u, d, now=None, auth_guard=None):
     """Store one; returns its id. Raises Refused (bad input, or 429 too often). The same request_id sent again
     (the app retrying after a lost answer) returns the first one's id: not stored twice, not rate limited (#207)."""
+    return add_once(u, d, now, auth_guard)[0]
+
+
+def add_once(u, d, now=None, auth_guard=None):
+    """Return (id, created) so a retry does not trigger a second notification."""
     row = clean(d, u)
     now = int(now or time.time())
     with db.transaction() as c:
@@ -146,7 +151,7 @@ def add(u, d, now=None, auth_guard=None):
             had = c.execute('SELECT id FROM feedback WHERE user_id=? AND request_id=?',
                             (u['id'], row['request_id'])).fetchone()
             if had:
-                return had[0]
+                return had[0], False
         times = [r[0] for r in c.execute('SELECT created_at FROM feedback WHERE user_id=? AND created_at>? '
                                          'ORDER BY created_at', (u['id'], now - 86400))]
         if times and now - times[-1] < GAP:
@@ -160,7 +165,7 @@ def add(u, d, now=None, auth_guard=None):
         c.execute('DELETE FROM feedback WHERE user_id=? AND id NOT IN '
                   '(SELECT id FROM feedback WHERE user_id=? ORDER BY id DESC LIMIT ?)', (u['id'], u['id'], PER_USER_KEEP))
         c.execute('DELETE FROM feedback WHERE id NOT IN (SELECT id FROM feedback ORDER BY id DESC LIMIT ?)', (TOTAL_KEEP,))
-    return fid
+    return fid, True
 
 
 def prune(now=None):
@@ -175,12 +180,19 @@ def for_member(uid, mark_seen=True, auth_guard=None):
     with db.transaction() as c:
         if auth_guard is not None:
             auth_guard()
-        rows = db.q('SELECT id, created_at, text, status, answer, answered_at FROM feedback WHERE user_id=? '
+        rows = db.q('SELECT id, created_at, text, status, answer, answered_at, seen FROM feedback WHERE user_id=? '
                     'ORDER BY seen, id DESC LIMIT 10', (uid,))
         if mark_seen:
             c.executemany('UPDATE feedback SET seen=1 WHERE user_id=? AND id=? AND seen=0',
                           [(uid, r['id']) for r in rows])
-    return [dict(r, text=r['text'][:200]) for r in rows]
+    items = []
+    for r in rows:
+        item = dict(r, text=r['text'][:200])
+        seen = item.pop('seen')
+        if not mark_seen:
+            item['unread'] = not seen
+        items.append(item)
+    return items
 
 
 def mark_seen(uid, ids, auth_guard=None):

@@ -332,6 +332,81 @@ clipboardWait.reject(Error('permission denied')); await copy;
 assert.equal(dialogs.length,1); assert.equal(dialogs[0].value,'https://example.com/s/REDACTED');
 ''')
 
+    def test_feedback_retry_keeps_the_submission_id_and_preserves_new_text(self):
+        self.run_js(r"""
+await showHome('member');
+M.me.features={feedback_receipts:true,feedback_seen_versions:true};
+const panel=feedbackPanel(), old=pending.length-1;
+assert.equal(pending[old].url,'api/feedback?peek=1');
+const area=nodes.find(n=>n.tag==='textarea' && n.attrs.maxlength==='1000'), send=findButton(t('fb_send'));
+area.value='first';
+const a=send.onclick(), i=pending.length-1;
+const first=JSON.parse(pending[i].opt.body);
+assert.match(first.request_id,/^[0-9a-f-]{36}$/);
+pending[i].reject(Error('lost response')); await a;
+assert.equal(area.value,'first'); assert.equal(send.disabled,false);
+const b=send.onclick(), j=pending.length-1;
+assert.equal(JSON.parse(pending[j].opt.body).request_id,first.request_id);
+area.value='new text'; answer(j,{id:1,ok:true}); await b;
+assert.equal(area.value,'new text');
+answer(pending.length-1,{items:[{id:1,text:'new result',created_at:2}]}); await flush();
+answer(old,{items:[{id:2,text:'late result',created_at:1}]}); await flush();
+assert.match(textOf(panel),/new result/); assert.doesNotMatch(textOf(panel),/late result/);
+const c=send.onclick(), k=pending.length-1;
+assert.notEqual(JSON.parse(pending[k].opt.body).request_id,first.request_id);
+answer(k,{id:3,ok:true}); await c; assert.equal(area.value,'');
+""")
+
+    def test_only_visible_current_replies_are_acknowledged_by_version(self):
+        self.run_js(r"""
+const observers=[];
+globalThis.IntersectionObserver=class {
+  constructor(cb){this.cb=cb;this.targets=[];observers.push(this);}
+  observe(el){this.targets.push(el);}
+  disconnect(){this.disconnected=true;}
+  unobserve(el){this.targets=this.targets.filter(t=>t!==el);}
+};
+document.addEventListener=()=>{}; document.removeEventListener=()=>{};
+await showHome('member');
+M.me.features={feedback_receipts:true,feedback_seen_versions:true};
+M.me.feedback_unread=2;
+feedbackPanel();
+const list=pending.length-1;
+answer(list,{items:[1,2,3].map(id=>({id,answer:'answer '+id,answered_at:id*100,unread:id!==3}))});
+await flush(); const o=observers.at(-1);
+assert.equal(o.targets.length,2);
+const show=target=>o.cb([{target,isIntersecting:true,intersectionRatio:1}]);
+const [one,two]=o.targets;
+document.hidden=true; show(one); await flush();
+assert.equal(pending.length,list+1);
+document.hidden=false; show(one); await flush();
+assert.equal(pending.at(-1).url,'api/feedback/seen');
+assert.deepEqual(JSON.parse(pending.at(-1).opt.body),{ids:[{id:1,answered_at:100}]});
+pending.at(-1).reject(Error('offline')); await flush();
+findButton(t('retry')).onclick(); await flush();
+assert.deepEqual(JSON.parse(pending.at(-1).opt.body),{ids:[{id:1,answered_at:100}]});
+answer(pending.length-1,{ok:true,marked:1}); await flush();
+assert.equal(M.me.feedback_unread,1);
+const n=pending.length; renderLogin(); show(two); await flush();
+assert.equal(pending.length,n); assert.equal(o.disconnected,true);
+""")
+
+    def test_lists_retry_in_place_and_old_retries_are_inert(self):
+        self.run_js(r"""
+await showHome('member');
+M.me.features={feedback_receipts:true,feedback_seen_versions:true};
+for(const [build,path,empty] of [[devicesPanel,'api/devices',{devices:[]}],[feedbackPanel,'api/feedback?peek=1',{items:[]}]]) {
+  const box=build(), i=pending.length-1;
+  pending[i].reject(Error('offline')); await flush();
+  assert.ok(textOf(box).includes(t('retry')));
+  const retry=findButton(t('retry'));
+  retry.onclick(); await flush();
+  assert.equal(pending.length,i+2); assert.equal(pending.at(-1).url,path);
+  answer(i+1,empty); await flush(); assert.ok(!textOf(box).includes(t('retry')));
+  const n=pending.length; ++M.viewSeq; retry.onclick(); await flush(); assert.equal(pending.length,n);
+}
+""")
+
     def test_old_quota_request_does_not_replace_the_new_dashboard(self):
         self.run_js(r'''
 await showHome('account-a'); requestsPanel();
