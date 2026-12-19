@@ -20,13 +20,13 @@ DRAW = {
     'monitor': section('async function drawMonitor()', '/* ---------------- settings'),
 }
 CALLBACKS = {
-    'users': (section('async function bulk(', 'function usageBar('), "bulk('disable')"),
+    'users': (section('const FILTERS =', 'function usageBar('), "bulk('disable')"),
     'feedback': ('const drafts=new Map();\n' + section('  const fbAct =', '  const fbDetail ='), "fbAct({id:1},'done')"),
     'servers': ('const add={},code={value:"REDACTED"},name={value:"REDACTED"};\n' +
                 section('  add.onclick =', '  const act = async (btn, id,'), 'add.onclick()'),
     'monitor': ('const scan={};\n' + section('  scan.onclick =', '  const sep ='), 'scan.onclick()'),
     'settings': ('const saveBtn={},inputs=[{dataset:{k:"reality_enabled"},type:"checkbox",checked:true}];\n' +
-                 section('  saveBtn.onclick = async () => {', "  $('view').replaceChildren(h('section', {class: 'page'},\n    panel(t('s_proto')"), 'saveBtn.onclick()'),
+                 section('  const formValue = el =>', "  $('view').replaceChildren(h('section', {class: 'page'},\n    panel(t('s_proto')"), 'saveBtn.onclick()'),
     'system': ('const tgOffBtn={};\n' + section('  tgOffBtn.onclick =', '  const tgConnBtn ='), 'tgOffBtn.onclick()'),
 }
 
@@ -51,8 +51,8 @@ class PanelPageOwnership(unittest.TestCase):
         callback, invoke = CALLBACKS[page]
         prelude = '''
 const assert=require('node:assert/strict');
-const S={view:PAGE,viewSeq:1,pageSeq:0,sessionSeq:1,data:{settings:{}},sel:new Set([1])};
-let view={},drawings=0,loads=0,L='en';
+const S={view:PAGE,viewSeq:1,pageSeq:0,sessionSeq:1,data:{settings:{},users:[{id:1}]},q:'',sel:new Set([1])};
+let view={querySelector:()=>null},drawings=0,loads=0,L='en';
 const $=id=>id==='view'?view:null;
 const pending=[],api=()=>new Promise((resolve,reject)=>pending.push({resolve,reject}));
 const errors=[],load=()=>{loads++;return new Promise(resolve=>pending.push({resolve}));};
@@ -87,7 +87,7 @@ assert.equal(drawings,0,'a later form must retain its current contents');
 assert.deepEqual(errors,[]);
 process.stdout.write('done');
 '''
-                        before = '' if stage == 'mutation' else 'pending[0].resolve({done:1});await settle();assert.equal(loads,1);'
+                        before = '' if stage == 'mutation' else 'pending[0].resolve({ok:true});await settle();assert.equal(loads,1);'
                         self.run_js(self.callback_script(page, script.replace('BEFORE', before).replace('TRANSITION', transition)))
 
     def test_reply_success_only_clears_its_own_unchanged_draft(self):
@@ -117,7 +117,8 @@ const h = (tag, attrs, ...kids) => {
   nodes.push(el); return el;
 };
 const view = h('div'), $ = id => id === 'view' ? view : ['viewTitle','viewKicker'].includes(id) ? {} : null;
-const S = {view:'feedback',viewSeq:1,sessionSeq:1,pageSeq:1,data:{settings:{}},refreshSeq:0,charts:{}};
+const S = {view:'feedback',viewSeq:1,sessionSeq:1,pageSeq:1,data:{settings:{}},refreshSeq:0,charts:{},sel:new Set([1])};
+const scrolls = [], window = {scrollTo:(...args) => scrolls.push(args)};
 const document = {body:{style:{}},querySelectorAll:()=>[]}, location = {hash:'#feedback'};
 const noop = () => {}, drawHome = noop, drawUsers = noop, drawMembers = noop, drawServers = noop,
   drawMonitor = noop, drawSettings = noop, drawSystem = noop, schedulePoll = noop, setTimeout = noop;
@@ -154,9 +155,11 @@ const api = async path => {
   finish({}); await sending;
   assert.equal((await open()).value, 'newer');
   assert.deepEqual(messages, ['fb_kept']);
+  assert.deepEqual(scrolls, [], 'manual refresh keeps the scroll position');
   go('home', 'none'); go('feedback', 'none');
+  assert.deepEqual(scrolls, [[0,0],[0,0]], 'fresh visits start at the top');
   const next = await open(); assert.equal(next.value, '');
-  edit(next, 'private'); renderLogin(); go('feedback', 'none');
+  edit(next, 'private'); renderLogin(); assert.equal(S.sel.size, 0); go('feedback', 'none');
   assert.equal((await open()).value, '', 'a new session cannot recover another login’s text');
   process.stdout.write('done');
 })().catch(e => {console.error(e); process.exit(1);});
@@ -178,7 +181,7 @@ assert.equal(drawings,1);assert.equal(drafts.size,0);process.stdout.write('done'
         for page in CALLBACKS:
             with self.subTest(page=page):
                 self.run_js(self.callback_script(page, '''
-const action=INVOKE;await settle();pending[0].resolve({done:1});await settle();
+const action=INVOKE;await settle();pending[0].resolve({ok:true});await settle();
 if(loads)pending.at(-1).resolve({});await action;await settle();
 assert.equal(drawings,1);assert.deepEqual(errors,[]);process.stdout.write('done');
 '''))
