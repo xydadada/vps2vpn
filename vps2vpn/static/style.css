@@ -1,6 +1,6 @@
 /* vps2vpn panel styles. The design system (tokens, components, layout) is the one from the original admin console (legend ui_kit / ui_admin), reused as is; vps2vpn-specific additions are at the end. */
 :root{
---bg:#f2f3ef;--bg-dot:rgba(20,30,40,.07);--panel:#ffffff;--panel-2:#f6f7f3;--panel-3:#ebede7;
+--bg:#f2f3ef;--panel:#ffffff;--panel-2:#f6f7f3;--panel-3:#ebede7;
 --line:#e2e5de;--line-2:#cfd5cc;--text:#111820;--text-2:#3c4855;--muted:#7a8591;
 --accent:#e5432a;--accent-2:#ff7a52;--accent-soft:rgba(229,67,42,.10);--on-accent:#fff;
 --down:#0b9e86;--up:#d4860f;--sg:#e5432a;--us:#3f5fe6;
@@ -13,7 +13,7 @@
 --mono:ui-monospace,"SF Mono","JetBrains Mono","Cascadia Mono",Menlo,Consolas,monospace;
 --r:18px;--r-sm:12px;--r-xs:8px}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){
---bg:#090d12;--bg-dot:rgba(255,255,255,.045);--panel:#10161e;--panel-2:#151d27;--panel-3:#1c2632;
+--bg:#090d12;--panel:#10161e;--panel-2:#151d27;--panel-3:#1c2632;
 --line:#1f2935;--line-2:#2b3846;--text:#e9eef4;--text-2:#a9b5c3;--muted:#6c7a8a;
 --accent:#ff5b3a;--accent-2:#ff8a5c;--accent-soft:rgba(255,91,58,.14);--on-accent:#fff;
 --down:#3fe0c5;--up:#ffb547;--sg:#ff6b4a;--us:#7b93ff;
@@ -23,7 +23,7 @@
 --glass:rgba(16,22,30,.72);color-scheme:dark;
 }}
 :root[data-theme=dark]{
---bg:#090d12;--bg-dot:rgba(255,255,255,.045);--panel:#10161e;--panel-2:#151d27;--panel-3:#1c2632;
+--bg:#090d12;--panel:#10161e;--panel-2:#151d27;--panel-3:#1c2632;
 --line:#1f2935;--line-2:#2b3846;--text:#e9eef4;--text-2:#a9b5c3;--muted:#6c7a8a;
 --accent:#ff5b3a;--accent-2:#ff8a5c;--accent-soft:rgba(255,91,58,.14);--on-accent:#fff;
 --down:#3fe0c5;--up:#ffb547;--sg:#ff6b4a;--us:#7b93ff;
@@ -34,7 +34,7 @@
 }
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 var(--font);-webkit-font-smoothing:antialiased}
-body{min-height:100vh;background-image:radial-gradient(900px 420px at 12% -6%,color-mix(in srgb,var(--accent) 7%,transparent),transparent 70%),radial-gradient(760px 380px at 92% 4%,color-mix(in srgb,var(--down) 7%,transparent),transparent 70%),radial-gradient(var(--bg-dot) 1px,transparent 1px);background-size:auto,auto,22px 22px;background-attachment:fixed}
+body{min-height:100vh;background-image:radial-gradient(900px 420px at 12% -6%,color-mix(in srgb,var(--accent) 7%,transparent),transparent 70%),radial-gradient(760px 380px at 92% 4%,color-mix(in srgb,var(--down) 7%,transparent),transparent 70%);background-attachment:fixed}
 button,input,select,textarea{font:inherit;color:inherit}
 a{color:var(--accent);text-decoration:none;font-weight:600}a:hover{text-decoration:underline;text-underline-offset:3px}a.btn:hover{text-decoration:none}
 h1,h2,h3,h4{margin:0;letter-spacing:-.01em}
@@ -361,6 +361,12 @@ details.more>div{margin-top:10px;color:var(--muted);font-size:12.5px;line-height
 .login-card details.more{margin:6px 0 10px}.login-card details.more>div{display:flex;flex-direction:column;gap:12px;color:var(--text)}
 .stack{display:flex;flex-direction:column;gap:12px}
 .stack.quick-settings{gap:8px;padding:12px 14px;background:var(--panel-2);border-radius:14px}
+.setting-note{display:block;min-width:0;color:var(--ok);font-size:12.5px;line-height:1.5;overflow-wrap:anywhere}
+.setting-note.failed{color:var(--danger)}
+.setting-note.pending{color:var(--text-2)}
+.check>span:has(.setting-note){min-width:0;overflow-wrap:anywhere}
+.save-bar .setting-note{max-height:46px;overflow-y:auto;margin-right:auto;align-self:center}
+.save-bar .btn{flex:none}
 body:has(.save-bar) #toasts{margin-bottom:78px}
 .quick-settings .check{align-items:center;min-height:36px}
 @media (pointer:coarse),(max-width:860px){.quick-settings .check{min-height:44px}}
@@ -378,6 +384,19 @@ body:has(.save-bar) #toasts{margin-bottom:78px}
 .proto .form-grid{grid-column:1/-1;margin-top:8px}
 .port-list{display:flex;gap:8px;flex-wrap:wrap}
 .save-bar{position:sticky;bottom:16px;display:flex;justify-content:flex-end;gap:8px;padding:10px;border-radius:16px;background:var(--glass);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid var(--line);box-shadow:var(--shadow);z-index:5}
+/* Give the form its own scroll area. A sticky action bar would cover the next field. */
+.main:has(.save-bar){
+ --save-edge:16px;--save-height:68px;
+ align-self:start;overflow-y:auto;scroll-padding-block:12px;padding-bottom:12px;
+ height:calc(100vh - var(--save-edge) - var(--save-height) - 8px);
+ height:calc(100dvh - var(--save-edge) - var(--save-height) - 8px);
+}
+.main:has(.save-bar) .page{animation:none}
+.main:has(.save-bar) .save-bar{position:fixed;left:260px;right:28px;bottom:var(--save-edge);height:var(--save-height)}
+@media (max-width:860px){
+ .main:has(.save-bar){--save-edge:calc(88px + var(--dock-extra,0px) + env(safe-area-inset-bottom,0px))}
+ .main:has(.save-bar) .save-bar{left:16px;right:16px}
+}
 .chart.h200{height:200px}.chart.h160{height:160px}
 .import-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.import-grid .btn{justify-content:center}
 .u-grid{grid-template-columns:22px minmax(150px,1.4fr) minmax(170px,1.6fr) minmax(110px,.8fr) minmax(90px,.7fr) 150px}
@@ -499,7 +518,6 @@ textarea.mono{font:12.5px/1.7 var(--mono)}
 
 /* ---------- Apple Liquid Glass surfaces, directional specular rim & spring physics ---------- */
 :root{
- --bg-dot:rgba(20,30,40,.038);
  --ease-spring:cubic-bezier(.22,1,.36,1);
  --ease-bounce:cubic-bezier(.34,1.42,.64,1);
  --glass-bg:rgba(255,255,255,.70);
@@ -515,7 +533,6 @@ textarea.mono{font:12.5px/1.7 var(--mono)}
  --shadow-hover:0 1px 0 var(--glass-rim) inset,0 -1px 0 var(--glass-rim-lo) inset,0 22px 46px -22px rgba(17,24,32,.30),0 4px 12px -4px rgba(17,24,32,.08);
 }
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){
- --bg-dot:rgba(255,255,255,.028);
  --glass-bg:rgba(18,25,35,.62);
  --glass-bg-strong:rgba(20,28,40,.80);
  --glass-pill:rgba(30,41,56,.82);
@@ -529,7 +546,6 @@ textarea.mono{font:12.5px/1.7 var(--mono)}
  --shadow-hover:0 1px 0 rgba(255,255,255,.24) inset,0 -1px 0 var(--glass-rim-lo) inset,0 28px 56px -24px rgba(0,0,0,.95),0 6px 18px -6px rgba(0,0,0,.55);
 }}
 :root[data-theme=dark]{
- --bg-dot:rgba(255,255,255,.028);
  --glass-bg:rgba(18,25,35,.62);
  --glass-bg-strong:rgba(20,28,40,.80);
  --glass-pill:rgba(30,41,56,.82);
@@ -548,9 +564,7 @@ body{
  background-image:
   radial-gradient(880px 460px at 8% -8%,color-mix(in srgb,var(--accent) 11%,transparent),transparent 66%),
   radial-gradient(820px 460px at 94% 2%,color-mix(in srgb,var(--down) 11%,transparent),transparent 66%),
-  radial-gradient(740px 420px at 54% 98%,color-mix(in srgb,var(--us) 8%,transparent),transparent 70%),
-  radial-gradient(var(--bg-dot) 1px,transparent 1px);
- background-size:auto,auto,auto,22px 22px;
+  radial-gradient(740px 420px at 54% 98%,color-mix(in srgb,var(--us) 8%,transparent),transparent 70%);
 }
 
 /* Unified Liquid Glass elevated surfaces + true angle-dependent directional specular rim */
