@@ -1317,7 +1317,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 days = max(1, min(400, int(self.query.get('days', 30))))
             except ValueError:
                 days = 30
-            return self.json({'days': db.user_traffic(int(m.group(1)), days), 'today': db.local_day()})
+            today = db.local_day()
+            return self.json({'days': db.user_traffic(int(m.group(1)), days, today=today), 'today': today})
         m = re.fullmatch(r'invites/(\d+)/revoke', api)
         if m:
             return self.refused(lambda: members.revoke_invite(int(m.group(1)))) if method == 'POST' else self.json({'error': 'POST only'}, 405)
@@ -1850,7 +1851,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             days = max(1, min(400, int(self.query.get('days', 30))))
         except ValueError:
             days = 30
-        return self.json({'days': db.traffic_days(days), 'today': db.local_day()})
+        today = db.local_day()
+        return self.json({'days': db.traffic_days(days, today=today), 'today': today})
 
     def api_settings(self, method, s):
         if method != 'POST':
@@ -2892,6 +2894,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # The member side never sees whole addresses (devices list, feedback): whoever holds the link would
             # otherwise learn where every other device of the account is, the owner's included.
             online = dict(online, ips=[feedback.mask_ips(str(ip)) for ip in online.get('ips') or ()])
+        today = db.local_day(now)
         return {
             **view,
             'extra_gb': members.extra(u), 'max_ips': u['max_ips'],
@@ -2902,8 +2905,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'invited_by': names.get(u['invited_by'], ''), 'has_login': bool(u['login_hash']),
             'sub_url': sub_url, 'import': subscription.import_links(sub_url, s['node_name'] or 'vps2vpn',
                                                                     pin=subscription.link_pin(s, sub_url)),
-            'history': db.user_traffic(u['id'], 30),
-            'today': db.local_day(),
+            'history': db.user_traffic(u['id'], 30, today=today),
+            'today': today,
             'requests': db.requests(u['id'])[:10] if s['member_requests'] else [],
             'invites': [members.invite_view(i, names, reg, now=now, inviter=u, shared=shared) for i in invs],
             'invitees': [{'name': x['name'], 'quota_gb': x['invite_deduct'], 'active': members.deducting(x, now)}
