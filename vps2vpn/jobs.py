@@ -968,6 +968,8 @@ def tg_press(data):
         return '这个账号已经删除了' if zh else 'That account was deleted'
     try:
         members.decide(rid, approve)
+    except members.UnlimitedPlan as e:
+        return notify.PendingReply('这个账号已改为不限量。可拒绝申请，或设置流量上限后重试。' if zh else str(e))
     except members.Refused:
         return '这条申请已经处理过了' if zh else 'This request was already decided'
     # Decided and committed: what follows only applies it sooner (the scheduler does it within a minute anyway),
