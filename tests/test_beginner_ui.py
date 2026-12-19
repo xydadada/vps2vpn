@@ -105,7 +105,7 @@ class EmptyNumberBoxes(unittest.TestCase):
         js = read('vps2vpn', 'static', 'app.js')
         self.assertIn("const numOrNull = v => (v === '' ? null : Number(v));", js)
         self.assertIn('traffic_rate: numOrNull(r.value)', js)
-        self.assertIn("el.type === 'number' ? numOrNull(el.value)", js)
+        self.assertIn("el.type === 'number' ? numOrNull(submitted[i])", js)
         self.assertNotIn('traffic_rate: Number(', js)
 
     def test_server_rejects_an_empty_traffic_rate(self):
