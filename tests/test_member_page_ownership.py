@@ -26,7 +26,8 @@ let KT = {net:'network failed',failed:'failed',copied:'Copied · ',manual:'Copy 
 const navigator = {language:'en',userAgent:'',clipboard:{writeText(text) {copied.push(text);return clipboardWait ? clipboardWait.promise : Promise.resolve();}}};
 const textOf = n => n == null ? '' : typeof n !== 'object' ? String(n) : (n.textContent || '') + (n.children || []).map(textOf).join('');
 const h = (tag, attrs, ...children) => {
-  const node = {tag,attrs:attrs || {},children:children.flat().filter(x=>x!=null && x!==false),value:attrs?.value || '',
+  const node = {tag,attrs:attrs || {},children:children.flat().filter(x=>x!=null && x!==false),
+    value:attrs?.value ?? (tag==='textarea' ? children.join('') : ''),
     focus() {},replaceChildren(...kids) {this.children=kids.flat();},append(...kids) {this.children.push(...kids);}};
   for (const [key,value] of Object.entries(attrs || {})) if (key.startsWith('on')) node[key]=value;
   node.firstChild=node.children[0]; nodes.push(node); return node;
@@ -53,9 +54,9 @@ const startRotation = async () => {const p=findButton(t('rotate')).onclick();con
 (async()=>{
 '''
         result = subprocess.run(
-            ['node', '-e', prelude + clipboard + source + helpers + code +
-             '\n})().then(()=>process.stdout.write("done")).catch(e=>{console.error(e);process.exit(1);});'],
-            text=True, capture_output=True, timeout=10)
+            ['node', '-'], input=prelude + clipboard + source + helpers + code +
+            '\n})().then(()=>process.stdout.write("done")).catch(e=>{console.error(e);process.exit(1);});',
+            encoding='utf-8', capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'done', 'the async scenario must complete')
 
@@ -143,6 +144,160 @@ await flush(); assert.equal(dialogs.length,1);
 assert.equal(pending.at(-1).url,'api/me');
 answer(pending.length-1,member('account-a')); await rotation.done;
 assert.equal(M.me.name,'account-a'); assert.deepEqual(navigations,[]);
+''')
+
+    def test_void_codes_remain_revocable_but_cannot_be_shared(self):
+        self.run_js(r'''
+await showHome('member');
+const invite={id:1,status:'unused',quota_gb:1,uses:0,max_uses:1,used_by:[],register_url:'/register'};
+M.me.invites=[{...invite,void:true}];
+const list=invList();
+assert.ok(textOf(list).includes(t('st_void')));
+assert.ok(findButton(t('revoke')));
+const share=()=>nodes.find(n=>n.tag==='button' && n.firstChild==='link');
+assert.equal(share(),undefined);
+M.me.invites=[invite]; invList();
+await share().onclick();
+assert.deepEqual(copied,['/register']);
+''')
+
+    def test_routing_reply_does_not_overwrite_a_new_draft(self):
+        self.run_js(r'''
+await showHome('member');
+M.me.routing={switches:{},lists:{block:[],direct:[],proxy:[]},max:100};
+routingPanel();
+const [block,direct,proxy]=nodes.filter(n=>n.tag==='textarea').slice(-3);
+block.value='FIRST.example';direct.value='SECOND.example';proxy.value='';
+const save=findButton(t('rt_save')), first=save.onclick();
+assert.equal(save.disabled,true);
+direct.value='new.example';
+answer(pending.length-1,{routing:{lists:{block:['first.example'],direct:['second.example'],proxy:[]}}});
+await first;
+assert.equal(block.value,'first.example');assert.equal(direct.value,'new.example');
+assert.deepEqual(M.me.routing.lists.direct,['second.example']);
+assert.equal(notices.at(-1)[0],t('rt_pending'));assert.equal(save.disabled,false);
+const retry=save.onclick();
+assert.equal(JSON.parse(pending.at(-1).opt.body).lists.direct,'new.example');
+pending.at(-1).reject(Error('offline'));await retry;
+assert.equal(save.disabled,false);assert.equal(direct.value,'new.example');
+const last=save.onclick();
+answer(pending.length-1,{routing:{lists:{block:['first.example'],direct:['new.example'],proxy:[]}}});
+await last;
+assert.equal(notices.at(-1)[0],t('rt_saved'));
+assert.deepEqual(M.me.routing.lists.direct,['new.example']);
+''')
+
+    def test_reverting_a_submitted_rule_survives_an_invite_refresh(self):
+        self.run_js(r'''
+M.hello.invites=true;
+const data=rule=>({...member('member'),routing:{switches:{},max:100,
+  lists:{block:[rule],direct:[],proxy:[]}}});
+const ready=renderHome();answer(0,data('before.example'));await ready;
+const inputs=()=>nodes.filter(n=>n.tag==='textarea').slice(-3);
+const hint=()=>[...nodes].reverse().find(n=>n.attrs.role==='status' && textOf(n)===t('rt_unsaved'));
+const [block]=inputs(), edit=text=>{block.value=text;block.oninput();};
+edit('submitted.example');
+const saving=findButton(t('rt_save')).onclick(), request=pending.length-1;
+edit('before.example');
+const invite=findButton(t('make')).onclick();
+answer(pending.length-1,{code:'EXAMPLE'});await flush();
+assert.equal(pending.at(-1).url,'api/me');answer(pending.length-1,data('submitted.example'));await invite;
+answer(request,{routing:data('submitted.example').routing});await saving;
+assert.equal(inputs()[0].value,'before.example');assert.equal(hint().hidden,false);
+assert.deepEqual(M.me.routing.lists.block,['submitted.example']);
+const retry=findButton(t('rt_save')).onclick();
+assert.equal(JSON.parse(pending.at(-1).opt.body).lists.block,'before.example');
+answer(pending.length-1,{routing:data('before.example').routing});await retry;
+assert.equal(hint().hidden,true);
+''')
+
+    def test_an_invite_refresh_that_reads_old_rules_cannot_consume_a_revert(self):
+        self.run_js(r'''
+M.hello.invites=true;
+const data=rule=>({...member('member'),routing:{switches:{},max:100,
+  lists:{block:[rule],direct:[],proxy:[]}}});
+const ready=renderHome();answer(0,data('before.example'));await ready;
+const block=()=>nodes.filter(n=>n.tag==='textarea').at(-3);
+const hint=()=>[...nodes].reverse().find(n=>n.attrs.role==='status' && textOf(n)===t('rt_unsaved'));
+const edit=text=>{block().value=text;block().oninput();};
+edit('submitted.example');
+const saving=findButton(t('rt_save')).onclick(), request=pending.length-1;
+edit('before.example');
+const invite=findButton(t('make')).onclick();
+answer(pending.length-1,{code:'EXAMPLE'});await flush();
+assert.equal(pending.at(-1).url,'api/me');answer(pending.length-1,data('before.example'));await invite;
+assert.equal(hint().hidden,false);
+const save=findButton(t('rt_save')), count=pending.length;
+assert.equal(save.disabled,true);await save.onclick();assert.equal(pending.length,count);
+answer(request,{routing:data('submitted.example').routing});await saving;await flush();
+assert.equal(save.disabled,false);
+assert.deepEqual(M.me.routing.lists.block,['submitted.example']);
+const again=renderHome();answer(pending.length-1,data('submitted.example'));await again;
+assert.equal(block().value,'before.example');assert.equal(hint().hidden,false);
+''')
+
+    def test_an_old_routing_save_cannot_reach_a_different_subscription(self):
+        self.run_js(r'''
+const show=async suffix=>{
+  const ready=renderHome();
+  answer(pending.length-1,{...member('member'),sub_url:'https://example.com/s/'+suffix,
+    routing:{switches:{},max:100,lists:{block:[],direct:[],proxy:[]}}});await ready;
+};
+await show('first');
+const block=nodes.filter(n=>n.tag==='textarea').at(-3);
+block.value='private.example';block.oninput();
+const saving=findButton(t('rt_save')).onclick(), request=pending.length-1;
+await show('second');
+answer(request,{routing:{lists:{block:['private.example'],direct:[],proxy:[]}}});await saving;await flush();
+assert.deepEqual(M.me.routing.lists.block,[]);assert.deepEqual(M.routingDraft,{});
+assert.equal(nodes.filter(n=>n.tag==='textarea').at(-3).value,'');
+assert.ok(!findButton(t('rt_save')).disabled);assert.deepEqual(notices,[]);
+''')
+
+    def test_revert_is_clean_again_if_the_save_is_rejected(self):
+        self.run_js(r'''
+await showHome('member');
+M.me.routing={switches:{},lists:{block:[],direct:[],proxy:[]},max:100};
+routingPanel();
+const block=nodes.filter(n=>n.tag==='textarea').at(-3);
+const hint=nodes.find(n=>n.attrs.role==='status' && textOf(n)===t('rt_unsaved'));
+block.value='new.example';block.oninput();
+const saving=findButton(t('rt_save')).onclick();
+block.value='';block.oninput();assert.equal(hint.hidden,false);
+answer(pending.length-1,{error:'invalid rule'},400);await saving;
+assert.equal(block.value,'');assert.equal(hint.hidden,true);
+assert.deepEqual(M.routingDraft,{});
+''')
+
+    def test_invite_refresh_preserves_only_edited_rules_for_the_same_member(self):
+        self.run_js(r'''
+M.hello.invites=true;
+const data=(name,proxy)=>({...member(name),routing:{switches:{},max:100,
+  lists:{block:['old.example'],direct:[],proxy:[proxy]}}});
+const show=async name=>{const ready=renderHome();answer(pending.length-1,data(name,'remote.example'));await ready;};
+const inputs=()=>nodes.filter(n=>n.tag==='textarea').slice(-3);
+const edit=(field,text)=>{field.value=text;field.oninput?.();};
+await show('member');
+const [block,direct]=inputs();
+edit(block,'');edit(direct,'draft.example');
+const making=findButton(t('make')).onclick();
+answer(pending.length-1,{code:'EXAMPLE'});await flush();
+assert.equal(pending.at(-1).url,'api/me');
+edit(direct,'latest.example');
+answer(pending.length-1,data('member','new.example'));await making;
+assert.deepEqual(inputs().map(n=>n.value),['','latest.example','new.example']);
+const hint=()=>[...nodes].reverse().find(n=>n.attrs.role==='status' && textOf(n)===t('rt_unsaved'));
+assert.equal(hint().hidden,false);
+const saving=findButton(t('rt_save')).onclick();
+answer(pending.length-1,{routing:{lists:{block:[],direct:['latest.example'],proxy:['new.example']}}});
+await saving;assert.equal(hint().hidden,true);
+await show('member');
+assert.deepEqual(inputs().map(n=>n.value),['old.example','','remote.example']);
+edit(inputs()[1],'private.example');
+await show('another');
+assert.equal(inputs()[1].value,'');
+edit(inputs()[1],'discard.example');renderLogin();await show('another');
+assert.equal(inputs()[1].value,'');
 ''')
 
     def test_late_invite_cannot_copy_or_refresh_a_new_account(self):
