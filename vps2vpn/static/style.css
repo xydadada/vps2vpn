@@ -436,6 +436,13 @@ textarea.mono{font:12.5px/1.7 var(--mono)}
  .bulk-bar>.btn.ghost{grid-row:1;grid-column:2}
  .bulk-acts{grid-column:1/-1;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
  .bulk-acts .btn{flex:none}}
+/* Reserve both rows of the floating selection bar for the last account and action receipts. */
+@media (max-width:860px){
+ .bulk-acts .btn:focus-visible{outline-offset:-3px}
+ #uBody .acct-head + .acct-row{border-top-left-radius:var(--r);border-top-right-radius:var(--r)}
+ body:has(.bulk-bar){--bulk-space:max(132px,8.25rem)}
+ #uBody:has(.bulk-bar){padding-bottom:var(--bulk-space)}
+ body:has(.bulk-bar) #toasts{margin-bottom:var(--bulk-space)}}
 .panel-h h3{white-space:nowrap}
 @media (max-width:860px){.panel-h h3{min-width:0;white-space:normal;overflow-wrap:anywhere}.proto .btn{max-width:100%;white-space:normal}}
 .page.still{animation:none}

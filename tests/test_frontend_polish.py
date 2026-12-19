@@ -168,7 +168,7 @@ dbars.draw(1);
 assert.ok(lineDashCalls.some(d => d.length === 2), 'DayBars draws dashed Y-axis gridlines');
 assert.ok(fillTexts.some(t => t.endsWith(' B')), 'DayBars labels Y-axis gridlines');
 '''
-        res = subprocess.run(['node'], input=script, capture_output=True, encoding='utf-8', timeout=15)
+        res = subprocess.run(['node', '-'], input=script, capture_output=True, encoding='utf-8', timeout=15)
         self.assertEqual(res.returncode, 0, res.stderr)
 
     @unittest.skipUnless(shutil.which('node'), 'needs Node.js')
@@ -182,7 +182,8 @@ assert.ok(fillTexts.some(t => t.endsWith(' B')), 'DayBars labels Y-axis gridline
         self.assertIn("toggleBtn.setAttribute('aria-pressed'", app)
 
         sec_days = app[app.index('async function loadDays('):app.index('async function renderShell(')]
-        sec_users = app[app.index('function renderUsersList('):app.index('// A server managed by')]
+        sec_users = app[app.index('function matchesUserSearch('):app.index('async function bulk(')]
+        sec_users += app[app.index('function renderUsersList('):app.index('// A server managed by')]
         script = r'''
 const assert = require('node:assert/strict');
 let apiCalls = 0, intervals = [], clears = [], nowMs = 600000;
@@ -245,9 +246,23 @@ const fmt = {ago: () => '1m'};
   nowMs += 60000;
   renderUsersList();
   assert.equal(replaceCalls, 5, 'minute rollover refreshes relative times');
+
+  S.f = 'all'; S.sel = new Set([1, 2]); S.q = 'ali';
+  renderUsersList();
+  assert.deepEqual([...S.sel], [1], 'keep matches, remove users hidden by search');
+  S.q = '';
+  renderUsersList();
+  assert.deepEqual([...S.sel], [1], 'clearing the search must not restore a hidden selection');
+  S.sel.add(2); S.f = 'active';
+  renderUsersList();
+  assert.deepEqual([...S.sel], [1], 'filters must also narrow the action scope');
+  S.data.users[0].enabled = false;
+  renderUsersList();
+  assert.equal(S.sel.size, 0, 'a poll can move a selected account out of the active list');
+  assert.ok(!uBody.last.some(c => c.props?.class === 'bulk-bar'), 'no bulk bar for zero visible matches');
 })().catch(e => { console.error(e); process.exit(1); });
 '''
-        res = subprocess.run(['node'], input=script, capture_output=True, encoding='utf-8', timeout=15)
+        res = subprocess.run(['node', '-'], input=script, capture_output=True, encoding='utf-8', timeout=15)
         self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_html_skeletons_and_css_polish_rules(self):
@@ -372,7 +387,7 @@ updateHome();
 assert.equal(dom.svcList.replaceCount, 2, 'service change rebuilds svcList');
 assert.equal(dom.alerts.replaceCount, 2, 'service outage rebuilds alerts');
 '''
-        res = subprocess.run(['node'], input=script, capture_output=True, encoding='utf-8', timeout=15)
+        res = subprocess.run(['node', '-'], input=script, capture_output=True, encoding='utf-8', timeout=15)
         self.assertEqual(res.returncode, 0, res.stderr)
 
 
