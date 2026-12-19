@@ -1977,14 +1977,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         reset_ids = []
         with db.transaction():
             now = int(time.time())
-            if action == 'extend':
-                # Verify the entire requested batch before changing the first
-                # account. The single-user form's year-9999 bound applies here too.
-                for uid in ids:
-                    user = db.user(uid)
-                    if (user and user['expire_at']
-                            and int(max(user['expire_at'], now) + value * 86400) > MAX_ACCOUNT_EXPIRE_AT):
-                        return self.json({'error': 'expire_at is out of supported range'}, 400)
             done = 0
             applied = 0
             skip_reason = 'unavailable'   # missing or managed by another server
@@ -1992,6 +1984,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             covered = set()
             if action in ('extend', 'delete'):
                 chosen = {uid: db.user(uid) for uid in ids}
+                if action == 'extend':
+                    # Validate the entire batch before writing. Reuse the checked timestamp for each account.
+                    extensions = {uid: clock.extend_expiry(u['expire_at'], value, now)
+                                  for uid, u in chosen.items() if u and u['expire_at']}
+                    if any(exp > MAX_ACCOUNT_EXPIRE_AT for exp in extensions.values()):
+                        return self.json({'error': 'expire_at is out of supported range'}, 400)
                 depth = {}
                 for uid, user in chosen.items():
                     # Walk up the invite chain. #306: a selected ancestor's extension already reaches
@@ -2035,7 +2033,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 elif action == 'extend':
                     skip_reason = 'unchanged' if u['expire_at'] else 'no_expiry'
                     if u['expire_at'] and uid not in covered:  # from the old date, or today if it passed
-                        new_exp = int(max(u['expire_at'], now) + value * 86400)
+                        new_exp = extensions[uid]
                         if new_exp == u['expire_at']:
                             continue
                         db.update_user(uid, expire_at=new_exp)

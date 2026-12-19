@@ -211,6 +211,22 @@ def day_end(text):
     return midnight(nxt.year, nxt.month, nxt.day) - 1
 
 
+def extend_expiry(expiry, days, now):
+    """Keep a live "usable through" date at the end of the panel day, including across DST."""
+    elapsed = int(max(expiry, now) + days * 86400)
+    if expiry <= now or days != int(days):
+        return elapsed
+    try:
+        day = dt.date(*local(expiry)[:3])
+        if expiry == day_end(day):
+            return day_end(day + dt.timedelta(days=int(days)))
+    except (ValueError, OverflowError, OSError):
+        # Some platforms cannot convert the whole supported epoch range to local dates.
+        # Preserve the timestamp calculation and let the caller enforce the range.
+        pass
+    return elapsed
+
+
 def label_after_change(reset_day, ts=None):
     """`last_reset` for an account whose reset day was just changed to `reset_day`: the current period then
     runs until the next time that day comes (never wiped at once, never stretched past it). This month's
