@@ -1125,11 +1125,12 @@ const dayLabel = iso => {
 };
 const expText = u => u.expire_at ? dayLabel(u.expire_day || dateStr(u.expire_at)) : u.expire_after_days ? u.expire_after_days + ' ' + t('days') + ' · ' + t('exp_waiting') : t('never');
 // Bytes an account may use now. A capped plan whose share went to invitees is 'used up', never 'unlimited'.
-const quotaBytes = u => u.quota_gb ? Math.max(1, (u.quota_eff != null ? u.quota_eff : u.quota_gb) * GB) : 0;
+const quotaBytes = u => u.quota_gb ? Math.max(0, (u.quota_eff ?? u.quota_gb) * GB) : null;
+const quotaFraction = (u, q = quotaBytes(u)) => q == null ? 0 : q > 0 ? (u.used_up + u.used_down) / q : 1;
 const FILTERS = {
   all: () => true, online: u => !!u.online, active: u => !!u.enabled, paused: u => !u.enabled,
   soon: u => u.enabled && u.expire_at && u.expire_at - Date.now() / 1000 < 7 * 86400,
-  low: u => { const q = quotaBytes(u); return u.enabled && q && (u.used_up + u.used_down) / q >= .8; }
+  low: u => u.enabled && quotaFraction(u) >= .8
 };
 const SORTS = {
   id: (a, b) => a.id - b.id, name: (a, b) => a.name.localeCompare(b.name, L === 'zh' ? 'zh-CN' : 'en'),
@@ -1161,8 +1162,8 @@ async function bulk(action) {
   } catch (e) { if (current()) err(e); }
 }
 function usageBar(u) {
-  const used = u.used_up + u.used_down, q = quotaBytes(u), p = q ? used / q : 0;
-  return h('div', null, h('div', {class: 'use-top'}, h('b', null, fmt.bytes(used)), h('span', null, q ? fmt.bytes(q) : t('unlimited'))),
+  const used = u.used_up + u.used_down, q = quotaBytes(u), p = quotaFraction(u, q);
+  return h('div', null, h('div', {class: 'use-top'}, h('b', null, fmt.bytes(used)), h('span', null, q != null ? fmt.bytes(q) : t('unlimited'))),
     h('div', {class: 'bar' + (p > .95 ? ' bad' : p > .8 ? ' warn' : '')}, h('i', {style: 'width:' + Math.min(100, p * 100) + '%'})));
 }
 function renderUsersList() {
@@ -1353,11 +1354,11 @@ async function openUser(id, first) {
   let links;
   try { links = await api('user-links?id=' + id); } catch (e) { if (current()) err(e); return; }
   if (!current() || !$('drawer')) return;
-  const used = u.used_up + u.used_down, q = quotaBytes(u);
+  const used = u.used_up + u.used_down, q = quotaBytes(u), fraction = quotaFraction(u, q);
   const histBox = h('div', {class: 'chart h160'});
   const devBox = h('div'), reqBox = h('div');
   const pwIn = h('input', {type: 'password', autocomplete: 'new-password', placeholder: t('pw_ph'), 'aria-label': t('pw_ph')});
-  const ringBox = h('div', {class: 'ring-box'}, h('div', {class: 'chart'}), h('div', {class: 'lbl'}, h('b', null, q ? fmt.pct(used / q) : '∞'), h('small', null, t('used'))));
+  const ringBox = h('div', {class: 'ring-box'}, h('div', {class: 'chart'}), h('div', {class: 'lbl'}, h('b', null, q != null ? fmt.pct(fraction) : '∞'), h('small', null, t('used'))));
   const act = async (btn, fn, ok) => {
     if (!current()) return;
     if (btn) btn.disabled = true;
@@ -1386,7 +1387,7 @@ async function openUser(id, first) {
       reqBox,
       h('div', {class: 'dr-sec'}, h('h4', null, t('usage'), h('span', {class: 'right'}, userState(u))),
         h('div', {class: 'usage-hero'}, ringBox, h('div', {class: 'mini-stats'},
-          h('div', null, h('small', null, t('used')), h('b', null, fmt.bytes(used))), h('div', null, h('small', null, q && u.quota_eff != null && u.quota_eff !== u.quota_gb ? t('eff_quota') : t('quota').split(/[（(]/)[0]), h('b', null, q ? fmt.bytes(q) : t('unlimited'), q && u.quota_eff != null && u.quota_eff !== u.quota_gb ? h('small', {class: 'muted'}, ' (' + t('plan') + ' ' + u.quota_gb + ' GB)') : null)),
+          h('div', null, h('small', null, t('used')), h('b', null, fmt.bytes(used))), h('div', null, h('small', null, q != null && u.quota_eff != null && u.quota_eff !== u.quota_gb ? t('eff_quota') : t('quota').split(/[（(]/)[0]), h('b', null, q != null ? fmt.bytes(q) : t('unlimited'), q != null && u.quota_eff != null && u.quota_eff !== u.quota_gb ? h('small', {class: 'muted'}, ' (' + t('plan') + ' ' + u.quota_gb + ' GB)') : null)),
           h('div', null, h('small', null, '↓ ' + t('down')), h('b', null, fmt.bytes(u.used_down))), h('div', null, h('small', null, '↑ ' + t('up_')), h('b', null, fmt.bytes(u.used_up))),
           h('div', null, h('small', null, t('expires')), h('b', null, expText(u))), h('div', null, h('small', null, t('last_seen')), h('b', null, u.online ? t('online_now') : fmt.ago(u.last_seen))),
           h('div', null, h('small', null, t('sub_fetched')), h('b', null, u.sub_fetched_at ? fmt.ago(u.sub_fetched_at) : t('sub_never'))),
@@ -1422,7 +1423,7 @@ async function openUser(id, first) {
         actBtn('btn', 'key', t('rotate'), async b => { if (await confirmBox(t('q_rotate'), t('confirm_rotate'), {confirm: t('rotate')})) await act(b, () => api(`users/${u.id}/rotate`, {})); }),
         actBtn('btn danger', 'x', t('del'), async b => { if (await confirmBox(t('q_del')(u.name), t('confirm_del'), {danger: true, confirm: t('del')})) await act(b, () => api(`users/${u.id}/delete`, {})); })))));
   openDrawer();
-  new Ring(ringBox.firstChild).set(q ? used / q : 0, q && used / q > .9 ? 'danger' : 'down');
+  new Ring(ringBox.firstChild).set(fraction, fraction > .9 ? 'danger' : 'down');
   const drawDevices = () => api('users/' + u.id + '/devices').then(r => {
     if (seq !== S.drawerSeq || !devBox.isConnected || !r.on) return;
     const flip = async (x, b) => { b.disabled = true; try { await api(`users/${u.id}/devices/${x.device_id}/${x.revoked ? 'unrevoke' : 'revoke'}`, {}); toast(t('saved')); drawDevices(); } catch (e) { err(e); b.disabled = false; } };
