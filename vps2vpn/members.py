@@ -524,15 +524,22 @@ def void_code(inv, now=None, *, inviter=None, shared=None):
 def invite_view(inv, names, register_url='', *, now=None, inviter=None, shared=None):
     now = time.time() if now is None else now
     status = 'expired' if inv['status'] == 'unused' and inv['valid_until'] <= now else inv['status']
+    # Registration inherits the inviter's current terms. History and admin
+    # codes keep the stored values, including when a member code is void.
+    live_member = inv['kind'] == 'member' and _live(inv, now)
+    if live_member and (inviter is None or inviter['id'] != inv['inviter']):
+        inviter, shared = db.user(inv['inviter']), None
+    void = live_member and (not inviter or void_code(inv, now, inviter=inviter, shared=shared))
+    source = inviter if live_member and not void else inv
     used = [int(x) for x in inv['used_by'].split(',') if x]
     return {'id': inv['id'], 'code': inv['code'], 'kind': inv['kind'], 'status': status, 'quota_gb': inv['quota_gb'],
             'inviter': inv['inviter'], 'inviter_name': names.get(inv['inviter'], ''), 'uses': inv['uses'],
             'max_uses': inv['max_uses'], 'used_by': [names.get(u, '#%d' % u) for u in used],
-            'expire_days': inv['expire_days'], 'reset_day': inv['reset_day'], 'valid_until': inv['valid_until'],
-            'created_at': inv['created_at'], 'note': inv['note'], 'servers': db.server_list(inv),
-            'speed_mbps': inv['speed_mbps'] or 0, 'throttle_mbps': inv['throttle_mbps'] or 0,
+            'expire_days': inv['expire_days'], 'reset_day': source['reset_day'], 'valid_until': inv['valid_until'],
+            'created_at': inv['created_at'], 'note': inv['note'], 'servers': db.server_list(source),
+            'speed_mbps': source['speed_mbps'] or 0, 'throttle_mbps': source['throttle_mbps'] or 0,
             'register_url': register_url + '#register=' + inv['code'] if register_url else '',
-            'void': void_code(inv, now, inviter=inviter, shared=shared)}
+            'void': void}
 
 
 @_write

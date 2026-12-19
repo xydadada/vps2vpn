@@ -15,6 +15,31 @@ def mk(name, quota=0, **kv):
     return db.user(uid)
 
 
+class LiveInviteView(tu.Base):
+    def test_member_preview_matches_registration_but_history_keeps_the_snapshot(self):
+        parent = mk('parent', 20, reset_day=1, servers='abcd1234', speed_mbps=50, throttle_mbps=3)
+        code = members.create_invite('member', 5, 7, inviter=parent['id'])
+        db.update_user(parent['id'], reset_day=15, servers='main', speed_mbps=10, throttle_mbps=1)
+        code = db.invite(code['id'])
+        current = db.user(parent['id'])
+        fields = ('reset_day', 'servers', 'speed_mbps', 'throttle_mbps')
+        def values(row):
+            return tuple(row[k] for k in fields)
+        before = values(members.invite_view(code, {}))
+        with mock.patch.object(db, 'user', side_effect=AssertionError('unexpected user lookup')):
+            self.assertEqual(values(members.invite_view(code, {}, inviter=current)), before)
+        child = db.user(members.register(code['code'], 'new-member', 'sample-pass-1234'))
+        self.assertEqual(before, (15, db.server_list(child), 10, 1))
+        self.assertEqual(before, (child['reset_day'], db.server_list(child), child['speed_mbps'], child['throttle_mbps']))
+        self.assertEqual(values(members.invite_view(db.invite(code['id']), {})), (1, ['abcd1234'], 50, 3))
+        self.assertEqual(values(members.invite_view(code, {}, now=code['valid_until'])), (1, ['abcd1234'], 50, 3))
+
+    def test_admin_invite_does_not_inherit_member_settings(self):
+        admin = members.create_invite('admin', 5, 7, reset_day=6, speed_mbps=20)
+        view = members.invite_view(db.invite(admin['id']), {}, inviter=mk('other', 20, reset_day=10))
+        self.assertEqual((view['reset_day'], view['speed_mbps']), (6, 20))
+
+
 class WideTree(tu.Base):
     def test_wide_tree_updates_every_shared_descendant_once(self):
         # #330 / #321: the walk used list.pop(0); the result must stay the same with the O(1) queue.
