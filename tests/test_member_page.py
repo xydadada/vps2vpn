@@ -242,7 +242,7 @@ class TrafficRankSwitch(Server):
         with open(os.path.join(ROOT, 'vps2vpn', 'static', 'app.js'), encoding='utf-8') as f:
             js = f.read()
         self.assertEqual(js.count("client_traffic_rank: '"), 2)             # Chinese and English labels
-        self.assertIn("saveSettings({client_traffic_rank: e.checked})", js)
+        self.assertIn("quickSetting('client_traffic_rank', s.client_traffic_rank)", js)
 
 
 class SameWordsAsTheApp(unittest.TestCase):

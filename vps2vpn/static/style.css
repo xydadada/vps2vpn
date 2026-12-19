@@ -137,8 +137,8 @@ textarea{resize:vertical;min-height:72px}
 dialog.modal{border:1px solid var(--line);border-radius:20px;background:var(--panel);color:var(--text);padding:0;width:calc(100% - 32px);max-width:440px;box-shadow:0 40px 90px -30px rgba(0,0,0,.6)}
 dialog.modal::backdrop{background:rgba(5,8,12,.55);backdrop-filter:blur(4px)}
 dialog.modal form{padding:22px}
-dialog.modal h3{font-size:17px;margin-bottom:8px}
-dialog.modal p{color:var(--text-2);font-size:13px;line-height:1.75;margin:0 0 14px;white-space:pre-line}
+dialog.modal h3{font-size:17px;margin-bottom:8px;overflow-wrap:anywhere}
+dialog.modal p{color:var(--text-2);font-size:13px;line-height:1.75;margin:0 0 14px;white-space:pre-line;overflow-wrap:anywhere}
 dialog.modal .acts{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
 dialog.modal[open]{animation:pop .2s cubic-bezier(.2,.8,.2,1)}
 @keyframes pop{from{opacity:0;transform:translateY(8px) scale(.98)}}
@@ -318,14 +318,14 @@ details.more>div{margin-top:10px;color:var(--muted);font-size:12.5px;line-height
 @media (max-width:1180px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.g-2-1{grid-template-columns:1fr}
  .acct-grid{grid-template-columns:minmax(140px,1.4fr) minmax(160px,1.6fr) minmax(130px,1.2fr) minmax(80px,.7fr) 100px}
  .acct-grid>.c-remain,.acct-grid>.c-exp{display:none}}
-@media (max-width:860px){.app{grid-template-columns:1fr}.side{display:none}.main{padding:16px 16px calc(96px + env(safe-area-inset-bottom,0px))}.top h1{font-size:22px}
+@media (max-width:860px){.app{grid-template-columns:1fr}.side{display:none}.main{padding:16px 16px calc(96px + var(--dock-extra,0px) + env(safe-area-inset-bottom,0px))}.top h1{font-size:22px}
  .mob-only{display:inline-flex;flex:none!important}
  .tabbar{display:flex;position:fixed;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom,0px));z-index:30;background:var(--glass);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid var(--line);border-radius:18px;padding:6px;gap:2px;box-shadow:var(--shadow);justify-content:space-between;overflow-x:auto;scrollbar-width:none}
  .tabbar::-webkit-scrollbar{display:none}
  .tabbar button{flex:1 1 auto;min-width:0;white-space:nowrap;border:0;background:transparent;color:var(--muted);display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10.5px;font-weight:600;padding:6px 0;border-radius:12px;position:relative}
  .tabbar button[aria-current=page]{color:var(--accent);background:var(--accent-soft)}
  .tabbar .badge{position:absolute;top:2px;right:calc(50% - 20px);transform:scale(.85)}
- #toasts{right:12px;bottom:calc(84px + env(safe-area-inset-bottom,0px))}
+ #toasts{right:12px;bottom:calc(84px + var(--dock-extra,0px) + env(safe-area-inset-bottom,0px))}
  .g-2,.g-3{grid-template-columns:1fr}.kpi-v .num{font-size:26px}
  .acct-head{display:none}.acct-grid{grid-template-columns:minmax(0,1fr) auto;gap:10px}
  .acct-grid>.c-use{grid-column:1/-1}.acct-grid>.c-live{grid-column:1/-1}.acct-grid>.c-state{grid-row:1;grid-column:2}.acct-grid>.c-acts{display:none}
@@ -360,6 +360,10 @@ details.more>div{margin-top:10px;color:var(--muted);font-size:12.5px;line-height
 .login-card .row{display:flex;gap:8px}.login-card .row .btn{margin-top:8px}
 .login-card details.more{margin:6px 0 10px}.login-card details.more>div{display:flex;flex-direction:column;gap:12px;color:var(--text)}
 .stack{display:flex;flex-direction:column;gap:12px}
+.stack.quick-settings{gap:8px;padding:12px 14px;background:var(--panel-2);border-radius:14px}
+body:has(.save-bar) #toasts{margin-bottom:78px}
+.quick-settings .check{align-items:center;min-height:36px}
+@media (pointer:coarse),(max-width:860px){.quick-settings .check{min-height:44px}}
 .qr{display:block;width:220px;max-width:100%;margin:4px auto 10px;border-radius:12px;background:#fff;padding:8px}
 .log{font:12px/1.6 var(--mono);white-space:pre-wrap;max-height:300px;overflow:auto;background:var(--panel-2);border:1px solid var(--line);padding:12px;border-radius:12px;color:var(--text-2)}
 .svc{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:center;padding:11px 0;border-bottom:1px dashed var(--line)}
@@ -403,16 +407,23 @@ textarea.mono{font:12.5px/1.7 var(--mono)}
 .side-foot .ver{font:11px var(--mono);color:var(--muted);text-align:center}
 [hidden]{display:none!important}
 @media (max-width:1180px) and (min-width:861px){.u-grid{grid-template-columns:22px minmax(140px,1.4fr) minmax(150px,1.6fr) minmax(86px,.7fr) 128px}}
-@media (max-width:860px){.save-bar{bottom:calc(88px + env(safe-area-inset-bottom,0px))}.u-grid{grid-template-columns:22px minmax(0,1fr) auto}.u-grid>.c-exp{display:none}
+@media (max-width:860px){.save-bar{bottom:calc(88px + var(--dock-extra,0px) + env(safe-area-inset-bottom,0px))}.u-grid{grid-template-columns:22px minmax(0,1fr) auto}.u-grid>.c-exp{display:none}
  .u-grid>.c-use{grid-column:2/-1}.u-grid>.c-state{grid-row:1;grid-column:3}
  .top-actions{width:100%}.top-actions .btn{flex:1}.import-grid{grid-template-columns:1fr}.tool-r{margin-left:0;width:100%}.tool-r .btn{flex:1}
  .totp-setup{grid-template-columns:1fr}.totp-setup .qr{margin:0 auto}
  .panel-h{flex-wrap:wrap}.panel-h .sub{order:3;flex-basis:100%;line-height:1.6}
  .sec-row{flex-wrap:wrap}.sec-row>.btn{width:100%}
- .bulk-bar{position:fixed;left:12px;right:12px;top:auto;bottom:calc(86px + env(safe-area-inset-bottom,0px));display:grid;grid-template-columns:1fr auto;gap:8px;padding:10px 12px}
+ .bulk-bar{position:fixed;left:12px;right:12px;top:auto;bottom:calc(86px + var(--dock-extra,0px) + env(safe-area-inset-bottom,0px));display:grid;grid-template-columns:1fr auto;gap:8px;padding:10px 12px}
  .bulk-bar>.btn.ghost{grid-row:1;grid-column:2}
  .bulk-acts{grid-column:1/-1;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
  .bulk-acts .btn{flex:none}}
+/* Reserve both rows of the floating selection bar for the last account and action receipts. */
+@media (max-width:860px){
+ .bulk-acts .btn:focus-visible{outline-offset:-3px}
+ #uBody .acct-head + .acct-row{border-top-left-radius:var(--r);border-top-right-radius:var(--r)}
+ body:has(.bulk-bar){--bulk-space:max(132px,8.25rem)}
+ #uBody:has(.bulk-bar){padding-bottom:var(--bulk-space)}
+ body:has(.bulk-bar) #toasts{margin-bottom:var(--bulk-space)}}
 .panel-h h3{white-space:nowrap}
 @media (max-width:860px){.panel-h h3{min-width:0;white-space:normal;overflow-wrap:anywhere}.proto .btn{max-width:100%;white-space:normal}}
 .page.still{animation:none}
@@ -447,7 +458,7 @@ textarea.mono{font:12.5px/1.7 var(--mono)}
 @media (max-width:560px){.m-rt-row{flex-direction:column;align-items:flex-start}}
 .tl{display:flex;flex-direction:column;border-top:1px solid var(--line)}
 .tl-row{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);font-size:13px;flex-wrap:wrap}
-.tl-row>.muted{flex:1;min-width:140px}
+.tl-row>.muted{flex:1;min-width:140px;overflow-wrap:anywhere}
 .tl-acts{display:flex;gap:6px;align-items:center;margin-left:auto;flex-wrap:wrap;justify-content:flex-end;max-width:100%}
 .xdetail{cursor:pointer;line-height:1.6;overflow-wrap:anywhere}.xdetail>span:first-child{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .xdetail.open>span:first-child{display:block;-webkit-line-clamp:unset}.xdetail .orig{display:none;margin-top:4px;color:var(--muted);font-family:var(--mono);font-size:11.5px}
@@ -788,8 +799,47 @@ input:not([type=checkbox]):not([type=radio]):focus,select:focus,textarea:focus{b
    goes to one column on a phone so labels that wrap no longer push their inputs out of line; the sign-in
    art's waves stay behind the words; the member header keeps room for the brand name; an empty
    one-click check fills its card instead of leaving a blank block under it. */
-@media (max-width:860px){.tabbar{gap:0}}
-@media (max-width:360px){.tabbar button{font-size:9.5px}}
+@media (max-width:860px){
+ .tabbar{gap:0;display:grid;grid-template-columns:repeat(8,minmax(0,1fr))}
+ .tabbar button{min-height:44px;justify-content:center}
+ .btn,.seg button,.filter-chip{min-height:44px}
+ .btn.icon,.btn.sm,.seg button{min-width:44px}
+ .check{min-height:44px;align-items:center}
+ .top-actions .btn{flex:1 0 auto}
+ .acct-row .c-sel{align-self:stretch;min-height:44px;margin-inline:-10px}
+ .acct-row .c-sel:focus-within{outline:2px solid var(--accent);border-radius:8px}
+ .m-rt-row .seg button{padding-inline:8px}
+ .tl-acts.request-actions{gap:12px}
+ .request-actions .btn,dialog.modal .acts .btn{min-width:84px}
+ .dr-sec .alert:has(.request-actions){flex-wrap:wrap}
+ .dr-sec .alert .request-actions{width:100%}
+}
+@media(max-width:560px){
+ .m-rt-row{gap:6px}
+ .m-rt-row .seg{width:100%;display:grid;grid-template-columns:minmax(0,2.4fr) repeat(2,minmax(44px,1fr))}
+ .m-rt-row+.m-rt-row{border-top:1px solid var(--line);padding-top:12px}
+ .m-rt-row .seg button{padding-inline:4px;overflow-wrap:anywhere}
+}
+@media(max-width:440px){
+ .top-actions{gap:6px}
+ .top-actions .top-refresh{flex:0 0 44px;padding:0}
+ .top-refresh span{display:none}
+ .top-actions .btn.primary{padding-inline:8px}
+ .tabbar{left:6px;right:6px;padding-inline:4px}
+}
+/* Keep all destinations visible. The second row needs clearance below forms and sticky actions. */
+@media(max-width:520px){
+ html:lang(en) body:has(.tabbar){--dock-extra:50px}
+ html:lang(en) .tabbar{grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+@media(max-width:374px){
+ body:has(.tabbar){--dock-extra:50px}
+ .tabbar{grid-template-columns:repeat(4,minmax(0,1fr))}
+ .top-actions .live-pill{padding-inline:7px}
+}
+.seg button:focus-visible,.tabbar button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.seg button:enabled:active,.tabbar button:active{background:var(--accent-soft)}
+@media(hover:hover){.seg button:enabled:hover,.tabbar button:not([aria-current=page]):hover{color:var(--accent)}}
 @media (max-width:520px){.form-grid.g3{grid-template-columns:minmax(0,1fr)}}
 .login-art canvas{z-index:0;pointer-events:none}
 .login-art>:not(canvas){z-index:1}
