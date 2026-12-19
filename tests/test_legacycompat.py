@@ -7,7 +7,7 @@ import unittest.mock
 import uuid
 
 from tests import test_unit as tu
-from vps2vpn import certs, cores, db, legacycompat, paths, subscription
+from vps2vpn import certs, cluster, cores, db, legacycompat, nodestatus, paths, subscription
 
 
 class LegacyCompat(tu.Base):
@@ -247,6 +247,59 @@ class LegacyCompat(tu.Base):
             self.assertTrue(set(grp['proxies']) <= known, grp['name'])
         relay = [p for p in c['proxies'] if p['name'].startswith(labels[1])]
         self.assertTrue(relay and all(p['server'] == '198.51.100.7' and 'ports' not in p for p in relay))
+
+    def _joined_layout(self, layout, name='Osaka'):
+        self.write({'layout': {'servers': layout}})
+        uid = db.add_user('member')
+        info = cluster.public_info(dict(db.settings(), public_host='198.51.100.5', node_name=name))
+        db.set_settings(node_name='Tokyo', sub_flags=False, client_node_status=True, servers=[
+            {'id': 'abcd', 'name': name, 'info': info, 'idmap': {str(uid): 42}, 'status': {'state': 'maintenance'}}])
+        return db.settings(), db.user(uid)
+
+    def test_duplicate_layout_labels_keep_their_own_lines_in_every_format(self):
+        import base64
+        import urllib.parse
+        s, u = self._joined_layout([
+            {'server': 'main', 'label': '東京', 'v4': '192.0.2.1'},
+            {'server': 'Osaka', 'label': '東京', 'v4': '198.51.100.5'},
+            {'server': 'main', 'label': '東京 2', 'relay': {'via': '203.0.113.9', 'ports': {'443': 10443}}}])
+        base = 'https://192.0.2.1'
+        c = subscription.clash(s, u, base)
+        names = [p['name'] for p in c['proxies']]
+        self.assertEqual(len(names), len(set(names)))
+        groups = {g['name']: g['proxies'] for g in c['proxy-groups']}
+        labels = ['東京', '東京 3', '東京 2']
+        self.assertEqual(groups[subscription.names(s)['proxy']], labels)
+        self.assertEqual([name for label in labels for name in groups[label]], names)
+        sb = subscription.singbox(s, u, base)
+        tags = [o['tag'] for o in sb['outbounds']]
+        self.assertEqual(len(tags), len(set(tags)))
+        self.assertTrue(set(names + labels) <= set(tags))
+        links = base64.b64decode(subscription.links_base64(s, u)).decode().splitlines()
+        linked = [urllib.parse.unquote(urllib.parse.urlsplit(link).fragment) for link in links]
+        sr = subscription.shadowrocket(s, u, base)
+        reality = [label + ' · Reality' for label in labels]
+        self.assertEqual([x.split(' = ')[0] for x in sr.splitlines() if ' = vless,' in x], reality)
+        self.assertEqual([name for name in linked if name.endswith(' · Reality')], reality)
+        self.assertEqual([n['group'] for n in nodestatus.for_member(s, dict(u, servers='abcd'))], ['東京 3'])
+
+    def test_new_server_keeps_its_status_when_it_matches_a_migrated_label(self):
+        s, u = self._joined_layout([{'server': 'main', 'label': 'Osaka', 'v4': '192.0.2.1'}])
+        nodes = nodestatus.for_member(s, u)
+        self.assertEqual([(n['id'], n['state']) for n in nodes], [('main', 'ok'), ('abcd', 'maintenance')])
+        self.assertEqual([n['group'] for n in nodes], ['Osaka', 'Osaka 2'])
+        self.assertEqual(nodestatus.for_member(s, dict(u, servers='abcd')), nodes[1:])
+        entries = subscription.nodes(s, u)
+        self.assertEqual(subscription.auto_servers(entries, subscription.server_groups(entries), s), ['Osaka'])
+        self.assertEqual([name for n in nodes for name in n['names']], [n['name'] for n in entries])
+
+    def test_migrated_and_new_lines_cannot_share_a_shadowrocket_name(self):
+        s, u = self._joined_layout([{'server': 'main', 'label': 'East West', 'v4': '192.0.2.1'}], 'East,West ·')
+        ns = subscription.nodes(s, u)
+        self.assertEqual(len(ns), len({subscription._sr_name(n) for n in ns}))
+        self.assertEqual(ns[0]['name'], 'East West · Reality')
+        filtered = subscription.nodes(s, dict(u, servers='abcd'))
+        self.assertEqual([n['name'] for n in filtered], [n['name'] for n in ns if n['server_id'] == 'abcd'])
 
     def test_layout_sing_box_links_and_shadowrocket(self):
         import base64

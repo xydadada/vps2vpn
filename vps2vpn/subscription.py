@@ -183,7 +183,7 @@ def nodes(s, u, _tls=None):
             n['server_id'] = x['id']
             n['maintenance'] = down
         out += _ordered(s, more)
-    out = legacycompat.old_nodes(out, s, db.MAIN_SERVER)     # a panel moved over: its names and groups
+    out = legacycompat.old_nodes(out, s, db.MAIN_SERVER, normalize=_sr_label)
     if s.get('ipv4_only'):            # the old panel's ".ipv4.yaml" link
         out = [n for n in out if ':' not in n['server']]
     return _free_groups(s, out)

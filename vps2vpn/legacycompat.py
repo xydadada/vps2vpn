@@ -190,23 +190,45 @@ def layout():
     return load()['layout']
 
 
-def old_nodes(entries, s, main_id='main'):
+def _unique_names(values, normalize, taken=()):
+    """Keep the first spelling and skip suffixes already in use, even further down the list."""
+    reserved = {normalize(value) for value in values}
+    seen = {normalize(value) for value in taken}
+    next_number = {}
+    for value in values:
+        key = normalize(value)
+        name = value if key else 'server'
+        if normalize(name) in seen or (not key and name in reserved):
+            number = next_number.get(key, 2)
+            while True:
+                name = '%s %d' % (value.rstrip() if key else 'server', number)
+                number += 1
+                if normalize(name) not in reserved and normalize(name) not in seen:
+                    break
+            next_number[key] = number
+        seen.add(normalize(name))
+        yield name
+
+
+def old_nodes(entries, s, main_id='main', normalize=str.strip):
     """Rename and regroup subscription entries the way the old panel showed them: one group per server named
     like before (flag, name, rate), the old line names, the old IPv4/IPv6 addresses and relay entry points.
-    Servers the layout does not mention keep their entries as they are, after the others."""
+    Servers the layout does not mention follow them, keeping their names unless they collide."""
     lay = layout()
     if not lay:
         return entries
-    names = {x.get('id'): x.get('name') for x in s.get('servers') or []}
+    servers = {x.get('id'): x.get('name') for x in s.get('servers') or []}
 
     def key(n):
-        return 'main' if n.get('server_id') == main_id else names.get(n.get('server_id'))
+        return 'main' if n.get('server_id') == main_id else servers.get(n.get('server_id'))
     have = {}
     for n in entries:
         if not n['name'].endswith(' IPv6'):          # vps2vpn's own IPv6 copies: the layout has its own
             have.setdefault(key(n), {}).setdefault(n['type'], n)
     out, used = [], set()
-    for item in lay:
+    # Assign names before account filtering so a hidden server cannot renumber another server.
+    labels = list(_unique_names([item['label'] for item in lay], normalize))
+    for item, label in zip(lay, labels):
         by_type = have.get(item['server'])
         if not by_type:
             continue
@@ -227,7 +249,16 @@ def old_nodes(entries, s, main_id='main'):
             if item['v6_first']:
                 lines.sort(key=lambda x: not x[0].endswith('IPv6'))
         for name, m in lines:
-            m['name'] = '%s \u00b7 %s' % (item['label'], name)
-            m['group'] = item['label']
+            m['name'] = '%s \u00b7 %s' % (label, name)
+            m['group'] = label
             out.append(m)
-    return out + [n for n in entries if key(n) not in used]
+    extra = [n for n in entries if key(n) not in used]
+    if not extra:
+        return out
+    groups = dict.fromkeys(n['group'] for n in extra)
+    renamed = dict(zip(groups, _unique_names(groups, normalize, labels)))
+    # A member restricted to the new server must see the same names as one with both servers.
+    reserved = ('%s \u00b7 %s' % (label, name) for item, label in zip(lay, labels)
+                for name, _, family in LINES if family == 4 or item.get('v6'))
+    names = _unique_names([n['name'] for n in extra], normalize, reserved)
+    return out + [dict(n, group=renamed[n['group']], name=name) for n, name in zip(extra, names)]
