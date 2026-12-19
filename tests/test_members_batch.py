@@ -173,6 +173,7 @@ class BulkPeriod(tu.Base):
     def test_only_credits_crossing_a_reset_move_to_the_new_period(self):
         result = self.across_midnight()
         self.assertEqual(result['done'], 4)
+        self.assertEqual((result['applied'], result['skipped']), (4, 0))
         jobs.enforce(self.midnight + 1)
         rows = [db.user(uid) for uid in self.ids]
         self.assertEqual([u['extra_gb'] for u in rows], [3, 3, 8, 4])
@@ -261,6 +262,7 @@ class Admin(_Web):
         free = mk('free', 0)
         r = self.post('users-bulk', {'action': 'add_extra', 'ids': [out['id'], free['id']], 'value': 20})
         self.assertEqual(r['done'], 2)
+        self.assertEqual((r['applied'], r['skipped']), (1, 1))
         u = db.user(out['id'])
         self.assertEqual((u['quota_gb'], u['extra_gb'], u['enabled'], u['disabled_reason']), (50, 20, 1, ''))
         self.assertEqual(db.user(free['id'])['extra_gb'], 0)               # unlimited stays unlimited
@@ -271,6 +273,40 @@ class Admin(_Web):
         self.assertEqual(db.user(short['id'])['enabled'], 0)             # 60 GB do not cover 80: still paused
         status, _, _ = self.req('POST', self.pp + '/api/users-bulk', {'action': 'add_extra', 'ids': [short['id']], 'value': 0})
         self.assertEqual(status, 400)
+
+    def test_stale_drawer_cannot_claim_a_top_up_or_extension(self):
+        uid = mk('changed', 10, expire_at=int(time.time()) + 86400)['id']
+        db.update_user(uid, quota_gb=0, expire_at=0)
+        for action, why in [('add_extra', 'unlimited'), ('add_gb', 'unlimited'), ('extend', 'no_expiry')]:
+            r = self.post('users-bulk', {'action': action, 'ids': [uid], 'value': 5})
+            self.assertEqual((r['done'], r['applied'], r['skipped'], r['skip_reason']), (1, 0, 1, why))
+        self.assertEqual([db.user(uid)[k] for k in ('quota_gb', 'extra_gb', 'expire_at')], [0, 0, 0])
+        db.delete_user(uid)
+        r = self.post('users-bulk', {'action': 'extend', 'ids': [uid], 'value': 1})
+        self.assertEqual((r['done'], r['applied'], r['skipped'], r['skip_reason']), (0, 0, 1, 'unavailable'))
+
+    def test_bulk_receipt_counts_selected_accounts_once_including_inherited_expiry(self):
+        expiry = int(time.time()) + 86400
+        parent = mk('parent', 20, expire_at=expiry)['id']
+        child = mk('child', 10, invited_by=parent, invite_deduct=10, expire_at=expiry)['id']
+        other = mk('other', 1, invited_by=parent, invite_deduct=1, expire_at=expiry)['id']
+        free = mk('free', 0)['id']
+        db.set_settings(node_master='main-a')
+        managed = mk('managed', 4, remote_id=7, expire_at=expiry)['id']
+        for ids in ([child, parent], [parent, child]):
+            r = self.post('users-bulk', {'action': 'extend', 'ids': ids + [child, free, managed, 999999], 'value': 1})
+            self.assertEqual((r['done'], r['applied'], r['skipped']), (3, 2, 3))
+            expiry += 86400
+            self.assertEqual([db.user(i)['expire_at'] for i in (parent, child, other)], [expiry] * 3)
+        r = self.post('users-bulk', {'action': 'add_gb', 'ids': [parent, free, managed, 999999], 'value': 1})
+        self.assertEqual((r['done'], r['applied'], r['skipped']), (2, 1, 3))
+        self.assertEqual([db.user(i)['quota_gb'] for i in (parent, free, managed)], [21, 0, 4])
+        r = self.post('users-bulk', {'action': 'add_extra', 'ids': [parent], 'value': 3})
+        self.assertEqual((r['done'], r['applied'], r['skipped']), (1, 1, 0))
+        self.assertEqual(db.user(parent)['extra_gb'], 3)
+        for action in ('add_gb', 'add_extra', 'extend'):
+            r = self.post('users-bulk', {'action': action, 'ids': [parent], 'value': 1e-20})
+            self.assertEqual((r['applied'], r['skipped'], r['skip_reason']), (0, 1, 'unchanged'))
 
     def test_bulk_rotate_forgets_devices_like_the_single_rotate(self):
         # #310
