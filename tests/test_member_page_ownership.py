@@ -211,6 +211,49 @@ answer(pending.length-1,{routing:data('before.example').routing});await retry;
 assert.equal(hint().hidden,true);
 ''')
 
+    def test_an_invite_refresh_that_reads_old_rules_cannot_consume_a_revert(self):
+        self.run_js(r'''
+M.hello.invites=true;
+const data=rule=>({...member('member'),routing:{switches:{},max:100,
+  lists:{block:[rule],direct:[],proxy:[]}}});
+const ready=renderHome();answer(0,data('before.example'));await ready;
+const block=()=>nodes.filter(n=>n.tag==='textarea').at(-3);
+const hint=()=>[...nodes].reverse().find(n=>n.attrs.role==='status' && textOf(n)===t('rt_unsaved'));
+const edit=text=>{block().value=text;block().oninput();};
+edit('submitted.example');
+const saving=findButton(t('rt_save')).onclick(), request=pending.length-1;
+edit('before.example');
+const invite=findButton(t('make')).onclick();
+answer(pending.length-1,{code:'EXAMPLE'});await flush();
+assert.equal(pending.at(-1).url,'api/me');answer(pending.length-1,data('before.example'));await invite;
+assert.equal(hint().hidden,false);
+const save=findButton(t('rt_save')), count=pending.length;
+assert.equal(save.disabled,true);await save.onclick();assert.equal(pending.length,count);
+answer(request,{routing:data('submitted.example').routing});await saving;await flush();
+assert.equal(save.disabled,false);
+assert.deepEqual(M.me.routing.lists.block,['submitted.example']);
+const again=renderHome();answer(pending.length-1,data('submitted.example'));await again;
+assert.equal(block().value,'before.example');assert.equal(hint().hidden,false);
+''')
+
+    def test_an_old_routing_save_cannot_reach_a_different_subscription(self):
+        self.run_js(r'''
+const show=async suffix=>{
+  const ready=renderHome();
+  answer(pending.length-1,{...member('member'),sub_url:'https://example.com/s/'+suffix,
+    routing:{switches:{},max:100,lists:{block:[],direct:[],proxy:[]}}});await ready;
+};
+await show('first');
+const block=nodes.filter(n=>n.tag==='textarea').at(-3);
+block.value='private.example';block.oninput();
+const saving=findButton(t('rt_save')).onclick(), request=pending.length-1;
+await show('second');
+answer(request,{routing:{lists:{block:['private.example'],direct:[],proxy:[]}}});await saving;await flush();
+assert.deepEqual(M.me.routing.lists.block,[]);assert.deepEqual(M.routingDraft,{});
+assert.equal(nodes.filter(n=>n.tag==='textarea').at(-3).value,'');
+assert.ok(!findButton(t('rt_save')).disabled);assert.deepEqual(notices,[]);
+''')
+
     def test_revert_is_clean_again_if_the_save_is_rejected(self):
         self.run_js(r'''
 await showHome('member');

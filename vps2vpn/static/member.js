@@ -117,7 +117,7 @@ const tn = (k, n) => (n === 1 && T[L] && T[L][k + '_1']) || t(k);
 const GB = 1073741824;
 // an empty number box is sent as null, not Number('') === 0: the server then asks for a number
 const numOrNull = v => (v === '' ? null : Number(v));
-const M = {hello: null, me: null, viewSeq: 0, sessionSeq: 0, routingDraft: {}};
+const M = {hello: null, me: null, viewSeq: 0, sessionSeq: 0, routingDraft: {}, routingSave: null};
 // A session generation also changes when the same account signs in again (A -> B -> A).
 // Link rotation may finish after an ordinary home refresh, but never after leaving its session.
 const memberOwner = (page = true) => {
@@ -234,6 +234,7 @@ function renderLogin(code) {
   ++M.sessionSeq;
   M.me = null;
   M.routingDraft = {};
+  M.routingSave = null;
   const reg = code !== undefined;
   const f = {name: h('input', {type: 'text', autocomplete: 'username', required: true, maxlength: '32'}),
     pw: h('input', {type: 'password', autocomplete: reg ? 'new-password' : 'current-password', required: true}),
@@ -268,7 +269,10 @@ async function renderHome() {
   try {
     const data = await api('me');
     if (view !== M.viewSeq) return;
-    if (!data.routing || !data.sub_url || data.sub_url !== M.me?.sub_url || data.name !== M.me?.name) M.routingDraft = {};
+    if (!data.routing || !data.sub_url || data.sub_url !== M.me?.sub_url || data.name !== M.me?.name) {
+      M.routingDraft = {};
+      M.routingSave = null;
+    }
     M.me = data;
   } catch (e) { if (view === M.viewSeq && e.message !== 'login') failPage(e.message, renderHome); return; }
   const me = M.me, used = me.used_up + me.used_down, q = me.quota_gb ? Math.max(0, (me.quota_eff || 0) * GB) : null;   // null = unlimited; 0 = a capped plan that shared everything
@@ -281,6 +285,7 @@ async function renderHome() {
       if (!owner()) return;
       b.disabled = true;
       ++M.sessionSeq;                 // sign-out intent invalidates old receipts before the network answers
+      M.routingSave = null;
       const signingOut = memberOwner(false);
       try { await api('logout', {}, signingOut); if (signingOut()) renderLogin(); }
       catch (e) { if (signingOut()) { err(e); await renderHome(); } }
@@ -515,11 +520,11 @@ function routingPanel() {
     return h('div', {class: 'm-rt-row'}, h('span', null, t('rt_' + k)), seg);
   });
   const ta = {}, draft = M.routingDraft;
-  let submitted = null;
   const unsaved = h('span', {class: 'muted m-tip', role: 'status'}, t('rt_unsaved'));
   const savedText = k => (r.lists[k] || []).join('\n');
   const track = () => {
     if (r !== M.me?.routing) return;
+    const submitted = M.routingSave?.lists;
     for (const k of Object.keys(ta)) {
       // Reverting to the old value is still an edit while a different value is being saved.
       // A refreshed panel compares that draft against the new server response.
@@ -536,15 +541,14 @@ function routingPanel() {
   }
   track();
   const save = h('button', {class: 'btn primary'}, icon('check'), t('rt_save'));
-  save.onclick = async () => {
-    if (!owner() || submitted) return;
+  // An invite refresh can read the old lists before the write reaches the server.
+  // Each replacement panel watches the same request. Only the current one applies its reply.
+  const followSave = async ({lists, request}) => {
     save.disabled = true;
-    const lists = {block: ta.block.value, direct: ta.direct.value, proxy: ta.proxy.value};
-    submitted = lists;
     try {
-      const j = await api('routing', {lists}, owner);
+      const j = await request;
       if (!owner()) return;
-      submitted = null;
+      M.routingSave = null;
       r.lists = j.routing.lists;
       for (const k of Object.keys(ta)) {
         if (ta[k].value === lists[k]) ta[k].value = savedText(k);
@@ -553,11 +557,18 @@ function routingPanel() {
       toast(t(pending ? 'rt_pending' : 'rt_saved'));
     } catch (e) {
       if (!owner()) return;
-      submitted = null;
+      M.routingSave = null;
       track();
       err(e);
     }
     save.disabled = false;
+  };
+  if (M.routingSave) followSave(M.routingSave);
+  save.onclick = () => {
+    if (!owner() || M.routingSave) return;
+    const lists = {block: ta.block.value, direct: ta.direct.value, proxy: ta.proxy.value};
+    M.routingSave = {lists, request: api('routing', {lists}, memberOwner(false))};
+    return followSave(M.routingSave);
   };
   return panel(t('rt'), null, null, h('div', {class: 'stack'},
     h('p', {class: 'muted m-tip'}, t('rt_tip')), h('div', {class: 'm-rt'}, ...rows),
