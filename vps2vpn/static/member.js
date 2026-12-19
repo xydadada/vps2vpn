@@ -15,9 +15,11 @@ const T = {
     used: '已用', quota: '总额度', left: '剩余', unlimited: '不限量', expires: '到期', never: '永久', reset: '下次重置', none: '不重置',
     down: '下行', up_: '上行', status: '状态', ok: '正常', paused: '已停用', r_quota: '流量已用完', r_expired: '已到期', r_manual: '已被管理员停用', r_remote: '已被主服务器停用', r_devices: '同时在线设备过多',
     shared: '分给受邀人', invited_by: '邀请人', online: '在线', online_now: '正在使用', devices: '个设备', offline: '暂无设备在线',
-    import: '导入到 App', import_tip: '手机上直接点击按钮；电脑上复制链接，在 App 中选择「从 URL 导入」。订阅会自动更新。', copy: '复制订阅链接',
-    sr_full: '小火箭', sr_full_tip: '「小火箭」导入完整配置：节点 + 分流 + DNS。', sr_nodes: '小火箭（只导入节点）', scan: '手机扫码导入',
+    import: '导入到 App', import_tip: '选择已安装的 App 导入。也可以复制链接，在 App 中选择「从 URL 导入」。订阅会自动更新。', copy: '复制订阅链接',
+    sr_full: '小火箭', sr_full_tip: '「小火箭」导入完整配置：节点 + 分流 + DNS。', sr_nodes: '小火箭（只导入节点）', scan: '手机扫码导入', other_device: '在另一台设备上扫码', other_apps: '其他客户端', show_link: '查看订阅链接',
     apps: '装哪个 App', open_app: '在 vps2vpn 客户端中打开', get_app: '还没有安装 vps2vpn 客户端？点击此处免费下载',
+    apk_universal: '下载 Android 通用版', apk_arm64: '下载 64 位 ARM 版（多数手机）',
+    apk_armv7: '下载 32 位 ARM 版（旧款手机）', apk_amd64: '下载 x86-64 版',
     opening: 'vps2vpn 客户端打开中…浏览器询问时请点击「打开」，勾选「始终允许」后，以后会直接跳转。如果没有反应，请先下载并安装客户端，再点击上面的按钮。',
     apps_list: [['Windows', 'vps2vpn 客户端（免费，推荐），或 Clash Verge Rev、FlClash'], ['macOS', 'Clash Verge Rev 或 FlClash（免费）'], ['Android', 'FlClash 或 Hiddify（免费）'], ['iPhone / iPad', 'Shadowrocket 小火箭或 Stash（都要付费），免费的用 Karing']],
     apps_tip: '导入后，在 App 中打开「系统代理」或「VPN / TUN 模式」开关即可。',
@@ -25,9 +27,13 @@ const T = {
     add_gb: '需要增加多少 GB', reason: '说明（可选）', send: '提交申请', sent: '已提交，等待管理员批准',
     pending: '等待批准', approved: '已批准', rejected: '未批准', req_none: '还没有申请记录。',
     invites: '邀请朋友', invites_tip: '从你的额度中分出一部分给朋友。朋友注册后，你每月的额度会立即减去分给对方的部分，直到对方的账号到期或被删除；对方的用量只从这部分中扣除。未使用的邀请码可以随时撤销；要收回已注册用户的额度，请联系管理员。你自己至少保留 1 GB。',
+    share_limit: '已达到有效邀请码上限。请先撤销一个不再需要的邀请码，或等朋友使用后再试。',
+    share_total: '共预留 {total} GB，生成后还可分出 {left} GB。', share_over: '共需 {total} GB，超过可分出的 {limit} GB。请减少每人额度或可用次数。',
+    share_invalid: '每人可分 0.1–100000 GB，次数为 1–20 的整数，有效天数为 1–30 的整数。',
+    code_usage: '已使用 {used}/{max} 次', code_expires: '有效期至',
     can_share: '可分出', quota_each: '每人多少 GB', uses: '可用次数', valid: '邀请码有效天数', note: '备注（可选）', make: '生成邀请码',
     no_share: '不限量账号不能分出额度；如需邀请码，请联系管理员。', share_paused: '账号停用或到期期间不能生成邀请码。', share_none: '可分出的额度不足 0.1 GB（你自己至少保留 1 GB），暂时不能生成邀请码。', inv_none: '还没有生成过邀请码。', revoke: '撤销', revoked: '已撤销', q_revoke: '撤销这个邀请码？', revoke_tip: '撤销后，{c} 不能再用来注册；已经注册的账号不受影响。', q_rotate: '更换订阅链接？',
-    st_unused: '可用', st_used: '已用完', st_revoked: '已撤销', st_expired: '已过期', st_void: '已失效：你的额度不足', reserved: '已预留给邀请码', reserved_tip: '还没人用的邀请码预留了 {gb}。这部分你自己也能用，用掉后这些邀请码会失效。', used_by: '已注册', send_link: '复制注册链接',
+    st_unused: '可用', st_used: '已用完', st_revoked: '已撤销', st_expired: '已过期', st_void: '暂不可用', reserved: '已预留给邀请码', reserved_tip: '邀请码剩余次数共预留了 {gb}。你仍能使用这些流量，剩余额度不足时，对应的邀请码会暂时无法使用。', used_by: '已注册', send_link: '复制注册链接',
     invitees: '你邀请的人', pw: '登录密码', pw_tip: '设置密码后，可以用用户名和密码登录会员中心，忘记订阅链接时也能登录。', pw_tip_link: '通过专属链接打开此页时，无需输入旧密码即可设置新密码（链接本身就是凭证）。', pw_set: '设置密码', pw_change: '修改密码', pw_old: '当前密码',
     saved: '已保存', member_link: '会员中心网址', link_mode: '这是你的专属页面，链接即凭证，请勿发给他人。', days: '天',
     dv: '我的设备', dv_tip: '这里列出用 vps2vpn 客户端（1.0.29 及以上）连接过的设备；其他软件的设备不在列表中，但计入「同时在线」。「移除」只对 vps2vpn 客户端有效；要让所有设备都无法连接，请使用下方的「更换订阅链接」。',
@@ -35,6 +41,8 @@ const T = {
     dv_online: '当前有 {n} 个网络地址在使用这个账号', dv_online_1: '当前有 1 个网络地址在使用这个账号', dv_limit: '（最多 {m} 个）', dv_revoke_t: '移除这台设备？', dv_revoke_q: '移除「{d}」？该设备下次联网时会断开，并提示已被你移除。之后可以随时点击「恢复」让它重新连接。',
     fb: '反馈问题', fb_tip: '无法连接、速度慢、某个网站打不开，都可以在这里告诉管理员。使用 vps2vpn 客户端时，在客户端的「反馈问题」中发送，可以自动附上诊断结果，便于排查。',
     fb_ph: '例如：下午 3 点起 YouTube 无法打开', fb_send: '发送', fb_sent: '已发送，管理员回复后会显示在这里', fb_none: '暂无反馈。',
+    list_loading: '正在加载…', list_failed: '列表加载失败', fb_read: '标为已读', fb_refresh: '刷新反馈',
+    fb_kept: '已发送。新输入的内容已保留，尚未发送。', fb_seen_failed: '未能更新已读状态',
     fb_open: '待处理', fb_done: '已处理', fb_reply: '管理员回复：', fb_new: '有新回复',
     node_maint: '{g} 维护中', node_cong: '{g} 较拥堵，建议先使用其他节点', node_until: '（预计 {t} 恢复）',
     notice: '管理员公告', paused_quota: '本期流量已用完，账号已暂停。', q_ask: '可以在下方「申请增加流量」。', q_wait: '{date}重置后会自动恢复。', q_admin: '这个账号不会自动重置，请联系管理员。',
@@ -47,6 +55,8 @@ const T = {
     new_link: '新的订阅链接', new_link_tip: '旧链接已失效。请复制并保存新链接，然后在每台设备上重新导入。', copy_short: '复制', close: '关闭',
     rt: '我的分流', rt_tip: '按自己的网络和习惯调整分流，只影响你自己的订阅。选「跟随管理员」时用管理员的设置。改完后，vps2vpn 客户端会自动更新；其他 App 在下次更新订阅时生效（也可以在 App 里手动更新）。',
     rt_follow: '跟随管理员', rt_on: '开', rt_off: '关', rt_saved: '已保存，App 更新订阅后生效',
+    rt_pending: '上次提交已保存。你又修改了规则，请再次点击「保存规则」。',
+    rt_unsaved: '有未保存的规则',
     rt_tcp_first: 'TCP 优先：先用 Reality，再用 Hysteria 2 / TUIC（UDP 常被限速的网络，如部分校园网、公司网）', rt_block_ads: '屏蔽广告',
     rt_ai_group: '单独的「AI 服务」分组（ChatGPT、Claude、Gemini 等）', rt_sub_compact: '有多台服务器时，「节点选择」只列出各台服务器（列表更短）',
     rt_sub_flags: '服务器名前加国旗', rt_auto_all_rates: '低倍率服务器都无法连接时，「自动选择」也可以换到高倍率服务器（会多扣流量）',
@@ -66,8 +76,10 @@ const T = {
     used: 'Used', quota: 'Quota', left: 'Left', unlimited: 'unlimited', expires: 'Expires', never: 'never', reset: 'Next reset', none: 'never',
     down: 'down', up_: 'up', status: 'Status', ok: 'Active', paused: 'Paused', r_quota: 'Quota used up', r_expired: 'Expired', r_manual: 'Paused by admin', r_remote: 'Paused by the main server', r_devices: 'Too many devices',
     shared: 'Shared with invitees', invited_by: 'Invited by', online: 'Online', online_now: 'In use now', devices: 'devices', devices_1: 'device', offline: 'No device online',
-    import: 'Import into an app', import_tip: 'On a phone, tap a button; on a computer, copy the link and choose "Import from URL" in the app. The subscription updates itself.', copy: 'Copy subscription link',
-    sr_full: 'Shadowrocket', sr_full_tip: '"Shadowrocket" imports the full config: nodes + routing + DNS.', sr_nodes: 'Shadowrocket (nodes only)', scan: 'Scan with your phone',
+    import: 'Import into an app', import_tip: 'Choose an installed app, or copy the link and choose "Import from URL" in the app. The subscription updates itself.', copy: 'Copy subscription link',
+    sr_full: 'Shadowrocket', sr_full_tip: '"Shadowrocket" imports the full config: nodes + routing + DNS.', sr_nodes: 'Shadowrocket (nodes only)', scan: 'Scan with your phone', other_device: 'Scan on another device', other_apps: 'Other apps', show_link: 'Show subscription link',
+    apk_universal: 'Download the universal Android app', apk_arm64: 'Download for 64-bit ARM (most phones)',
+    apk_armv7: 'Download for 32-bit ARM (older phones)', apk_amd64: 'Download for x86-64',
     apps: 'Which app', open_app: 'Open in the vps2vpn app', get_app: 'No vps2vpn app yet? Download it here (free)',
     opening: 'Opening the vps2vpn app… When the browser asks, click "Open" (tick "Always allow" and later links open the app directly). Nothing happened? Install the app first, then click the button above.',
     apps_list: [['Windows', 'the vps2vpn app (free, recommended), or Clash Verge Rev / FlClash'], ['macOS', 'Clash Verge Rev or FlClash (free)'], ['Android', 'FlClash or Hiddify (free)'], ['iPhone / iPad', 'Shadowrocket or Stash (both paid), or Karing (free)']],
@@ -76,9 +88,13 @@ const T = {
     add_gb: 'Extra GB', reason: 'Why (optional)', send: 'Send request', sent: 'Sent; waiting for the admin',
     pending: 'Pending', approved: 'Approved', rejected: 'Declined', req_none: 'No requests yet.',
     invites: 'Invite friends', invites_tip: 'Share part of your quota. As soon as a friend registers, your monthly quota drops by their share until their account expires or is deleted; what they use only comes out of that share. You can revoke a code nobody has used yet; taking a share back from someone who already registered needs the admin. You always keep at least 1 GB.',
+    share_limit: 'You have reached the active code limit. Revoke a code you no longer need or wait for a friend to use one.',
+    share_total: 'Reserves {total} GB. You can still share {left} GB afterwards.', share_over: 'Needs {total} GB, but only {limit} GB is available. Reduce the amount or the number of uses.',
+    share_invalid: 'Enter 0.1–100000 GB per person, 1–20 whole uses and 1–30 whole days.',
+    code_usage: '{used}/{max} uses', code_expires: 'Valid until',
     can_share: 'You can share', quota_each: 'GB per person', uses: 'Uses', valid: 'Code valid (days)', note: 'Note (optional)', make: 'Create code',
     no_share: 'Unlimited accounts cannot share quota; ask the admin for invite codes.', share_paused: 'A paused or expired account cannot create invite codes.', share_none: 'Less than 0.1 GB left to share (you always keep at least 1 GB), so no invite code for now.', inv_none: 'No invite codes yet.', revoke: 'Revoke', revoked: 'Revoked', q_revoke: 'Revoke this invite code?', revoke_tip: '{c} can no longer be used to sign up. Accounts already created stay.', q_rotate: 'Change your subscription link?',
-    st_unused: 'Usable', st_used: 'Used up', st_revoked: 'Revoked', st_expired: 'Expired', st_void: 'Void: not enough quota left', reserved: 'Kept for invite codes', reserved_tip: 'Your unused invite codes hold {gb}. You can still use it yourself; once you do, those codes stop working.', used_by: 'Registered', send_link: 'Copy sign-up link',
+    st_unused: 'Usable', st_used: 'Used up', st_revoked: 'Revoked', st_expired: 'Expired', st_void: 'Unavailable', reserved: 'Kept for invite codes', reserved_tip: 'Remaining uses of your codes reserve {gb}. You can still use that data. Each code works while you have enough left for its share.', used_by: 'Registered', send_link: 'Copy sign-up link',
     invitees: 'People you invited', pw: 'Password', pw_tip: 'With a password you can sign in to the member center by name (handy if you lose the link).', pw_tip_link: 'Opened from your personal link, you can set a new password without the old one (the link itself is the key).', pw_set: 'Set password', pw_change: 'Change password', pw_old: 'Current password',
     saved: 'Saved', member_link: 'Member center', link_mode: 'This is your personal page. The link is the key: do not share it.', days: 'days',
     dv: 'My devices', dv_tip: 'Devices that connected with the vps2vpn app (1.0.29 or later) are listed here; devices using other apps are not, but they count as online. "Remove" works on the vps2vpn app only; to cut off every device, use "New subscription link" below.',
@@ -86,6 +102,8 @@ const T = {
     dv_online: '{n} IP addresses are using this account now', dv_online_1: '1 IP address is using this account now', dv_limit: ' (limit {m})', dv_revoke_t: 'Remove this device?', dv_revoke_q: 'Remove “{d}”? It disconnects the next time it\'s online and shows that you removed it. You can restore it at any time.',
     fb: 'Feedback', fb_tip: 'Cannot connect, slow, a site will not open: tell the admin here. In the vps2vpn app, "Feedback" also attaches its diagnosis, which makes the problem easier to find.',
     fb_ph: 'For example: YouTube stopped working at 3 pm', fb_send: 'Send', fb_sent: 'Sent. The admin\'s reply will show here', fb_none: 'Nothing sent yet.',
+    list_loading: 'Loading…', list_failed: 'Could not load the list', fb_read: 'Mark as read', fb_refresh: 'Refresh feedback',
+    fb_kept: 'Sent. Your newer edits are still in the box and have not been sent.', fb_seen_failed: 'Could not mark replies as read',
     fb_open: 'Open', fb_done: 'Done', fb_reply: 'Reply: ', fb_new: 'new reply',
     node_maint: '{g}: down for maintenance', node_cong: '{g} is congested; another node may be faster', node_until: ' (expected back at {t})',
     notice: 'Notice from the admin', paused_quota: 'This period\u2019s quota is used up, so the account is paused. ', q_ask: 'You can ask for more below. ', q_wait: 'It resumes by itself after the reset on {date}.', q_admin: 'This account does not reset by itself; ask the admin.',
@@ -98,6 +116,8 @@ const T = {
     new_link: 'Your new subscription link', new_link_tip: 'The old link no longer works. Copy and keep this one, and re-import it on every device.', copy_short: 'Copy', close: 'Close',
     rt: 'My routing', rt_tip: 'Adjust routing to your own network and habits; only your own subscription changes. "Admin\u2019s choice" uses the admin\u2019s setting. The vps2vpn app picks a change up by itself; other apps at their next subscription update (or update it by hand in the app).',
     rt_follow: 'Admin\u2019s choice', rt_on: 'On', rt_off: 'Off', rt_saved: 'Saved; it applies once the app updates the subscription',
+    rt_pending: 'Your earlier changes were saved. Save again to include your latest edits.',
+    rt_unsaved: 'Unsaved rule changes',
     rt_tcp_first: 'TCP first: Reality before Hysteria 2 / TUIC (for networks that slow UDP down, such as some campus or office networks)', rt_block_ads: 'Block ads',
     rt_ai_group: 'Separate "AI" group (ChatGPT, Claude, Gemini…)', rt_sub_compact: 'With several servers, "Proxy" lists the servers only (a shorter list)',
     rt_sub_flags: 'Country flag in front of server names', rt_auto_all_rates: '"Auto" may also move to a server with a higher rate when every cheaper one is down (uses more quota)',
@@ -113,13 +133,14 @@ const tn = (k, n) => (n === 1 && T[L] && T[L][k + '_1']) || t(k);
 const GB = 1073741824;
 // an empty number box is sent as null, not Number('') === 0: the server then asks for a number
 const numOrNull = v => (v === '' ? null : Number(v));
-const M = {hello: null, me: null, viewSeq: 0, sessionSeq: 0};
+const M = {hello: null, me: null, viewSeq: 0, sessionSeq: 0, routingDraft: {}, routingSave: null};
 // A session generation also changes when the same account signs in again (A -> B -> A).
 // Link rotation may finish after an ordinary home refresh, but never after leaving its session.
 const memberOwner = (page = true) => {
   const session = M.sessionSeq, view = M.viewSeq;
   return () => session === M.sessionSeq && (!page || view === M.viewSeq);
 };
+let stopWatchingReplies = () => {};
 function requireMember(owner) {
   if (!owner()) throw Object.assign(Error('member view superseded'), {superseded: true});
 }
@@ -177,6 +198,16 @@ const dateStr = v => {
 // WeChat and QQ open links in their own browser, which cannot hand clash:// etc. to an app
 const inChatApp = () => /MicroMessenger|QQ\//i.test(navigator.userAgent || '');
 const onWindows = () => /Windows/i.test(navigator.userAgent || '') && !inChatApp();
+function appDownloads(client, android) {
+  const files = client?.files || {};
+  const link = (href, label = t('get_app')) => h('a', {class: 'muted m-download', href, target: '_blank', rel: 'noopener noreferrer'}, label);
+  if (!android) return link(files.windows || (!Object.keys(files).length && client?.url) || 'https://github.com/xydadada/vps2vpn-client/releases/latest');
+  const apks = client?.android_apks || {};
+  if (apks.universal) return link(apks.universal, t('apk_universal'));
+  const builds = ['arm64', 'armv7', 'amd64'].filter(arch => apks[arch]);
+  if (builds.length) return builds.map(arch => link(apks[arch], t('apk_' + arch)));
+  return /\.apk$/i.test(files.android || '') ? link(files.android) : null;
+}
 // Opened on Windows, the page hands the subscription to the vps2vpn app by itself, once per browser and
 // subscription (the browser asks first). It is remembered only when something took the focus, the browser's
 // question or the app: with no app installed nothing happens, and the next visit tries again.
@@ -226,9 +257,12 @@ function frame(card) {
   }});
 }
 function renderLogin(code) {
+  stopWatchingReplies();
   const view = ++M.viewSeq;
   ++M.sessionSeq;
   M.me = null;
+  M.routingDraft = {};
+  M.routingSave = null;
   const reg = code !== undefined;
   const f = {name: h('input', {type: 'text', autocomplete: 'username', required: true, maxlength: '32'}),
     pw: h('input', {type: 'password', autocomplete: reg ? 'new-password' : 'current-password', required: true}),
@@ -259,10 +293,15 @@ function renderLogin(code) {
 
 /* ---------- the dashboard ---------- */
 async function renderHome() {
+  stopWatchingReplies();
   const view = ++M.viewSeq;
   try {
     const data = await api('me');
     if (view !== M.viewSeq) return;
+    if (!data.routing || !data.sub_url || data.sub_url !== M.me?.sub_url || data.name !== M.me?.name) {
+      M.routingDraft = {};
+      M.routingSave = null;
+    }
     M.me = data;
   } catch (e) { if (view === M.viewSeq && e.message !== 'login') failPage(e.message, renderHome); return; }
   const me = M.me, used = me.used_up + me.used_down, q = me.quota_gb ? Math.max(0, (me.quota_eff || 0) * GB) : null;   // null = unlimited; 0 = a capped plan that shared everything
@@ -275,6 +314,7 @@ async function renderHome() {
       if (!owner()) return;
       b.disabled = true;
       ++M.sessionSeq;                 // sign-out intent invalidates old receipts before the network answers
+      M.routingSave = null;
       const signingOut = memberOwner(false);
       try { await api('logout', {}, signingOut); if (signingOut()) renderLogin(); }
       catch (e) { if (signingOut()) { err(e); await renderHome(); } }
@@ -304,27 +344,41 @@ async function renderHome() {
       me.shared_gb ? stat(t('shared'), me.shared_gb + ' GB') : me.invited_by ? stat(t('invited_by'), me.invited_by) : null))));
   const days = h('div', {class: 'chart h160'});
   const im = me.import;
+  const ua = navigator.userAgent || '';
+  const android = /Android/i.test(ua);
+  const mobile = android || /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+  const showApp = im.vps2vpn && (onWindows() || (android && !inChatApp()));
+  const qr = h('img', {class: 'qr', alt: t('scan'), src: 'api/qr'});
   // the first visit from this browser opens the app and offers to import (see autoOpenApp)
   const autoOpen = onWindows() && im.vps2vpn ? autoOpenApp(im.vps2vpn, me.sub_url) : false;
-  const importP = panel(t('import'), null, null, h('div', {class: 'm-import'},
-    h('div', null, h('p', {class: 'muted m-tip'}, t('import_tip')),
-      h('div', {class: 'creds'}, me.sub_url),
-      // on Windows the big button opens our own app and imports in one click
-      onWindows() && im.vps2vpn ? h('div', {class: 'stack', style: 'margin:10px 0 0;gap:6px'},
+  const copy = h('button', {class: showApp ? 'btn' : 'btn primary', onclick: () => copyMemberText(me.sub_url, t('copy'), owner)}, icon('copy'), t('copy'));
+  const clash = h('a', {class: 'btn', href: im.clash}, 'Clash / FlClash');
+  const others = h('div', null,
+    h('div', {class: 'import-grid'},
+      mobile ? clash : null,
+      h('a', {class: 'btn', href: im.shadowrocket_conf, title: t('sr_full_tip')}, t('sr_full')), h('a', {class: 'btn', href: im.shadowrocket}, t('sr_nodes')),
+      h('a', {class: 'btn', href: im.hiddify}, 'Hiddify'), h('a', {class: 'btn', href: im.singbox}, 'sing-box'),
+      h('a', {class: 'btn', href: im.stash}, 'Stash'), h('a', {class: 'btn', href: im.karing}, 'Karing'),
+      h('a', {class: 'btn', href: im.v2rayng}, 'v2rayNG')),
+    h('p', {class: 'muted sr-tip'}, t('sr_full_tip')));
+  const link = h('div', {class: 'creds'}, me.sub_url);
+  const importP = panel(t('import'), null, null, h('div', {class: mobile ? 'm-import m-phone' : 'm-import'},
+    h('div', null, mobile ? null : h('p', {class: 'muted m-tip'}, t('import_tip')),
+      mobile ? null : link,
+      showApp ? h('div', {class: 'stack', style: 'margin:10px 0 0;gap:6px'},
         h('a', {class: 'btn primary', href: im.vps2vpn}, icon('bolt'), t('open_app')),
         autoOpen ? h('p', {class: 'muted', role: 'status', style: 'font-size:12px;margin:0'}, t('opening')) : null,
-        h('a', {class: 'muted', style: 'font-size:12px', href: (me.client && ((me.client.files || {}).windows || me.client.url)) || 'https://github.com/xydadada/vps2vpn-client/releases/latest', target: '_blank', rel: 'noopener noreferrer'}, t('get_app'))) : null,
-      h('div', {class: 'act-grid', style: 'margin:10px 0'}, h('button', {class: onWindows() && im.vps2vpn ? 'btn' : 'btn primary', onclick: () => copyMemberText(me.sub_url, t('copy'), owner)}, icon('copy'), t('copy')),
-        h('a', {class: 'btn', href: im.clash}, 'Clash / FlClash')),
-      h('div', {class: 'import-grid'},
-        h('a', {class: 'btn', href: im.shadowrocket_conf, title: t('sr_full_tip')}, t('sr_full')), h('a', {class: 'btn', href: im.shadowrocket}, t('sr_nodes')),
-        h('a', {class: 'btn', href: im.hiddify}, 'Hiddify'), h('a', {class: 'btn', href: im.singbox}, 'sing-box'),
-        h('a', {class: 'btn', href: im.stash}, 'Stash'), h('a', {class: 'btn', href: im.karing}, 'Karing'),
-        h('a', {class: 'btn', href: im.v2rayng}, 'v2rayNG')),
-      h('p', {class: 'muted sr-tip'}, t('sr_full_tip'))),
-    h('div', {class: 'm-qr'}, h('img', {class: 'qr', alt: t('scan'), src: 'api/qr'}), h('small', {class: 'muted'}, t('scan')))));
-  const apps = panel(t('apps'), null, null, h('ul', {class: 'm-apps'}, t('apps_list').map(([a, b]) => h('li', null, h('b', null, a), h('span', null, b)))),
-    h('p', {class: 'muted m-tip'}, t('apps_tip')));
+        appDownloads(me.client, android)) : null,
+      mobile ? h('div', {class: 'm-actions'}, copy,
+        !inChatApp() ? h('details', null, h('summary', null, t('other_apps')), others) : null,
+        h('details', null, h('summary', null, t('show_link')), link),
+        h('details', {class: 'm-qr'}, h('summary', null, t('other_device')), qr)) :
+        [h('div', {class: 'act-grid', style: 'margin:10px 0'}, copy, clash), others]),
+    mobile ? null : h('div', {class: 'm-qr'}, qr, h('small', {class: 'muted'}, t('scan')))));
+  const choices = [h('ul', {class: 'm-apps'}, t('apps_list').map(([a, b]) => h('li', null, h('b', null, a), h('span', null, b)))),
+    h('p', {class: 'muted m-tip'}, t('apps_tip'))];
+  const apps = mobile ? h('details', {class: 'panel m-help'}, h('summary', null, t('apps')), ...choices) :
+    panel(t('apps'), null, null, ...choices);
   const blocks = [];
   if (M.hello.requests && me.quota_gb) blocks.push(requestsPanel());   // unlimited: nothing to ask for
   if (M.hello.invites) blocks.push(invitesPanel());
@@ -375,75 +429,213 @@ function statusAlerts(me, used, q) {
 
 function requestsPanel() {
   const owner = memberOwner();
-  const me = M.me, f = {gb: h('input', {type: 'number', min: '1', step: '1', value: '50'}), why: h('input', {type: 'text', maxlength: '300'})};
+  const me = M.me, f = {gb: h('input', {type: 'number', min: '1', max: '10000', step: 'any', required: true, value: '50'}), why: h('input', {type: 'text', maxlength: '300'})};
   const pend = me.requests.some(r => r.status === 'pending');
   const b = h('button', {class: 'btn primary', disabled: pend}, icon('plus'), t('send'));
-  b.onclick = async () => { b.disabled = true; try { await api('request', {add_gb: numOrNull(f.gb.value), reason: f.why.value}, owner); if (!owner()) return; toast(t('sent')); await renderHome(); } catch (e) { err(e); b.disabled = false; } };
+  b.onclick = async e => {
+    e?.preventDefault();
+    if (pend || b.disabled || !owner() || !f.gb.reportValidity()) return;
+    b.disabled = true;
+    try {
+      await api('request', {add_gb: numOrNull(f.gb.value), reason: f.why.value}, owner);
+      if (!owner()) return;
+      toast(t('sent'));
+      await renderHome();
+    }
+    catch (e) { err(e); b.disabled = false; }
+  };
   const list = me.requests.length ? h('div', {class: 'tl'}, me.requests.map(r => h('div', {class: 'tl-row'},
     h('b', {class: 'num'}, '+' + r.add_gb + ' GB' + (r.asked_gb ? t('asked').replace('{n}', r.asked_gb) : '')), h('span', {class: 'muted'}, fmt.time(r.created_at) + (r.reason ? ' · ' + r.reason : '') + (r.answer ? ' — ' + r.answer : '')),
     chip(r.status === 'approved' ? 'ok' : r.status === 'rejected' ? 'bad' : 'warn', t(r.status))))) : h('div', {class: 'muted m-tip'}, t('req_none'));
-  return panel(t('more'), null, pend ? chip('warn', t('pending')) : null, h('div', {class: 'stack'},
+  return panel(t('more'), null, pend ? chip('warn', t('pending')) : null, h('form', {class: 'stack', onsubmit: e => e.preventDefault()},
     h('p', {class: 'muted m-tip'}, t(me.reset_day ? 'more_tip' : 'more_tip_nr')), h('div', {class: 'form-grid'}, field(t('add_gb'), f.gb), field(t('reason'), f.why)), h('div', null, b), list));
+}
+
+function memberList(list, owner, path, render) {
+  let generation = 0;
+  const fill = async () => {
+    if (!owner()) return;
+    const request = ++generation;
+    const current = () => owner() && request === generation;
+    list.replaceChildren(h('div', {class: 'muted m-tip', role: 'status'}, t('list_loading')));
+    try {
+      const data = await api(path, undefined, current);
+      if (current()) render(data, current);
+    } catch (e) {
+      if (!current()) return;
+      list.replaceChildren(h('div', {class: 'alert', role: 'alert'}, t('list_failed'),
+        h('button', {class: 'btn', onclick: fill}, icon('refresh'), t('retry'))));
+    }
+  };
+  return fill;
 }
 
 function devicesPanel() {
   const owner = memberOwner();
   const list = h('div', {class: 'tl'}), info = h('p', {class: 'muted m-tip'});
-  const fill = async () => {
-    let r; try { r = await api('devices', undefined, owner); } catch (e) { return; }
-    if (!owner()) return;
+  const fill = memberList(list, owner, 'devices', (r, current) => {
     // nothing to say while no address is connected (the list below still shows the app's own devices)
     info.hidden = !r.online_ips;
     info.textContent = r.online_ips ? t(r.online_ips === 1 ? 'dv_online_1' : 'dv_online').replace('{n}', r.online_ips) + (r.max_ips ? t('dv_limit').replace('{m}', r.max_ips) : '') : '';
     list.replaceChildren(...(r.devices.length ? r.devices.map(x => {
       const b = h('button', {class: 'btn sm' + (x.revoked ? '' : ' danger')}, t(x.revoked ? 'dv_unrevoke' : 'dv_revoke'));
       b.onclick = async () => {
-        if (!owner()) return;
+        if (!current() || b.disabled) return;
         if (!x.revoked && !await confirmBox(t('dv_revoke_t'), t('dv_revoke_q').replace('{d}', x.name || PLATFORM_NAMES[x.platform] || x.platform), {danger: true, confirm: t('dv_revoke')})) return;
+        if (!current()) return;
         b.disabled = true;
         try { await api(`devices/${x.device_id}/${x.revoked ? 'unrevoke' : 'revoke'}`, {}, owner); if (!owner()) return; toast(t('saved')); fill(); } catch (e) { err(e); b.disabled = false; }
       };
       return deviceRow(x, t('dv_seen'), [x.this_device ? chip('info', t('dv_this')) : null, x.revoked ? chip('bad', t('dv_revoked')) : null, b]);
     }) : [h('div', {class: 'muted m-tip'}, t('dv_none'))]));
-  };
+  });
   fill();
   return panel(t('dv'), null, null, h('div', {class: 'stack'}, h('p', {class: 'muted m-tip'}, t('dv_tip')), info, list));
 }
+function watchReplies(replies, current, badge, receipt) {
+  if (!replies.size) return;
+  let observer;
+  const visible = new Set();
+  const failed = [];
+  const send = async ids => {
+    if (!current() || !ids.length) return;
+    try {
+      const r = await api('feedback/seen', {ids}, current);
+      if (!current()) return;
+      if (!r.ok) throw Error(KT.net);
+      M.me.feedback_unread = Math.max(0, M.me.feedback_unread - r.marked);
+      badge.hidden = !M.me.feedback_unread;
+    } catch (e) {
+      if (!current()) return;
+      failed.push(...ids);
+      receipt.replaceChildren(h('span', {role: 'status'}, t('fb_seen_failed')),
+        h('button', {class: 'btn', onclick: () => {
+          if (!current()) return;
+          receipt.replaceChildren();
+          send(failed.splice(0));
+        }}, t('retry')));
+    }
+  };
+  const mark = targets => {
+    if (!current() || document.hidden) return;
+    const ids = [];
+    for (const target of targets) {
+      if (!replies.has(target)) continue;
+      ids.push(replies.get(target));
+      observer?.unobserve(target);
+      replies.delete(target);
+      visible.delete(target);
+    }
+    send(ids);
+  };
+  if (typeof IntersectionObserver === 'undefined') {
+    for (const target of replies.keys()) {
+      const b = h('button', {class: 'btn sm', onclick: () => { b.hidden = true; mark([target]); }}, t('fb_read'));
+      target.append(b);
+    }
+    return;
+  }
+  const changed = () => mark([...visible]);
+  observer = new IntersectionObserver(entries => {
+    for (const e of entries) {
+      if (e.isIntersecting && e.intersectionRatio >= 0.25) visible.add(e.target);
+      else visible.delete(e.target);
+    }
+    changed();
+  }, {threshold: 0.25});
+  for (const target of replies.keys()) observer.observe(target);
+  document.addEventListener('visibilitychange', changed);
+  stopWatchingReplies = () => {
+    observer.disconnect();
+    document.removeEventListener('visibilitychange', changed);
+    stopWatchingReplies = () => {};
+  };
+}
+
 function feedbackPanel() {
   const owner = memberOwner();
-  const ta = h('textarea', {rows: '3', maxlength: '1000', style: 'width:100%;resize:vertical', placeholder: t('fb_ph')});
+  const ta = h('textarea', {rows: '3', style: 'width:100%;resize:vertical', placeholder: t('fb_ph'), 'aria-label': t('fb')});
   const list = h('div', {class: 'tl'}), b = h('button', {class: 'btn primary'}, icon('check'), t('fb_send'));
-  // reading the list is what marks the admin's answers as seen
-  const fill = async () => {
-    let r; try { r = await api('feedback', undefined, owner); } catch (e) { return; }
+  const limit = feedbackLimit(ta, b, 1000);
+  const receipt = h('div', {class: 'act-grid fb-receipt'}), badge = chip('info', t('fb_new'));
+  badge.hidden = !M.me.feedback_unread;
+  const load = memberList(list, owner, 'feedback?peek=1', (r, current) => {
+    const replies = new Map();
+    list.replaceChildren(...(r.items.length ? r.items.map(x => {
+      const answer = x.answer ? h('b', {style: 'overflow-wrap:anywhere;white-space:pre-wrap'}, t('fb_reply') + x.answer) : null;
+      if (answer && x.unread && x.answered_at) replies.set(answer, {id: x.id, answered_at: x.answered_at});
+      return h('div', {class: 'tl-row'},
+        h('span', {class: 'muted', style: 'overflow-wrap:anywhere'}, fmt.time(x.created_at) + (x.text ? ' · ' + x.text : '')),
+        answer, chip(x.status === 'done' ? 'ok' : 'warn', t(x.status === 'done' ? 'fb_done' : 'fb_open')));
+    }) : [h('div', {class: 'muted m-tip'}, t('fb_none'))]));
+    M.me.feedback_unread = replies.size < 10 ? replies.size : Math.max(replies.size, M.me.feedback_unread || 0);
+    badge.hidden = !M.me.feedback_unread;
+    watchReplies(replies, current, badge, receipt);
+  });
+  const fill = () => {
     if (!owner()) return;
-    list.replaceChildren(...(r.items.length ? r.items.map(x => h('div', {class: 'tl-row'},
-      h('span', {class: 'muted', style: 'overflow-wrap:anywhere'}, fmt.time(x.created_at) + (x.text ? ' · ' + x.text : '')),
-      x.answer ? h('b', {style: 'overflow-wrap:anywhere'}, t('fb_reply') + x.answer) : null,
-      chip(x.status === 'done' ? 'ok' : 'warn', t(x.status === 'done' ? 'fb_done' : 'fb_open')))) : [h('div', {class: 'muted m-tip'}, t('fb_none'))]));
+    stopWatchingReplies();
+    receipt.replaceChildren();
+    return load();
   };
+  let attempt;
   b.onclick = async () => {
-    if (!ta.value.trim()) return ta.focus();
-    b.disabled = true;
-    try { await api('feedback', {text: ta.value, client: {platform: 'web', version: 'web'}}, owner); if (!owner()) return; ta.value = ''; toast(t('fb_sent')); fill(); } catch (e) { err(e); }
-    b.disabled = false;
+    if (!owner() || !limit.update()) return;
+    const text = ta.value;
+    if (attempt?.text !== text) attempt = {text, request_id: globalThis.crypto?.randomUUID?.()};
+    limit.setBusy(true);
+    try {
+      const sent = await api('feedback', {...attempt, client: {platform: 'web', version: 'web'}}, owner);
+      if (!owner()) return;
+      if (!sent.ok || !sent.id) throw Error(KT.net);
+      attempt = null;
+      const edited = ta.value !== text;
+      if (!edited) ta.value = '';
+      toast(t(edited ? 'fb_kept' : 'fb_sent'));
+      fill();
+    } catch (e) { err(e); }
+    finally { limit.setBusy(false); }
   };
   fill();
-  return panel(t('fb'), null, M.me.feedback_unread ? chip('info', t('fb_new')) : null, h('div', {class: 'stack'},
-    h('p', {class: 'muted m-tip'}, t('fb_tip')), ta, h('div', null, b), list));
+  return panel(t('fb'), null, badge, h('div', {class: 'stack'},
+    h('p', {class: 'muted m-tip'}, t('fb_tip')), h('div', null, ta, limit.count), h('div', {class: 'act-grid'}, b,
+      h('button', {class: 'btn', onclick: fill}, icon('refresh'), t('fb_refresh'))), receipt, list));
 }
 function invitesPanel() {
   const owner = memberOwner();
   const me = M.me;
   if (me.capacity == null) return panel(t('invites'), null, null, h('p', {class: 'muted m-tip'}, t('no_share')), invList());
   // the server refuses these anyway: say why instead of a form that can only fail
-  const why = !me.enabled || (me.expire_at && me.expire_at * 1000 <= Date.now()) ? 'share_paused' : me.capacity < 0.1 ? 'share_none' : '';
+  const why = !me.enabled || (me.expire_at && me.expire_at * 1000 <= Date.now()) ? 'share_paused'
+    : me.invite_limit_reached ? 'share_limit' : me.capacity + 1e-12 < 0.1 ? 'share_none' : '';
   if (why) return panel(t('invites'), null, null, h('p', {class: 'muted m-tip'}, t(why)), invList());
-  const f = {gb: h('input', {type: 'number', min: '0.1', step: '0.5', value: String(Math.min(10, me.capacity >= 1 ? Math.floor(me.capacity) : me.capacity))}),
-    uses: h('input', {type: 'number', min: '1', max: '20', value: '1'}), days: h('input', {type: 'number', min: '1', max: '30', value: '7'}),
+  const initial = me.capacity >= 1 ? Math.min(10, Math.floor(me.capacity)) : Math.max(0.1, Math.floor(me.capacity * 1000) / 1000);
+  const f = {gb: h('input', {type: 'number', min: '0.1', max: '100000', step: 'any', required: true, value: String(initial)}),
+    uses: h('input', {type: 'number', min: '1', max: '20', required: true, value: '1'}), days: h('input', {type: 'number', min: '1', max: '30', required: true, value: '7'}),
     note: h('input', {type: 'text', maxlength: '100'})};
   const b = h('button', {class: 'btn primary'}, icon('key'), t('make'));
-  b.onclick = async () => {
+  const summary = h('p', {role: 'status', 'aria-live': 'polite'});
+  // Keep normal balances short. Near a boundary, show enough digits to explain a refusal.
+  const amount = (n, exact = false) => exact ? String(+n.toPrecision(12)) : String(+n.toFixed(4));
+  let saving = false;
+  const preview = () => {
+    const gb = numOrNull(f.gb.value), uses = numOrNull(f.uses.value), days = numOrNull(f.days.value);
+    const valid = gb >= 0.1 && gb <= 100000 && Number.isInteger(uses) && uses >= 1 && uses <= 20 &&
+      Number.isInteger(days) && days >= 1 && days <= 30;
+    const total = gb * uses, left = me.capacity - total;
+    const over = left < -Math.max(1e-12, total * 1e-15);
+    summary.textContent = !valid ? t('share_invalid') : t(over ? 'share_over' : 'share_total')
+      .replace('{total}', amount(total, over)).replace('{limit}', amount(me.capacity, over)).replace('{left}', amount(Math.max(0, left)));
+    summary.className = !valid || over ? 'alert warn' : 'muted m-tip';
+    b.disabled = saving || !valid || over;
+    return !b.disabled;
+  };
+  for (const input of [f.gb, f.uses, f.days]) input.oninput = preview;
+  preview();
+  b.onclick = async e => {
+    e?.preventDefault();
+    if (!owner() || !preview()) return;
+    saving = true;
     b.disabled = true;
     try {
       const r = await api('invite', {quota_gb: numOrNull(f.gb.value), max_uses: numOrNull(f.uses.value), valid_days: numOrNull(f.days.value), note: f.note.value}, owner);
@@ -451,13 +643,14 @@ function invitesPanel() {
       if (r.register_url) await copyMemberText(r.register_url, t('inv_copied'), owner); else await copyMemberText(r.code, t('code'), owner);
       if (!owner()) return;
       await renderHome();
-    } catch (e) { err(e); b.disabled = false; }
+    } catch (e) { err(e); saving = false; preview(); }
   };
-  return panel(t('invites'), null, chip('info plain', t('can_share') + ' ' + fmt.bytes(me.capacity * GB)), h('div', {class: 'stack'},
+  return panel(t('invites'), null, chip('info plain', t('can_share') + ' ' + amount(me.capacity) + ' GB'), h('div', {class: 'stack'},
     h('p', {class: 'muted m-tip'}, t('invites_tip')),
     me.reserved_gb ? h('p', {class: 'muted m-tip'}, t('reserved_tip').replace('{gb}', fmt.bytes(me.reserved_gb * GB))) : null,
-    h('div', {class: 'form-grid'}, field(t('quota_each'), f.gb), field(t('uses'), f.uses), field(t('valid'), f.days), field(t('note'), f.note)),
-    h('div', null, b), invList()));
+    h('form', {class: 'stack', onsubmit: e => e.preventDefault()},
+      h('div', {class: 'form-grid'}, field(t('quota_each'), f.gb), field(t('uses'), f.uses), field(t('valid'), f.days), field(t('note'), f.note)),
+      summary, h('div', null, b)), invList()));
 }
 function invList() {
   const owner = memberOwner();
@@ -475,9 +668,10 @@ function invList() {
     })() : null;
     return h('div', {class: 'tl-row'},
       h('code', {class: 'code-chip'}, i.code),
-      h('span', {class: 'muted'}, i.quota_gb + ' GB · ' + i.uses + '/' + i.max_uses + (i.used_by.length ? ' · ' + t('used_by') + ' ' + i.used_by.join(', ') : '') + ' · ' + fmt.time(i.valid_until)),
+      h('span', {class: 'muted'}, i.quota_gb + ' GB · ' + t('code_usage').replace('{used}', i.uses).replace('{max}', i.max_uses) +
+        (i.used_by.length ? ' · ' + t('used_by') + ' ' + i.used_by.join(', ') : '') + ' · ' + t('code_expires') + ' ' + fmt.time(i.valid_until)),
       h('span', {class: 'tl-acts'}, i.void ? chip('bad', t('st_void')) : chip(i.status === 'unused' ? 'ok' : 'off', t('st_' + i.status)),
-        i.status === 'unused' && i.register_url ? h('button', {class: 'btn sm', onclick: () => copyMemberText(i.register_url, t('send_link'), owner)}, icon('link')) : null,
+        i.status === 'unused' && !i.void && i.register_url ? h('button', {class: 'btn sm', title: t('send_link'), 'aria-label': t('send_link'), onclick: () => copyMemberText(i.register_url, t('send_link'), owner)}, icon('link')) : null,
         revBtn));
   });
   const sep = L === 'zh' ? '：' : ': ', joiner = L === 'zh' ? '，' : ', ';
@@ -491,7 +685,11 @@ function routingPanel() {
   const owner = memberOwner();
   const r = M.me.routing;
   const rows = Object.entries(r.switches).map(([k, v]) => {
-    const opts = [[null, t('rt_follow') + (L === 'zh' ? '（' : ' (') + t(v.admin ? 'rt_on' : 'rt_off') + (L === 'zh' ? '）' : ')')], [true, t('rt_on')], [false, t('rt_off')]];
+    const followLabel = () => {
+      const state = t(v.admin ? 'rt_on' : 'rt_off');
+      return t('rt_follow') + (L === 'zh' ? `（${state}）` : ` (${state})`);
+    };
+    const opts = [[null, followLabel()], [true, t('rt_on')], [false, t('rt_off')]];
     const btns = opts.map(([val, label]) => h('button', {type: 'button', 'aria-pressed': String(v.mine === val)}, label));
     const seg = h('div', {class: 'seg', role: 'group', 'aria-label': t('rt_' + k)}, ...btns);
     btns.forEach((b, i) => { b.onclick = async () => {
@@ -502,31 +700,68 @@ function routingPanel() {
         const j = await api('routing', {switches: {[k]: val}}, owner);
         if (!owner()) return;
         v.mine = j.routing.switches[k].mine; v.admin = j.routing.switches[k].admin;
+        btns[0].replaceChildren(followLabel());
         toast(t('rt_saved'));
       } catch (e) { err(e); }
       btns.forEach((x, n) => { x.disabled = false; x.setAttribute('aria-pressed', String(v.mine === opts[n][0])); });
     }; });
     return h('div', {class: 'm-rt-row'}, h('span', null, t('rt_' + k)), seg);
   });
-  const ta = {};
-  for (const k of ['block', 'direct', 'proxy']) ta[k] = h('textarea', {rows: '3', class: 'mono', spellcheck: 'false', autocapitalize: 'off', placeholder: k === 'direct' ? 'example.com' : k === 'block' ? 'ads.example.com' : 'keyword:example'}, (r.lists[k] || []).join('\n'));
+  const ta = {}, draft = M.routingDraft;
+  const unsaved = h('span', {class: 'muted m-tip', role: 'status'}, t('rt_unsaved'));
+  const savedText = k => (r.lists[k] || []).join('\n');
+  const track = () => {
+    if (r !== M.me?.routing) return;
+    const submitted = M.routingSave?.lists;
+    for (const k of Object.keys(ta)) {
+      // Reverting to the old value is still an edit while a different value is being saved.
+      // A refreshed panel compares that draft against the new server response.
+      if (ta[k].value === savedText(k) && (!submitted || ta[k].value === submitted[k])) delete draft[k];
+      else draft[k] = ta[k].value;
+    }
+    const pending = Object.keys(draft).length > 0;
+    unsaved.hidden = !pending;
+    return pending;
+  };
+  for (const k of ['block', 'direct', 'proxy']) {
+    ta[k] = h('textarea', {rows: '3', class: 'mono', spellcheck: 'false', autocapitalize: 'off', oninput: track,
+      placeholder: k === 'direct' ? 'example.com' : k === 'block' ? 'ads.example.com' : 'keyword:example'}, draft[k] ?? savedText(k));
+  }
+  track();
   const save = h('button', {class: 'btn primary'}, icon('check'), t('rt_save'));
-  save.onclick = async () => {
-    if (!owner()) return;
+  // An invite refresh can read the old lists before the write reaches the server.
+  // Each replacement panel watches the same request. Only the current one applies its reply.
+  const followSave = async ({lists, request}) => {
     save.disabled = true;
     try {
-      const j = await api('routing', {lists: {block: ta.block.value, direct: ta.direct.value, proxy: ta.proxy.value}}, owner);
+      const j = await request;
       if (!owner()) return;
-      for (const k of Object.keys(ta)) ta[k].value = (j.routing.lists[k] || []).join('\n');   // as the server cleaned them
+      M.routingSave = null;
       r.lists = j.routing.lists;
-      toast(t('rt_saved'));
-    } catch (e) { err(e); }
+      for (const k of Object.keys(ta)) {
+        if (ta[k].value === lists[k]) ta[k].value = savedText(k);
+      }
+      const pending = track();
+      toast(t(pending ? 'rt_pending' : 'rt_saved'));
+    } catch (e) {
+      if (!owner()) return;
+      M.routingSave = null;
+      track();
+      err(e);
+    }
     save.disabled = false;
+  };
+  if (M.routingSave) followSave(M.routingSave);
+  save.onclick = () => {
+    if (!owner() || M.routingSave) return;
+    const lists = {block: ta.block.value, direct: ta.direct.value, proxy: ta.proxy.value};
+    M.routingSave = {lists, request: api('routing', {lists}, memberOwner(false))};
+    return followSave(M.routingSave);
   };
   return panel(t('rt'), null, null, h('div', {class: 'stack'},
     h('p', {class: 'muted m-tip'}, t('rt_tip')), h('div', {class: 'm-rt'}, ...rows),
     h('h4', {class: 'm-rt-h'}, t('rt_lists')), h('p', {class: 'muted m-tip'}, t('rt_lists_tip').replace('{n}', r.max)),
-    field(t('rt_block'), ta.block), field(t('rt_direct'), ta.direct), field(t('rt_proxy'), ta.proxy), h('div', null, save)));
+    field(t('rt_block'), ta.block), field(t('rt_direct'), ta.direct), field(t('rt_proxy'), ta.proxy), h('div', null, save, ' ', unsaved)));
 }
 
 function passwordPanel() {

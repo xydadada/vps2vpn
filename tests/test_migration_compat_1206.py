@@ -202,6 +202,28 @@ class OwnListsAsFiles(_SubBase):
         self.assertRegex(sr, r'\nRULE-SET,%s/rules/custom-direct-[0-9a-f]{16}\.list,DIRECT\n' % re.escape(BASE))
         self.assertLess(len(json.dumps(clash)), 30000)
 
+    def test_clash_rule_cache_tracks_the_file_contents(self):
+        u = _mk('ann', 10)
+        domains = self._big()
+        nets = ['2001:db8:%x::/48' % i for i in range(len(domains))]
+
+        def providers(entries):
+            s = dict(db.settings(), custom_direct=entries, hy2_enabled=True)
+            return subscription.clash(s, u, BASE)['rule-providers']
+
+        original = providers(domains + nets)
+        changed = providers(domains[1:] + ['new.example'] + nets[1:] + ['203.0.113.0/24'])
+        self.assertEqual(original, providers(domains + nets))    # reverting reuses the correct files
+        self.assertEqual(original['cn'], changed['cn'])
+        for key in ('custom-direct', 'custom-direct-ip'):
+            old, new = original[key], changed[key]
+            self.assertNotEqual(old['url'], new['url'])
+            self.assertNotEqual(old['path'], new['path'])
+            self.assertEqual(new['path'], './vps2vpn/' + new['url'].rsplit('/', 1)[1])
+            self.assertNotEqual(new['path'], './vps2vpn/%s.txt' % key)
+        self.assertEqual(original['custom-direct-ip'], providers(domains + ['extra.example'] + nets)['custom-direct-ip'])
+        self.assertNotIn('custom-direct', providers(domains[1:] + nets))
+
     def test_files_and_their_addresses(self):
         big = self._big()
         db.set_settings(custom_proxy=big)

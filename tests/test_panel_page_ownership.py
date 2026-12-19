@@ -20,13 +20,13 @@ DRAW = {
     'monitor': section('async function drawMonitor()', '/* ---------------- settings'),
 }
 CALLBACKS = {
-    'users': (section('async function bulk(', 'function usageBar('), "bulk('disable')"),
-    'members': (section('  const fbAct =', '  const fbDetail ='), "fbAct({id:1},'done')"),
+    'users': (section('const FILTERS =', 'function usageBar('), "bulk('disable')"),
+    'feedback': ('const drafts=new Map();\n' + section('  const fbAct =', '  const fbDetail ='), "fbAct({id:1},'done')"),
     'servers': ('const add={},code={value:"REDACTED"},name={value:"REDACTED"};\n' +
                 section('  add.onclick =', '  const act = async (btn, id,'), 'add.onclick()'),
     'monitor': ('const scan={};\n' + section('  scan.onclick =', '  const sep ='), 'scan.onclick()'),
     'settings': ('const saveBtn={},inputs=[{dataset:{k:"reality_enabled"},type:"checkbox",checked:true}];\n' +
-                 section('  saveBtn.onclick = async () => {', "  $('view').replaceChildren(h('section', {class: 'page'},\n    panel(t('s_proto')"), 'saveBtn.onclick()'),
+                 section('  const formValue = el =>', "  $('view').replaceChildren(h('section', {class: 'page'},\n    panel(t('s_proto')"), 'saveBtn.onclick()'),
     'system': ('const tgOffBtn={};\n' + section('  tgOffBtn.onclick =', '  const tgConnBtn ='), 'tgOffBtn.onclick()'),
 }
 
@@ -35,7 +35,7 @@ def scope(page):
     if page == 'users':
         return ''
     name = 'draw' + page.title()
-    start = SOURCE.index('function ' + name + '() {')
+    start = SOURCE.index('function ' + name + '(')
     end = SOURCE.index('  const d =' if page == 'system' else '  const s =', start)
     return SOURCE[SOURCE.index('\n', start) + 1:end]
 
@@ -43,16 +43,32 @@ def scope(page):
 @unittest.skipUnless(shutil.which('node'), 'needs Node.js')
 class PanelPageOwnership(unittest.TestCase):
     def run_js(self, code):
-        result = subprocess.run(['node', '-e', code], text=True, capture_output=True, timeout=10)
+        result = subprocess.run(['node', '-'], input=code, encoding='utf-8', capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'done', 'the awaited scenario must finish')
+
+    def test_invite_actions_match_whether_the_code_can_be_used(self):
+        self.run_js('''
+const assert=require('node:assert/strict');
+const h=(tag,attrs,...children)=>({tag,attrs,children:children.filter(Boolean)});
+const icon=k=>k,t=k=>k,chip=(kind,label)=>({kind,label}),fmt={time:String};
+const inv={invites:[{status:'unused',void:true},{status:'unused'},{status:'revoked'}].map(
+  i=>({...i,used_by:[],kind:'member',quota_gb:1}))};
+''' + section('  const invRows =', '  const cb =') + '''
+const [blocked,live,revoked]=invRows.map(row=>row.children.at(-1).children);
+assert.deepEqual(blocked[0],{kind:'bad',label:'st_void'});
+assert.equal(blocked.length,2);assert.deepEqual(blocked[1].children,['revoke']);
+assert.equal(live[0].label,'st_unused');assert.equal(live[1].attrs.title,'copy_link');
+assert.equal(revoked.length,1);assert.equal(revoked[0].label,'st_revoked');
+process.stdout.write('done');
+''')
 
     def callback_script(self, page, body):
         callback, invoke = CALLBACKS[page]
         prelude = '''
 const assert=require('node:assert/strict');
-const S={view:PAGE,viewSeq:1,pageSeq:0,sessionSeq:1,data:{settings:{}},sel:new Set([1])};
-let view={},drawings=0,loads=0,L='en';
+const S={view:PAGE,viewSeq:1,pageSeq:0,sessionSeq:1,data:{settings:{},users:[{id:1}]},q:'',sel:new Set([1])};
+let view={querySelector:()=>null},drawings=0,loads=0,L='en';
 const $=id=>id==='view'?view:null;
 const pending=[],api=()=>new Promise((resolve,reject)=>pending.push({resolve,reject}));
 const errors=[],load=()=>{loads++;return new Promise(resolve=>pending.push({resolve}));};
@@ -87,14 +103,101 @@ assert.equal(drawings,0,'a later form must retain its current contents');
 assert.deepEqual(errors,[]);
 process.stdout.write('done');
 '''
-                        before = '' if stage == 'mutation' else 'pending[0].resolve({done:1});await settle();assert.equal(loads,1);'
+                        before = '' if stage == 'mutation' else 'pending[0].resolve({ok:true});await settle();assert.equal(loads,1);'
                         self.run_js(self.callback_script(page, script.replace('BEFORE', before).replace('TRANSITION', transition)))
+
+    def test_reply_success_only_clears_its_own_unchanged_draft(self):
+        self.run_js(self.callback_script('feedback', '''
+const row={id:1}, other={id:2};
+drafts.set(1,'first');drafts.set(2,'other');
+const a=fbAct(row,'answer',{answer:'first'});
+await fbAct(row,'answer',{answer:'first'});
+assert.equal(pending.length,1);
+const b=fbAct(other,'answer',{answer:'other'});
+drafts.set(1,'newer');
+pending[0].resolve({});await settle();pending.at(-1).resolve({});await a;
+assert.equal(drawings,0,'another reply is still in flight');
+pending[1].resolve({});await settle();pending.at(-1).resolve({});await b;
+assert.equal(drawings,1);assert.equal(drafts.get(1),'newer');assert.ok(!drafts.has(2));
+process.stdout.write('done');
+'''))
+
+    def test_manual_refresh_keeps_feedback_drafts_only_for_the_current_visit(self):
+        kit = (Path(__file__).resolve().parents[1] / 'vps2vpn/static/kit.js').read_text(encoding='utf-8')
+        limit = kit[kit.index('function feedbackLimit('):kit.index('/* ---------- animation loop')]
+        self.run_js('''
+const assert = require('node:assert/strict'), nodes = [], messages = [];
+const h = (tag, attrs, ...kids) => {
+  const el = {tag,...attrs,kids,focus(){},setAttribute(k,v){this[k]=v;},
+    replaceChildren(...items){this.kids=items;this.firstChild=items[0];}};
+  nodes.push(el); return el;
+};
+const view = h('div'), $ = id => id === 'view' ? view : ['viewTitle','viewKicker'].includes(id) ? {} : null;
+const S = {view:'feedback',viewSeq:1,sessionSeq:1,pageSeq:1,data:{settings:{}},refreshSeq:0,charts:{},sel:new Set([1])};
+const scrolls = [], window = {scrollTo:(...args) => scrolls.push(args)};
+const document = {body:{style:{}},querySelectorAll:()=>[]}, location = {hash:'#feedback'};
+const noop = () => {}, drawHome = noop, drawUsers = noop, drawMembers = noop, drawServers = noop,
+  drawMonitor = noop, drawSettings = noop, drawSystem = noop, schedulePoll = noop, setTimeout = noop;
+const t = k => k, icon = noop, fmt = {time:String}, KT = {}, PLATFORM_NAMES = {}, chip = noop,
+  tip = noop, check = noop, panel = noop, field = () => ({}), loginFrame = noop, L = 'en';
+const load = async () => {}, loadDays = load, err = e => {throw e;}, toast = text => messages.push(text);
+let finish, lists = 0;
+const api = async path => {
+  if (path === 'feedback') {lists++; return {items:[{id:1,status:'open',name:'test'}]};}
+  if (path === 'feedback/1/answer') return new Promise(resolve => finish = resolve);
+  return {text:'test'};
+};
+''' + section('function renderLogin(', 'function drawerCurrent(') +
+                    section('function go(v, how)', '/* ---------------- overview') +
+                    section('async function drawFeedback(', '/* ---------------- servers:') + limit + '''
+(async () => {
+  const last = fn => nodes.filter(fn).at(-1);
+  const open = async () => {
+    await Promise.resolve();
+    await last(n => n['aria-expanded'] === 'false').onclick();
+    return last(n => n.tag === 'textarea');
+  };
+  const edit = (area, text) => {area.value = text; area.oninput();};
+  await drawFeedback();
+  const original = await open(); edit(original, 'unsent');
+  await refresh(true);
+  const restored = await open();
+  assert.equal(restored.value, 'unsent');
+  assert.equal(lists, 2, 'the list still refreshes');
+  const sending = last(n => n.tag === 'button' && n.kids.includes('fb_answer')).onclick();
+  await refresh(true);
+  assert.equal(lists, 2, 'keep the current editor until the reply finishes');
+  edit(restored, 'newer');
+  finish({}); await sending;
+  assert.equal((await open()).value, 'newer');
+  assert.deepEqual(messages, ['fb_kept']);
+  assert.deepEqual(scrolls, [], 'manual refresh keeps the scroll position');
+  go('home', 'none'); go('feedback', 'none');
+  assert.deepEqual(scrolls, [[0,0],[0,0]], 'fresh visits start at the top');
+  const next = await open(); assert.equal(next.value, '');
+  edit(next, 'private'); renderLogin(); assert.equal(S.sel.size, 0); go('feedback', 'none');
+  assert.equal((await open()).value, '', 'a new session cannot recover another login’s text');
+  process.stdout.write('done');
+})().catch(e => {console.error(e); process.exit(1);});
+''')
+
+    def test_failed_reply_is_editable_and_can_be_retried(self):
+        self.run_js(self.callback_script('feedback', '''
+const row={id:1};drafts.set(1,'draft');
+const a=fbAct(row,'answer',{answer:'draft'});
+pending[0].reject(Error('offline'));await a;
+assert.equal(drawings,0);assert.equal(errors.length,1);assert.equal(drafts.get(1),'draft');
+const b=fbAct(row,'answer',{answer:'draft'});
+assert.equal(pending.length,2);pending[1].resolve({});await settle();
+pending.at(-1).resolve({});await b;
+assert.equal(drawings,1);assert.equal(drafts.size,0);process.stdout.write('done');
+'''))
 
     def test_current_mutations_still_refresh(self):
         for page in CALLBACKS:
             with self.subTest(page=page):
                 self.run_js(self.callback_script(page, '''
-const action=INVOKE;await settle();pending[0].resolve({done:1});await settle();
+const action=INVOKE;await settle();pending[0].resolve({ok:true});await settle();
 if(loads)pending.at(-1).resolve({});await action;await settle();
 assert.equal(drawings,1);assert.deepEqual(errors,[]);process.stdout.write('done');
 '''))
@@ -178,6 +281,50 @@ pending.at(-1)({ids:[2],id:2});await action;
 assert.equal(closed,0);assert.equal(drawings,0);process.stdout.write('done');
 '''.replace('INVOKE', invoke).replace('BEFORE', '' if phase == 'request' else 'pending[0]({ids:[2],id:2});await settle();assert.equal(pending.length,2);')
                     self.run_js(prelude + OWNER + '\n(async()=>{\n' + owner + callback + scenario + '\n})().catch(e=>{console.error(e);process.exit(1);});')
+
+    def test_direct_and_bulk_additions_report_skips_in_both_languages(self):
+        # The real translations exceed the Windows command-line limit. Send the script on stdin.
+        source = section('const T =', 'const PROTO =') + OWNER + CALLBACKS['users'][0]
+        action = section('  const act = async (btn, fn, ok)', '  const actBtn =')
+        script = '''
+const assert=require('node:assert/strict'), navigator={language:'en'};
+const S={view:'users',sel:new Set([1,2]),viewSeq:1,pageSeq:1,sessionSeq:1,q:'',data:{users:[{id:1},{id:2}]}};
+const view={},$=()=>view,current=()=>true,messages=[];
+let reply,refreshes=0;
+const api=async()=>reply,modal=async()=>5,load=async()=>{refreshes++;},drawUsers=()=>{},closeDrawer=()=>{};
+const toast=(text,kind)=>messages.push([text,kind]),err=e=>{throw e;};
+''' + source + action + '''
+(async()=>{
+  for (L of ['zh','en']) {
+    const previous=refreshes;
+    for (const why of ['unlimited','no_expiry','unavailable','unchanged']) {
+      reply={done:1,applied:0,skipped:1,skip_reason:why};
+      const key='skip_'+why;
+      assert.ok(T[L][key]);
+      await act({},api,t(why==='no_expiry'?'extended':'added'));
+      assert.deepEqual(messages.pop(),[T[L][key],'err']);
+    }
+    reply={done:2,applied:1,skipped:1};
+    await bulk('add_gb');
+    assert.deepEqual(messages.pop(),[L==='zh'?'已更新 1 个用户，跳过 1 个':'Updated 1 user, skipped 1',undefined]);
+    reply={done:2,applied:0,skipped:2};
+    await bulk('extend');
+    assert.deepEqual(messages.pop(),[t('bulk_result')(0,2),'err']);
+    reply={done:1,applied:1,skipped:0};
+    await act({},api,t('added'));
+    assert.deepEqual(messages.pop(),[t('added'),undefined]);
+    reply={done:2}; // A cached page can also meet an older server.
+    await bulk('add_extra');
+    assert.deepEqual(messages.pop(),[t('bulk_done')+' 2',undefined]);
+    assert.equal(refreshes,previous+8);
+    assert.equal(messages.length,0);
+  }
+  process.stdout.write('done');
+})().catch(e=>{console.error(e);process.exit(1);});
+'''
+        result = subprocess.run(['node', '-'], input=script, encoding='utf-8', capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'done')
 
     def test_drawer_ownership_survives_an_unrelated_page_redraw(self):
         self.run_js('''

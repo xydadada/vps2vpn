@@ -21,6 +21,18 @@
 - 写操作只接受 `POST`，请求体是 JSON（`Content-Type: application/json`）。`GET` 用来读。
 - 客户端用的订阅链接都来自主服务器，所以这些接口只在主服务器上用到，子服务器不另做。
 
+### 客户端轮询（#488）
+
+`GET api/me?part=client` 只返回客户端用到的字段。省略参数或传入其他值时，仍返回会员中心使用的完整内容。旧版服务端忽略这个参数，新客户端也能直接读取完整响应。两种响应的同名字段含义相同。
+
+- 账号和流量用 `name`、`enabled`、`disabled_reason`、`used_up`、`used_down`、`quota_gb`、`quota_eff`、`throttled`、`limit_mbps`。只有 `quota_gb` 为 0 才是不限量。
+- 日期用 `expire_at`、`expire_day`、`expire_after_days`、`next_reset_day`。
+- 同时返回 `config_version`、`features`、`ai` 和 `client`。开启对应功能时，另有 `nodes`、`feedback_unread` 和 `feedback_replies`。
+
+### 会员中心的邀请额度（#493）
+
+完整的 `GET api/me` 返回可分出的 `capacity` 和按剩余次数算出的 `reserved_gb`，单位为 GB。创建时使用未按显示精度舍入的余额，按每人额度乘可用次数预留，保留至少 1 GB。临时加量不能转赠。`invite_limit_reached` 表示当前已达到有效码数量上限。列表优先展示仍可撤销的有效码，再用最近的历史记录补到 20 条。
+
 ### 自签名证书时的导入链接（2026-12-06 起）
 
 没有受信任证书时订阅链接是 `http://`，订阅内容和 `x-vps2vpn-pin` 都是明文，中间人第一次就能一起换掉。所以给 vps2vpn 客户端的导入链接多带两个参数（`subscription.import_links`，面板、会员中心、明文落地页、`vps2vpn info` 都一样）：
@@ -156,12 +168,13 @@ CREATE TABLE IF NOT EXISTS feedback (
 - 订阅链接不对或已轮换：返回 404，**正文不是 JSON**（和其他会员接口一样的普通 404 页）。客户端只看状态码。
 - 429 时 `Retry-After` 是要等的秒数：2 分钟内发过就等到满 2 分钟；24 小时内已有 5 条就等到最早那条满 24 小时。
 - 数据表多了一列 `seen`：管理员回复时设为 0，会员 `GET api/feedback` 实际返回的条目变回 1；未返回的回复保持未读。读取和标记在同一事务内，期间新到的回复不会被误标为已读。`api/me` 的 `feedback_unread` 就是 `seen=0` 的条数；功能关着时 `api/me` 没有这个键。同时给 `feedback_replies`：未读回复的 `"id:answered_at"` 列表（新的在前，最多 20 个），客户端据此判断是不是来了新回复，因为只看条数分不出「读掉一条、又来一条」（客户端 #313）。
-- 管理面板：「会员」页最上面的「用户反馈」一块（不是单独一页），侧边栏「会员」的红点把待处理的反馈也算进去。管理接口：`GET api/feedback`、`GET api/feedback/<id>`、`POST api/feedback/<id>/answer`（`{"answer": "..."}`，最多 500 字）、`.../done`、`.../reopen`、`.../delete`。
+- 管理面板的「用户反馈」页单独显示待处理数量。管理接口：`GET api/feedback`、`GET api/feedback/<id>`、`POST api/feedback/<id>/answer`（`{"answer": "..."}`，最多 500 字）、`.../done`、`.../reopen`、`.../delete`。
 - Telegram 提醒用的去重键是 `fb-<账号 id>`，同一账号 1 小时最多一条。
-- 会员中心网页的反馈框只发文字，`client` 是 `{"platform": "web", "version": "web"}`。
+- 会员中心网页的反馈框只发文字，`client` 是 `{"platform": "web", "version": "web"}`。支持生成 UUID 的浏览器在本次页面内重试同一份文字时沿用原来的 `request_id`。
+- 反馈正文最多 1000 个 Unicode 码点，管理员回复最多 500 个。网页保留超长输入供删减。管理员收起详情或处理另一条反馈时，本页内未发送的回复仍可继续编辑。离开反馈页后不保留草稿。
 - **回执（0.2.55 起，`api/me` 的 `features.feedback_receipts` 为 true 时可用）**：
-  - POST 可带 `request_id`（小写 UUID，客户端为每条反馈生成一次并保存）。同一账号再用同一个 `request_id` 发，返回第一次那条的 `{"ok": true, "id": ...}`，不再入库，也不算频率限制。用于响应丢失后的重试（#207）。
-  - `GET api/feedback?peek=1` 只读不标记已读；客户端真正显示了回复后，再 `POST api/feedback/seen`，正文 `{"ids": [123, 124]}`（最多 50 个，不是本账号的 id 会被忽略）。`api/me` 的 `features.feedback_seen_versions` 为 true 时（#329 起），客户端应改发 `{"ids": [{"id": 123, "answered_at": 1764600000}]}`（没有这个标志的面板会忽略这种写法，只能发纯 id），`answered_at` 取 peek 里那条回复的值：管理员在这期间又回复了的话，新回复保持未读（#329）。，返回 `{"ok": true, "marked": n}`。这样回复在响应丢失时不会被提前算成已读（#221）。不带 `peek` 的 GET 行为不变，旧客户端照常使用。
+  - POST 可带 `request_id`（小写 UUID，客户端为每条反馈生成一次并保存）。同一账号再用同一个 `request_id` 发，返回第一次那条的 `{"ok": true, "id": ...}`，不会重复入库或再次通知管理员，也不算频率限制。用于响应丢失后的重试（#207）。
+  - `GET api/feedback?peek=1` 只读取，每条多返回布尔值 `unread`，表示读取当时该条回复是否未读。会员中心在页面可见且对应回复进入视口后才发带版本的回执。客户端真正显示了回复后，再 `POST api/feedback/seen`，正文 `{"ids": [123, 124]}`（最多 50 个，不是本账号的 id 会被忽略）。`api/me` 的 `features.feedback_seen_versions` 为 true 时（#329 起），客户端应改发 `{"ids": [{"id": 123, "answered_at": 1764600000}]}`（没有这个标志的面板会忽略这种写法，只能发纯 id），`answered_at` 取 peek 里那条回复的值：管理员在这期间又回复了的话，新回复保持未读（#329）。返回 `{"ok": true, "marked": n}`。这样回复在响应丢失时不会被提前算成已读（#221）。不带 `peek` 的 GET 行为不变，旧客户端照常使用。
 
 例子：
 
@@ -443,4 +456,6 @@ X-V2V-Device: 3f2c9a1e-7b1d-4c3e-9a55-0d1e2f3a4b5c
 {"version":"2.0.0","files":{"windows":"https://example.com/s/REDACTED/download/vps2vpn-rs-2.0.0-windows-amd64-setup.exe","android":"https://example.com/s/REDACTED/download/vps2vpn-rs-1.9.0-android-arm64.apk"},"versions":{"windows":"2.0.0","android":"1.9.0"}}
 ```
 
-客户端应按当前 OS 对应的实际版本判断是否更新，核对 `versions[os]` 与文件名版本一致；旧面板未提供该字段时，从已校验的文件名读取版本。`notes` 仍为全局版本说明，不能作为旧平台安装包的更新说明。文件名、HTTPS 链路和此元数据都不能替代安装前的 Ed25519 验签。管理员手工填写更高版本时，既有行为仍只返回手工下载入口，此时 `files` 与 `versions` 同时为空。该接口仍只给每个 OS 一个首选构建，多 CPU 架构的完整选择留待后续能力协商。
+客户端应按当前 OS 对应的实际版本判断是否更新，核对 `versions[os]` 与文件名版本一致；旧面板未提供该字段时，从已校验的文件名读取版本。`notes` 仍为全局版本说明，不能作为旧平台安装包的更新说明。文件名、HTTPS 链路和此元数据都不能替代安装前的 Ed25519 验签。管理员手工填写更高版本时，既有行为仍只返回手工下载入口，此时 `files` 与 `versions` 同时为空。
+
+`files` 仍为每个系统提供一个首选安装包。会员页另用可选的 `android_apks` 按架构展示与 `versions.android` 同版本的 APK 下载链接。有 `universal` 时只展示通用版，否则按实际可用的 `arm64`、`armv7`、`amd64` 展示。旧版安装包没有架构标记时沿用 `files.android`。手工指定更高版本时不返回 `android_apks`。

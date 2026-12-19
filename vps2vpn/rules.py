@@ -205,19 +205,34 @@ def cidr_rule(net):
     return 'IP-CIDR6' if ':' in net else 'IP-CIDR'
 
 
+def dns_entries(s):
+    """Yield inline suffixes and domain files together, in the same first-match order as routing."""
+    seen = set()
+    for kind, value, to in _route_plan_tuple(s):
+        if to not in ('direct', 'cn', 'proxy'):
+            continue
+        where = 'remote' if to == 'proxy' else 'local'
+        if kind == 'custom':
+            yield kind, custom_name(value), where
+        elif kind == 'suffix':
+            # Mihomo groups adjacent suffixes in a longest-match trie. A later, more specific name must
+            # not undo a member's earlier parent rule. An earlier child followed by a parent is valid.
+            candidate = value
+            while candidate and candidate not in seen:
+                candidate = candidate.partition('.')[2]
+            if not candidate:
+                seen.add(value)
+                yield kind, value, where
+
+
 def dns_plan(s):
-    """[(domain, 'local' | 'remote')] for the domains route_plan names, in its order (first match wins): names
-    sent direct are looked up by the Chinese resolver, names sent through the proxy by the remote one. Built
-    from route_plan itself, so a domain the owner moved to the other list is looked up where its traffic goes
-    (the cn list's catch-all would otherwise ask a Chinese resolver about Google's .cn names)."""
-    return [(v, 'local' if to in ('direct', 'cn') else 'remote') for kind, v, to in _route_plan_tuple(s)
-            if kind == 'suffix' and to in ('direct', 'cn', 'proxy')]
+    """The inline domain part of dns_entries, with each name's effective resolver."""
+    return [(v, where) for kind, v, where in dns_entries(s) if kind == 'suffix']
 
 
 def dns_files(s):
     """[(rule file name, 'local' | 'remote')] for the owner's lists that go out as rule files (see dns_plan)."""
-    return [(custom_name(v), 'local' if to == 'direct' else 'remote') for kind, v, to in _route_plan_tuple(s)
-            if kind == 'custom' and to in ('direct', 'proxy')]
+    return [(v, where) for kind, v, where in dns_entries(s) if kind == 'custom']
 
 
 def safety_exceptions(s):

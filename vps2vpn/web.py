@@ -353,7 +353,7 @@ def _client_asset(name):
     modern = CLIENT_FILE_RELEASE.fullmatch(name)
     if modern:
         line, version, platform, arch, form, ext = modern.groups()
-        # The member API exposes one download per OS. Prefer common builds
+        # The updater consumes one download per OS. Prefer common builds
         # and a Windows installer when several architectures/forms coexist.
         ranks = {
             'windows': ('amd64', 'arm64', 'universal', 'armv7'),
@@ -377,7 +377,8 @@ def _copy_client_files(v):
     if v is None:
         return None
     return {'version': v['version'], 'files': dict(v['files']),
-            'versions': dict(v['versions']), 'unsigned': list(v['unsigned'])}
+            'versions': dict(v['versions']), 'unsigned': list(v['unsigned']),
+            'android_apks': dict(v['android_apks'])}
 
 
 def client_files():
@@ -392,12 +393,20 @@ def client_files():
         cached = _client_files_cache.get('entry')
         if cached is not None and cached[0] == stamp:
             return _copy_client_files(cached[1])
-    best = {}
+    best, apks = {}, {}
     for name in regular:
         asset = _client_asset(name)
         if not asset:
             continue
         version, platform, preference = asset
+        # A browser cannot tell which Android ABIs the device supports. Keep same-release
+        # alternatives for the member page without changing the updater's preferred file.
+        if platform == 'android':
+            match = re.search(r'-android-(arm64|armv7|amd64|universal)\.apk$', name)
+            if match:
+                key = (version, match.group(1))
+                if key not in apks or preference > apks[key][0]:
+                    apks[key] = (preference, name)
         current = best.get(platform)
         if current is None or (_ver(version), preference) > (_ver(current[0]), current[1]):
             best[platform] = (version, preference, name)
@@ -407,9 +416,11 @@ def client_files():
         versions = {platform: entry[0] for platform, entry in best.items()}
         v = max(versions.values(), key=_ver)
         files = {platform: entry[2] for platform, entry in best.items()}
+        choices = {arch: entry[1] for (version, arch), entry in apks.items() if version == versions.get('android')}
         # The app refuses an installer without its signature (<installer>.sig from the same GitHub release).
-        unsigned = sorted(n for n in files.values() if (n + '.sig') not in regular)
-        out = {'version': v, 'files': files, 'versions': versions, 'unsigned': unsigned}
+        offered = set(files.values()) | set(choices.values())
+        unsigned = sorted(n for n in offered if (n + '.sig') not in regular)
+        out = {'version': v, 'files': files, 'versions': versions, 'unsigned': unsigned, 'android_apks': choices}
     with _client_files_lock:
         _client_files_cache['entry'] = (stamp, out)
     return _copy_client_files(out)
@@ -438,7 +449,10 @@ def client_info(s, link):
     url = (s['client_url'] if link_ok else '') or files.get('windows') or next(iter(files.values()), '')
     if not version or not url:
         return None
-    return {'version': version, 'url': url, 'notes': s['client_notes'], 'files': files, 'versions': versions}
+    info = {'version': version, 'url': url, 'notes': s['client_notes'], 'files': files, 'versions': versions}
+    if 'android' in files and found.get('android_apks'):
+        info['android_apks'] = {arch: '%s/download/%s' % (link, name) for arch, name in found['android_apks'].items()}
+    return info
 
 
 _apply_retry = [0]          # seconds until the next retry after a failed apply (0 = last apply worked)
@@ -1303,7 +1317,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 days = max(1, min(400, int(self.query.get('days', 30))))
             except ValueError:
                 days = 30
-            return self.json({'days': db.user_traffic(int(m.group(1)), days), 'today': db.local_day()})
+            today = db.local_day()
+            return self.json({'days': db.user_traffic(int(m.group(1)), days, today=today), 'today': today})
         m = re.fullmatch(r'invites/(\d+)/revoke', api)
         if m:
             return self.refused(lambda: members.revoke_invite(int(m.group(1)))) if method == 'POST' else self.json({'error': 'POST only'}, 405)
@@ -1836,7 +1851,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             days = max(1, min(400, int(self.query.get('days', 30))))
         except ValueError:
             days = 30
-        return self.json({'days': db.traffic_days(days), 'today': db.local_day()})
+        today = db.local_day()
+        return self.json({'days': db.traffic_days(days, today=today), 'today': today})
 
     def api_settings(self, method, s):
         if method != 'POST':
@@ -1936,7 +1952,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.json({'ok': True, 'ids': made})
 
     def api_users_bulk(self, method, s):
-        """One action on many users: enable, disable, reset, rotate, delete, extend (days), add_gb, set_quota."""
+        """Apply one action to selected users. For extensions and additions distinguish processed from changed."""
         if method != 'POST':
             return self.json({'error': 'POST only'}, 405)
         d = self.body_json()
@@ -1977,19 +1993,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         reset_ids = []
         with db.transaction():
             now = int(time.time())
-            if action == 'extend':
-                # Verify the entire requested batch before changing the first
-                # account. The single-user form's year-9999 bound applies here too.
-                for uid in ids:
-                    user = db.user(uid)
-                    if (user and user['expire_at']
-                            and int(max(user['expire_at'], now) + value * 86400) > MAX_ACCOUNT_EXPIRE_AT):
-                        return self.json({'error': 'expire_at is out of supported range'}, 400)
             done = 0
+            applied = 0
+            skip_reason = 'unavailable'   # missing or managed by another server
             managed = bool(db.settings()['node_master'])
             covered = set()
             if action in ('extend', 'delete'):
                 chosen = {uid: db.user(uid) for uid in ids}
+                if action == 'extend':
+                    # Validate the entire batch before writing. Reuse the checked timestamp for each account.
+                    extensions = {uid: clock.extend_expiry(u['expire_at'], value, now)
+                                  for uid, u in chosen.items() if u and u['expire_at']}
+                    if any(exp > MAX_ACCOUNT_EXPIRE_AT for exp in extensions.values()):
+                        return self.json({'error': 'expire_at is out of supported range'}, 400)
                 depth = {}
                 for uid, user in chosen.items():
                     # Walk up the invite chain. #306: a selected ancestor's extension already reaches
@@ -2031,17 +2047,38 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 elif action == 'delete':
                     db.delete_user(uid)
                 elif action == 'extend':
+                    skip_reason = 'unchanged' if u['expire_at'] else 'no_expiry'
                     if u['expire_at'] and uid not in covered:  # from the old date, or today if it passed
-                        new_exp = int(max(u['expire_at'], now) + value * 86400)
+                        new_exp = extensions[uid]
+                        if new_exp == u['expire_at']:
+                            continue
                         db.update_user(uid, expire_at=new_exp)
-                        _propagate_lifetime(uid, u['expire_at'], new_exp)
+                        updated = _propagate_lifetime(uid, u['expire_at'], new_exp)
+                        # Count selected descendants here, even if their turn came first. The owner may
+                        # have selected just part of a tree or a child already at the resulting date.
+                        applied += 1
+                        for cid in covered.intersection(updated):
+                            child = chosen[cid]
+                            if child['expire_at'] != new_exp and not (managed and child['remote_id']):
+                                applied += 1
                 elif action == 'add_gb':
+                    skip_reason = 'unchanged' if u['quota_gb'] else 'unlimited'
                     if u['quota_gb']:      # unlimited stays unlimited
+                        if u['quota_gb'] + value == u['quota_gb']:
+                            continue
                         db.update_user(uid, quota_gb=u['quota_gb'] + value)
+                        applied += 1
                         reset_ids.append(uid)          # more quota: running out again is told again
                 elif action == 'add_extra':
                     # this period only, like an approved request: what the owner gives without being asked
-                    if members.top_up(u, value):
+                    skip_reason = 'unlimited'
+                    if members.top_up(u, value, now):
+                        # top_up can roll the period forward. Use its updated snapshot as the base.
+                        base = members.extra(u)
+                        if base + value == base:
+                            skip_reason = 'unchanged'
+                            continue
+                        applied += 1
                         reset_ids.append(uid)          # more quota: running out again is told again
                 elif action == 'set_quota':
                     db.update_user(uid, quota_gb=value)
@@ -2050,6 +2087,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     ded = members.deduct_after_quota(u, value)
                     if ded is not None:
                         db.update_user(uid, invite_deduct=ded)
+            if action == 'add_extra' and reset_ids:
+                # The batch becomes visible together. If it crossed local midnight, carry just this
+                # grant into each newly due period, leaving other accounts' accumulated extras alone.
+                finished = time.time()
+                if clock.date_of(finished) != clock.date_of(now):
+                    cache = {}
+                    for uid in reset_ids:
+                        u = db.user(uid)
+                        if u['reset_day'] and db.advance_period(u, finished, cache):
+                            db.update_user(uid, extra_gb=value)
         # Alert receipts include an in-memory cache: change them only after commit.
         for uid in reset_ids:
             jobs.forget_quota_alerts(uid)
@@ -2058,7 +2105,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         still = 0
         if action == 'enable':
             still = sum(1 for uid in ids if (lambda x: x and not x['enabled'] and x['disabled_reason'] in ('expired', 'quota'))(db.user(uid)))
-        return self.json({'ok': True, 'done': done, 'still_paused': still})
+        result = {'ok': True, 'done': done, 'still_paused': still}
+        if action in ('extend', 'add_gb', 'add_extra'):
+            result.update(applied=applied, skipped=len(ids) - applied)
+            if len(ids) == 1 and not applied:
+                result['skip_reason'] = skip_reason
+        return self.json(result)
 
     def api_users_export(self, method, s):
         """All users as CSV (opens in Excel / Numbers). Contains subscription links: keep it private."""
@@ -2459,7 +2511,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not _render_slots.acquire(blocking=False):
                 return self.json({'error': 'busy, try again shortly'}, 503, headers=_BUSY)
             try:
-                return self.json(self.member_view(s, u, by_link))
+                client = method == 'GET' and self.query.get('part') == 'client'
+                return self.json(self.member_view(s, u, client=client))
             finally:
                 _render_slots.release()
         if api == 'qr':
@@ -2678,10 +2731,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if len(self._raw or b'') > feedback.BODY_MAX:
             return self.json(too_large, 413)
         try:
-            fid = feedback.add(u, d, auth_guard=self._member_write_guard(u, by_link))
+            fid, created = feedback.add_once(u, d, auth_guard=self._member_write_guard(u, by_link))
         except feedback.Refused as e:
             return self.json({'error': str(e), 'code': e.code}, e.status,
                              headers={'Retry-After': str(e.retry)} if e.retry else None)
+        if not created:
+            return self.json({'ok': True, 'id': fid})
         row = feedback.admin_get(fid)
         if row is None:
             # The report was accepted; an admin deletion/prune after commit cannot make that POST fail.
@@ -2779,51 +2834,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                'base': '/s/%s/' % cur['sub_token'], 'replayed': True},
                               **({'login_cleared': True} if hit[2] else {})))
 
-    def member_view(self, s, u, by_link):
+    def member_view(self, s, u, *, client=False):
         base = self.base_url(s)
         sub_url = '%s/s/%s' % (base, u['sub_token'])
         # Installer downloads are only served over TLS (route() requires secure_ok), so never emit http:// here.
         dl_url = 'https://' + sub_url[7:] if sub_url.startswith('http://') else sub_url
-        invs = db.invites(u['id'])[:20] if s['member_invites'] else []
-        need_ids = [u['invited_by']]
-        for inv in invs:
-            need_ids.append(inv.get('inviter'))
-            need_ids += (inv.get('used_by') or '').split(',')      # "3,5": every account that used the code
-        names = db.user_names_for(need_ids)
-        invitees = members.invitee_index(db.invite_tree(u['id']))    # this account's invite chain only
+        now = time.time()
+        invitees = members.invitee_index(db.invite_tree(u['id'])) if u['quota_gb'] or not client else {}
+        shared = members.given_away(u['id'], now=now, index=invitees)
         nxt = clock.next_reset(u['reset_day'])
-        reg = '%s/%s/' % (base, s['member_path'])
-        online = (online_all(s) or {}).get(u['id'])
-        if online:
-            # The member side never sees whole addresses (devices list, feedback): whoever holds the link would
-            # otherwise learn where every other device of the account is, the owner's included.
-            online = dict(online, ips=[feedback.mask_ips(str(ip)) for ip in online.get('ips') or ()])
-        return {
+        view = {
             'name': u['name'], 'enabled': bool(u['enabled']), 'disabled_reason': u['disabled_reason'],
             'used_up': u['used_up'], 'used_down': u['used_down'], 'quota_gb': u['quota_gb'],
-            'extra_gb': members.extra(u), 'expire_after_days': u['expire_after_days'], 'max_ips': u['max_ips'],
-            'quota_eff': members.effective_quota(u, index=invitees),
-            'shared_gb': round(members.given_away(u['id'], index=invitees), 2),
-            'capacity': members.capacity(u) if s['member_invites'] else None,
-            'reserved_gb': round(members.reserved(u['id']), 2) if u['quota_gb'] else 0,   # promised to unused codes
-            'expire_at': u['expire_at'], 'reset_day': u['reset_day'], 'next_reset': nxt, 'created_at': u['created_at'],
+            'quota_eff': members.effective_quota(u, shared=shared),
+            'expire_at': u['expire_at'], 'expire_after_days': u['expire_after_days'],
             'expire_day': clock.date_of(u['expire_at']), 'next_reset_day': clock.date_of(nxt),
-            'invited_by': names.get(u['invited_by'], ''), 'has_login': bool(u['login_hash']),
-            'sub_url': sub_url, 'import': subscription.import_links(sub_url, s['node_name'] or 'vps2vpn',
-                                                                    pin=subscription.link_pin(s, sub_url)),
             # changes whenever this account's subscription would: our app refreshes it at once (logic review O-10)
             'config_version': subscription.config_version(s, u, base),
-            'history': db.user_traffic(u['id'], 30),
-            'today': db.local_day(),
-            'requests': db.requests(u['id'])[:10] if s['member_requests'] else [],
-            'invites': [members.invite_view(i, names, reg) for i in invs],
-            'invitees': [{'name': x['name'], 'quota_gb': x['invite_deduct'], 'active': members.deducting(x)}
-                         for x in invitees.get(u['id'], ())],
-            'online': online,
-            'servers': int(db.allowed_on(u, db.MAIN_SERVER)) + len([x for x in s['servers'] if x.get('info')
-                                                                     and x.get('enabled', True) and db.allowed_on(u, x['id'])]),
-            'speed_mbps': u['speed_mbps'] or 0, 'throttle_mbps': u['throttle_mbps'] or 0, 'throttled': bool(u['throttled']),
-            'limit_mbps': db.limit_mbps(u),
+            'throttled': bool(u['throttled']), 'limit_mbps': db.limit_mbps(u),
             'ai': ai_view(aicheck.latest()),
             'client': client_info(s, dl_url),
             # switches for our own app; an app that finds no key keeps that feature off, so older panels are safe
@@ -2838,9 +2866,54 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # the member's own choices change the names (flags) and the order (TCP first): as in the subscription
             **({'nodes': nodestatus.for_member(subscription.with_prefs(s, u), u) if u['enabled'] else []}
                if nodestatus.on(s) else {}),
-            'routing': prefs.view(s, u),     # None: the admin keeps routing to themselves (#468)
             **({'feedback_unread': feedback.unread(u['id']),
                 'feedback_replies': feedback.unread_replies(u['id'])} if feedback.on(s) else {}),
+        }
+        if client:
+            return view
+
+        # Keep every reservation revocable, even behind a long history of used codes.
+        # Reuse the same live rows when calculating capacity and the member's code limit.
+        live = db.member_live_invites(u['id'], now) if s['member_invites'] or u['quota_gb'] else []
+        invs = []
+        if s['member_invites']:
+            live_ids = {i['id'] for i in live}
+            history = [i for i in db.invites(u['id'], limit=20) if i['id'] not in live_ids]
+            invs = live + history[:max(0, 20 - len(live))]
+        need_ids = [u['invited_by']]
+        for inv in invs:
+            need_ids.append(inv.get('inviter'))
+            need_ids += (inv.get('used_by') or '').split(',')      # "3,5": every account that used the code
+        names = db.user_names_for(need_ids)
+        reserved = members.reserved(u['id'], live=live) if u['quota_gb'] else 0
+        reg = '%s/%s/' % (base, s['member_path'])
+        online = (online_all(s) or {}).get(u['id'])
+        if online:
+            # The member side never sees whole addresses (devices list, feedback): whoever holds the link would
+            # otherwise learn where every other device of the account is, the owner's included.
+            online = dict(online, ips=[feedback.mask_ips(str(ip)) for ip in online.get('ips') or ()])
+        today = db.local_day(now)
+        return {
+            **view,
+            'extra_gb': members.extra(u), 'max_ips': u['max_ips'],
+            'shared_gb': round(shared, 2), 'reserved_gb': reserved,
+            'invite_limit_reached': len(live) >= members.MEMBER_PENDING_MAX,
+            'capacity': members.capacity(u, now, shared=shared, reserved_gb=reserved) if s['member_invites'] else None,
+            'reset_day': u['reset_day'], 'next_reset': nxt, 'created_at': u['created_at'],
+            'invited_by': names.get(u['invited_by'], ''), 'has_login': bool(u['login_hash']),
+            'sub_url': sub_url, 'import': subscription.import_links(sub_url, s['node_name'] or 'vps2vpn',
+                                                                    pin=subscription.link_pin(s, sub_url)),
+            'history': db.user_traffic(u['id'], 30, today=today),
+            'today': today,
+            'requests': db.requests(u['id'])[:10] if s['member_requests'] else [],
+            'invites': [members.invite_view(i, names, reg, now=now, inviter=u, shared=shared) for i in invs],
+            'invitees': [{'name': x['name'], 'quota_gb': x['invite_deduct'], 'active': members.deducting(x, now)}
+                         for x in invitees.get(u['id'], ())],
+            'online': online,
+            'servers': int(db.allowed_on(u, db.MAIN_SERVER)) + len([x for x in s['servers'] if x.get('info')
+                                                                     and x.get('enabled', True) and db.allowed_on(u, x['id'])]),
+            'speed_mbps': u['speed_mbps'] or 0, 'throttle_mbps': u['throttle_mbps'] or 0,
+            'routing': prefs.view(s, u),     # None: the admin keeps routing to themselves (#468)
         }
 
     def api_password(self, method, s):
@@ -3452,6 +3525,8 @@ LANDING = {
         'title': '我的订阅', 'used': '已用', 'of': '共', 'unlimited': '不限量', 'expires': '到期', 'never': '永不过期',
         'disabled': '此订阅已停用（流量用完、已到期或被管理员关闭）', 'step1': '第 1 步：装一个 App',
         'step2': '第 2 步：一键导入', 'copy': '复制订阅链接', 'copied': '已复制', 'scan': '手机扫码导入',
+        'manual': '未能复制，请长按或选中下方链接，手动复制。', 'other_device': '在另一台设备上扫码', 'more_apps': '其他客户端',
+        'chat': '请在浏览器中打开此页，或复制订阅链接到 App 中导入。',
         'apps': [('Windows', 'vps2vpn 客户端（免费，推荐），或 Clash Verge Rev、FlClash'), ('macOS', 'Clash Verge Rev 或 FlClash（免费）'),
                  ('Android', 'FlClash 或 Hiddify（免费）'),
                  ('iPhone / iPad', 'Shadowrocket（小火箭）或 Stash（都要付费），免费的用 Karing')],
@@ -3462,6 +3537,8 @@ LANDING = {
         'never': 'never', 'disabled': 'This subscription is paused (quota used up, expired or turned off).',
         'step1': 'Step 1: install an app', 'step2': 'Step 2: import with one tap', 'copy': 'Copy link',
         'copied': 'Copied', 'scan': 'Scan with your phone',
+        'manual': 'Could not copy. Select the link below and copy it manually.', 'other_device': 'Scan on another device', 'more_apps': 'Other apps',
+        'chat': 'Open this page in your browser, or copy the subscription link into your app.',
         'apps': [('Windows', 'the vps2vpn app (free, recommended), or Clash Verge Rev / FlClash'), ('macOS', 'Clash Verge Rev or FlClash (free)'),
                  ('Android', 'FlClash or Hiddify (free)'),
                  ('iPhone / iPad', 'Shadowrocket or Stash (both paid), or Karing (free)')],
@@ -3502,20 +3579,54 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:0 0 10px}.mute{color:v
 .bar i{display:block;height:100%%;background:var(--acc)}.btn{display:block;text-align:center;padding:12px;border-radius:10px;background:var(--acc);color:#fff;text-decoration:none;margin:8px 0;font-weight:600}
 button{width:100%%;padding:12px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--fg);font:inherit;cursor:pointer}
 .qr{display:block;margin:8px auto;width:220px;max-width:100%%;border-radius:8px}.warn{background:#fee4e2;color:#912018;padding:10px;border-radius:8px}
-ul{padding-left:18px;margin:0}code{word-break:break-all;font-size:12px;color:var(--mute)}</style></head><body><main>
+summary{cursor:pointer;font-weight:600;min-height:44px;line-height:44px}main{overflow-wrap:anywhere}ul{padding-left:18px;margin:0}code{word-break:break-all;font-size:12px;color:var(--mute)}</style></head><body><main>
 <h1>%(name)s</h1><div class="mute">%(node)s</div>%(warn)s
 <div class="card"><div>%(used_l)s %(used)s %(of)s %(quota)s</div><div class="bar"><i style="width:%(pct)d%%"></i></div>
 <div class="mute">%(exp_l)s：%(exp)s</div></div>
-<div class="card"><h2>%(step1)s</h2><ul>%(apps)s</ul></div>
-<div class="card"><h2>%(step2)s</h2>%(buttons)s
-<button id="cp">%(copy)s</button><p><code id="u">%(sub)s</code></p></div>
-<div class="card"><h2>%(scan)s</h2><img class="qr" alt="QR" src="%(qr)s"></div>
+<details class="card" id="apps" open><summary>%(step1)s</summary><ul>%(apps)s</ul></details>
+<div class="card"><h2>%(step2)s</h2><p id="chat" hidden>%(chat)s</p><div id="links">%(buttons)s</div>
+<button id="cp">%(copy)s</button><div id="notice" role="status"></div><p><code id="u">%(sub)s</code></p></div>
+<details class="card" id="scan" open><summary>%(scan)s</summary><img class="qr" alt="QR" src="%(qr)s"></details>
 <p class="mute">%(tip)s</p></main>
-<script>document.getElementById('cp').onclick=function(){var t=document.getElementById('u').textContent;
-(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).catch(function(){var r=document.createRange();
-r.selectNode(document.getElementById('u'));getSelection().removeAllRanges();getSelection().addRange(r);document.execCommand('copy')});
-this.textContent='%(copied)s'};
+<script>
+const byId = id => document.getElementById(id);
+byId('cp').onclick = async function () {
+  this.disabled = true;
+  byId('notice').textContent = '';
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(byId('u').textContent);
+    copied = true;
+  } catch {
+    try {
+      const range = document.createRange(), selection = getSelection();
+      range.selectNodeContents(byId('u'));
+      selection.removeAllRanges();
+      selection.addRange(range);
+      copied = document.execCommand('copy');
+    } catch {}
+  } finally {
+    byId('notice').textContent = copied ? %(copied)s : %(manual)s;
+    this.disabled = false;
+  }
+};
 (function(){var ua=navigator.userAgent||'',k='v2v-app-opened',tag=%(tag)s,seen=[];
+if (/Android|iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) {
+  byId('apps').open = false;
+  byId('scan').open = false;
+  const links = byId('links'), more = document.createElement('details'), summary = document.createElement('summary');
+  summary.textContent = %(more_apps)s;
+  more.appendChild(summary);
+  for (const link of Array.from(links.children)) {
+    if (!/Android/i.test(ua) || !link.href.startsWith('vps2vpn:')) more.appendChild(link);
+  }
+  if (!/MicroMessenger|QQ\\//i.test(ua)) byId('u').parentNode.after(more);
+  byId('scan').querySelector('summary').textContent = %(other_device)s;
+}
+if (/MicroMessenger|QQ\\//i.test(ua)) {
+  byId('chat').hidden = false;
+  byId('links').hidden = true;
+}
 if(!/Windows/i.test(ua)||/MicroMessenger|QQ\\//i.test(ua))return;
 try{seen=JSON.parse(localStorage.getItem(k)||'[]')}catch(e){}if(!Array.isArray(seen))seen=[];if(seen.indexOf(tag)>=0)return;
 function took(){stop();try{localStorage.setItem(k,JSON.stringify(seen.concat([tag]).slice(-20)))}catch(e){}}
@@ -3527,7 +3638,8 @@ location.href=%(app)s},300)})()</script></body></html>''' % {
         'node': e(s['node_name']), 'warn': warn, 'used_l': e(t['used']), 'used': fmt_bytes(used), 'of': e(t['of']),
         'quota': e(quota), 'pct': pct, 'exp_l': e(t['expires']), 'exp': e(exp), 'step1': e(t['step1']),
         'apps': apps, 'step2': e(t['step2']), 'buttons': buttons, 'copy': e(t['copy']), 'sub': e(sub_url),
-        'scan': e(t['scan']), 'qr': e('/s/%s/qr.svg' % u['sub_token']), 'tip': e(t['tip']), 'copied': e(t['copied']),
+        'scan': e(t['scan']), 'qr': e('/s/%s/qr.svg' % u['sub_token']), 'tip': e(t['tip']), 'chat': e(t['chat']),
+        'more_apps': _js_str(t['more_apps']), 'copied': _js_str(t['copied']), 'manual': _js_str(t['manual']), 'other_device': _js_str(t['other_device']),
         # opened on Windows, the page hands the subscription to the vps2vpn app once per browser (as member.js)
         'app': _js_str(links['vps2vpn']), 'tag': _js_str(hashlib.sha256(sub_url.encode()).hexdigest()[:12])}
 

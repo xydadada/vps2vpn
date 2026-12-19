@@ -319,6 +319,17 @@ class Invites(tu.Base):
         self.assertEqual(db.user(c['id'])['invited_by'], 0)
         self.assertEqual(members.effective_quota(db.user(a['id'])), 90)    # still charged for dee
 
+    def test_renewed_invitee_keeps_priority_over_manual_pause_when_reparented(self):
+        parent = mk('parent', 10)
+        middle = mk('middle', 6, invited_by=parent['id'], invite_deduct=3)
+        held = mk('held', 3, invited_by=middle['id'], invite_deduct=3, enabled=0, disabled_reason='manual')
+        renewed = mk('renewed', 3, invited_by=middle['id'], invite_deduct=3, enabled=0, disabled_reason='expired',
+                     expire_at=int(time.time()) + 86400)
+        db.delete_user(middle['id'])
+        self.assertEqual(db.user(renewed['id'])['invited_by'], parent['id'])
+        self.assertEqual(db.user(held['id'])['invited_by'], 0)
+        self.assertEqual(members.effective_quota(db.user(parent['id'])), 7)
+
     def test_delete_inviter_cleans_up(self):
         a = mk('a', 20)
         rec = members.create_invite('member', 2, 7, max_uses=3, inviter=a['id'])
@@ -753,11 +764,22 @@ class ServerMonth(tu.Base):
             rec = jobs.server_month(db.settings(), {'rx_total': 5000, 'tx_total': 6000}, t0 + 900)
         self.assertEqual((rec['rx'], rec['tx']), (6700, 9200))
 
+    @staticmethod
+    def _proc_file(path):
+        return io.StringIO({
+            '/proc/loadavg': '0.1 0.2 0.3',
+            '/proc/meminfo': 'MemTotal: 4096 kB\nMemAvailable: 2048 kB\nMemFree: 1024 kB\n',
+            '/proc/uptime': '1234.5 5678.9',
+            '/proc/sys/net/ipv4/tcp_congestion_control': 'bbr',
+        }[path])
+
     def test_rates_use_only_interfaces_seen_both_times(self):
         samples = iter([{'eth0': [1000, 1000], 'wg0': [10 ** 9, 10 ** 9]},
                         {'eth0': [3000, 2000], 'wg1': [10 ** 9, 10 ** 9]}])
         clock = iter([100.0, 104.0])
-        with mock.patch.dict(system._last_net, clear=True), \
+        with mock.patch.object(system, 'open', self._proc_file, create=True), \
+                mock.patch.dict(system._last_net, clear=True), \
+                mock.patch.object(system, '_live_rates', []), \
                 mock.patch.object(system, 'net_counters', lambda: next(samples)), \
                 mock.patch.object(system.time, 'monotonic', lambda: next(clock)):
             system.health()
@@ -769,7 +791,9 @@ class ServerMonth(tu.Base):
         # last full window, not a burst over 0.3 s that the live chart would draw as a spike.
         samples = iter([{'eth0': [0, 0]}, {'eth0': [5000, 5000]}, {'eth0': [9000, 5300]}, {'eth0': [10000, 6000]}])
         clock = iter([100.0, 105.0, 105.3, 109.0])
-        with mock.patch.dict(system._last_net, clear=True), \
+        with mock.patch.object(system, 'open', self._proc_file, create=True), \
+                mock.patch.dict(system._last_net, clear=True), \
+                mock.patch.object(system, '_live_rates', []), \
                 mock.patch.object(system, 'net_counters', lambda: next(samples)), \
                 mock.patch.object(system.time, 'monotonic', lambda: next(clock)):
             system.health()
@@ -819,14 +843,14 @@ class MissedMonthlyReset(tu.Base):
         u = mk('blocked', 10, reset_day=15)
         db.update_user(u['id'], last_reset='2026-04')
         self.born(u, self.at(2026, 1, 1))
-        db.add_traffic(u['id'], 0, 11 * GIB)
+        db.add_traffic(u['id'], 0, 11 * GIB, now=self.at(2026, 5, 14, 11))
         jobs.enforce(self.at(2026, 5, 14, 12))
         self.assertEqual(db.user(u['id'])['disabled_reason'], 'quota')
         # down from May 14 to June 2: the May 15 period has begun, so June 2 resets and switches it back on
         jobs.enforce(self.at(2026, 6, 2, 9))
         got = db.user(u['id'])
         self.assertEqual((got['used_up'], got['used_down'], got['last_reset'], got['enabled']), (0, 0, '2026-05', 1))
-        db.add_traffic(u['id'], 0, GIB)
+        db.add_traffic(u['id'], 0, GIB, now=self.at(2026, 6, 10))
         jobs.enforce(self.at(2026, 6, 10))            # once: not again within the same period
         self.assertEqual(db.user(u['id'])['used_down'], GIB)
         jobs.enforce(self.at(2026, 6, 15, 1))         # and the next reset day as usual
@@ -839,7 +863,7 @@ class MissedMonthlyReset(tu.Base):
     def test_an_account_created_after_the_boundary_keeps_its_traffic(self):
         u = mk('newbie', 10, reset_day=15)
         self.born(u, self.at(2026, 5, 20, 8))
-        db.add_traffic(u['id'], 3, 4)
+        db.add_traffic(u['id'], 3, 4, now=self.at(2026, 5, 20, 8))
         jobs.enforce(self.at(2026, 5, 20, 9))
         got = db.user(u['id'])
         self.assertEqual((got['used_up'], got['used_down'], got['last_reset']), (3, 4, '2026-05'))
@@ -849,7 +873,7 @@ class MissedMonthlyReset(tu.Base):
     def test_created_before_its_first_reset_day(self):
         u = mk('early', 10, reset_day=15)
         self.born(u, self.at(2026, 5, 3))
-        db.add_traffic(u['id'], 0, 9)
+        db.add_traffic(u['id'], 0, 9, now=self.at(2026, 5, 3))
         jobs.enforce(self.at(2026, 5, 3, 1))
         self.assertEqual((db.user(u['id'])['used_down'], db.user(u['id'])['last_reset']), (9, '2026-04'))
         jobs.enforce(self.at(2026, 5, 15, 1))
@@ -867,6 +891,63 @@ class MissedMonthlyReset(tu.Base):
         u['last_reset'] = '2026-02'
         self.assertFalse(jobs.monthly_reset(u, self.at(2026, 3, 30))[0])
         self.assertTrue(jobs.monthly_reset(u, self.at(2026, 3, 31))[0])
+
+    def test_first_batch_after_midnight_is_in_both_usage_and_history(self):
+        midnight = self.at(2026, 2, 28)
+        uid = mk('turnover', 10, reset_day=31, last_reset='2026-01', extra_gb=3)['id']
+        db.add_traffic(uid, 100, 200, now=midnight - 1)
+        db.add_traffic_many([(uid, 2, 3), (uid, 4, 5)], now=midnight)
+        jobs.enforce(midnight + 1)
+        u = db.user(uid)
+        self.assertEqual((u['used_up'], u['used_down'], u['last_reset'], u['extra_gb']), (6, 8, '2026-02', 0))
+        rows = db.q('SELECT day, up, down FROM traffic WHERE user_id=? ORDER BY day', (uid,))
+        self.assertEqual([tuple(r) for r in rows], [('2026-02-27', 100, 200), ('2026-02-28', 6, 8)])
+
+    def test_approval_before_the_first_enforcement_survives_the_reset(self):
+        uid = mk('approved', 10, reset_day=1, last_reset='2026-12', extra_gb=4,
+                 used_down=15 * GIB, enabled=0, disabled_reason='quota')['id']
+        rid = members.request_more(uid, 8, '')
+        now = self.at(2027, 1, 1)
+        with mock.patch('time.time', return_value=now):
+            members.decide(rid, True, add_gb=2.5)
+        jobs.enforce(now + 1)
+        u = db.user(uid)
+        self.assertEqual((u['used_down'], u['extra_gb'], u['last_reset'], u['enabled']), (0, 2.5, '2027-01', 1))
+        self.assertEqual(db.request_by_id(rid)['add_gb'], 2.5)
+        db.add_traffic(uid, 1, 2, now=now + 2)
+        jobs.enforce(now + 3)
+        self.assertEqual((db.user(uid)['used_down'], db.user(uid)['extra_gb']), (2, 2.5))
+        jobs.enforce(self.at(2027, 2, 1))
+        self.assertEqual((db.user(uid)['used_down'], db.user(uid)['extra_gb']), (0, 0))
+
+    def test_remote_and_non_reset_counters_are_cumulative(self):
+        remote = mk('managed', 10, reset_day=1, remote_id=9, last_reset='2026-01', used_down=123)
+        forever = mk('total', 10, reset_day=0, extra_gb=3, used_down=456)
+        now = self.at(2026, 3, 1)
+        db.add_traffic_many([(remote['id'], 0, 7), (forever['id'], 0, 7)], now=now)
+        jobs.enforce(now + 1)
+        self.assertEqual(db.user(remote['id'])['used_down'], 130)
+        self.assertEqual(db.user(forever['id'])['used_down'], 463)
+        self.assertEqual(db.user(forever['id'])['extra_gb'], 3)
+
+    def test_failed_batch_rolls_back_the_reset_too(self):
+        uid = mk('rollback', 10, reset_day=1, used_down=1024, extra_gb=3, last_reset='2026-01')['id']
+        other = mk('overflow', 10, used_up=db.MAX_SQLITE_INT)['id']
+        with self.assertRaises(OverflowError):
+            db.add_traffic_many([(uid, 1, 1), (other, 1, 1)], now=self.at(2026, 2, 1))
+        u = db.user(uid)
+        self.assertEqual((u['used_down'], u['extra_gb'], u['last_reset']), (1024, 3, '2026-01'))
+        self.assertEqual(db.q('SELECT * FROM traffic WHERE user_id=?', (uid,)), [])
+
+    def test_large_batch_shares_one_calendar_across_chunks(self):
+        with db.transaction():
+            ids = [db.add_user('batch-%d' % i, reset_day=15) for i in range(501)]
+            db.x("UPDATE users SET last_reset='2026-01', used_up=100")
+        with mock.patch.object(self.clock, 'period_start', wraps=self.clock.period_start) as start:
+            db.add_traffic_many(((uid, 5, 10) for uid in ids), now=self.at(2026, 2, 15))
+        self.assertEqual(start.call_count, 1)
+        rows = db.q("SELECT id FROM users WHERE last_reset='2026-02' AND used_up=5 AND used_down=10")
+        self.assertEqual({row['id'] for row in rows}, set(ids))
 
 
 class Abuse(tu.Base):
@@ -2057,6 +2138,29 @@ class MemberWeb(tu.Base):
 
     req = tu.Web.req
 
+    def test_approval_after_plan_becomes_unlimited_can_be_retried(self):
+        self.req('POST', '/adm/api/login', {'username': 'admin', 'password': 'adminpassword'})
+        uid = db.add_user('member', 10)
+        rid = members.request_more(uid, 3, 'extra')
+        path = '/adm/api/requests/%d/approve' % rid
+        before = db.request_by_id(rid)
+        db.update_user(uid, quota_gb=0)
+        with mock.patch.object(jobs, 'forget_quota_alerts') as forget, mock.patch.object(web, 'apply_async') as apply:
+            st, body, _ = self.req('POST', path, {'add_gb': 2.5, 'answer': 'approved'})
+            self.assertEqual(st, 400, body)
+            self.assertIn('unlimited', json.loads(body)['error'])
+            self.assertEqual(db.request_by_id(rid), before)
+            self.assertEqual(db.user(uid)['extra_gb'], 0)
+            forget.assert_not_called()
+            apply.assert_not_called()
+        db.update_user(uid, quota_gb=10)
+        st, body, _ = self.req('POST', path, {'add_gb': 2.5})
+        self.assertEqual(st, 200, body)
+        row = db.request_by_id(rid)
+        self.assertEqual((row['status'], row['asked_gb'], row['add_gb']), ('approved', 3, 2.5))
+        self.assertEqual(self.req('POST', path, {})[0], 400)
+        self.assertEqual(db.user(uid)['extra_gb'], 2.5)
+
     def test_register_login_and_self_service(self):
         st, body, _ = self.req('GET', '/mem/')
         self.assertIn(b'<base href="/mem/">', body)
@@ -2366,6 +2470,56 @@ class AirportFeatures(tu.Base):
         self.assertEqual(db.clean_servers(''), '')
         self.assertEqual(db.clean_servers([]), '')
 
+    @mock.patch('vps2vpn.shaper.active', return_value=True)
+    def test_renewed_account_can_slow_immediately_but_other_pauses_stay(self, _active):
+        now = int(time.time())
+        user = mk('renewed', 1, expire_at=now - 1, throttle_mbps=5, used_down=GIB)
+        held = [mk(reason, 1, enabled=0, disabled_reason=reason, paused_until=now + 120,
+                   throttle_mbps=5, used_down=GIB) for reason in ('manual', 'devices')]
+        with mock.patch.object(jobs.notify, 'send') as send:
+            jobs.enforce(now)
+            self.assertEqual(db.user(user['id'])['disabled_reason'], 'expired')
+            db.update_user(user['id'], expire_at=now + 86400)
+            send.reset_mock()
+            self.assertTrue(jobs.enforce(now))
+            row = db.user(user['id'])
+            self.assertEqual((row['enabled'], row['disabled_reason'], row['throttled']), (1, '', 1))
+            self.assertFalse(jobs.enforce(now))
+            send.assert_called_once()
+        for old in held:
+            row = db.user(old['id'])
+            self.assertEqual((row['enabled'], row['disabled_reason'], row['throttled']), (0, old['disabled_reason'], 0))
+
+    def test_renewal_charges_the_inviter_before_the_first_quota_decision(self):
+        now = int(time.time())
+        parent = mk('parent', 10, used_down=9 * GIB)
+        child = mk('child', 3, used_down=3 * GIB, invited_by=parent['id'], invite_deduct=3, expire_at=now - 1)
+        with mock.patch.object(jobs.notify, 'send') as send:
+            jobs.enforce(now)
+            self.assertEqual(members.effective_quota(parent, now=now), 10)
+            db.update_user(child['id'], expire_at=0)
+            send.reset_mock()
+            self.assertTrue(jobs.enforce(now))
+            self.assertEqual(members.effective_quota(parent, now=now), 7)
+            for u in (parent, child):
+                self.assertEqual(db.user(u['id'])['disabled_reason'], 'quota')
+            self.assertFalse(jobs.enforce(now))
+            self.assertEqual([c.kwargs['key'] for c in send.call_args_list], ['off-%d-quota' % parent['id']])
+
+    @mock.patch('vps2vpn.shaper.active', return_value=True)
+    def test_slowdown_notices_show_the_effective_speed_limit(self, _active):
+        user = mk('limited', 1, speed_mbps=2, throttle_mbps=5, used_down=GIB)
+        with mock.patch.object(jobs.notify, 'send') as send, mock.patch.object(jobs, 'log') as log:
+            jobs.enforce()
+        row = db.user(user['id'])
+        self.assertEqual(db.limit_mbps(row), 2)
+        self.assertIn('2 Mbps', log.call_args.args[0])
+        self.assertEqual(send.call_args.args[0].count('2 Mbps'), 2)
+        for text in subscription.warning_text(row):
+            self.assertIn('2 Mbps', text)
+        for text in subscription.warning_text({'throttled': 1, 'throttle_mbps': 5}):
+            self.assertIn('5 Mbps', text)
+
     def test_no_slowing_down_where_limits_cannot_hold(self):
         u = mk('box', 1, throttle_mbps=5)
         db.update_user(u['id'], used_down=2 << 30)
@@ -2630,7 +2784,7 @@ class AirportFeatures(tu.Base):
         db.update_user(u['id'], name='two\nproxies: [] x')
         text = subscription.clash_yaml(db.settings(), db.user(u['id']), 'https://203.0.113.9:8443')
         self.assertTrue(text.splitlines()[0].startswith('# vps2vpn two proxies: [] x - '))
-        self.assertEqual(text.splitlines()[1], '{')
+        self.assertIn('proxies', json.loads(text.partition('\n')[2]))
 
     def test_invites_carry_servers_and_speed_and_member_codes_inherit_them(self):
         code = members.create_invite('admin', 50, 7, servers=['abcd1234'], speed_mbps=30, throttle_mbps=2)['code']
@@ -3003,6 +3157,8 @@ class FewerRestarts(tu.Base):
                       mock.patch.object(system, 'unit_active', lambda unit: unit in self.running),
                       mock.patch.object(system, 'port_hopping', lambda s: None),
                       mock.patch.object(system, 'doh_servers', lambda max_age=86400: []),
+                      mock.patch.object(cores.xraygrpc, 'online_users', side_effect=OSError('use the CLI fixture')),
+                      mock.patch.object(cores.xraygrpc, 'query_stats', side_effect=OSError('use the CLI fixture')),
                       mock.patch.object(cores.subprocess, 'run', run),
                       mock.patch.object(cores.shutil, 'which', lambda name: '/usr/bin/' + name),
                       mock.patch.object(cores.time, 'sleep', lambda sec: None),
@@ -3250,6 +3406,20 @@ class SubscriptionUX(tu.Base):
     def _decode(self, v):
         self.assertTrue(v.startswith('base64:'), v)
         return base64.b64decode(v[len('base64:'):]).decode('utf-8')
+
+    def test_subscription_encoding_preserves_order_without_pretty_printing(self):
+        db.set_settings(node_name='香港 "A", B', tuic_enabled=True, custom_direct=['sub.example.org'],
+                        custom_proxy=['example.org'])
+        u = mk('ann')
+        s, base = db.settings(), 'https://example.org'
+        for fmt, build in (('clash', subscription.clash), ('singbox', subscription.singbox)):
+            with self.subTest(fmt=fmt):
+                body = subscription.render(fmt, s, u, base)[1]
+                if fmt == 'clash':
+                    body = body.partition('\n')[2]
+                pretty = json.dumps(build(s, u, base), ensure_ascii=False, indent=1)
+                self.assertEqual(json.loads(body, object_pairs_hook=list), json.loads(pretty, object_pairs_hook=list))
+                self.assertLess(len(body.encode()), len(pretty.encode()))
 
     def test_profile_headers(self):
         db.set_settings(node_name='香港 节点', support_url='https://t.me/helpdesk')

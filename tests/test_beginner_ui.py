@@ -44,6 +44,8 @@ SERVER_MESSAGES = [
     ('the domain was cleared: enter this server IP as the server address', 'web.py', 'the domain was cleared'),
     ('too long for a QR code; copy the link instead', 'web.py', 'too long for a QR code'),
     ('this account has no traffic limit', 'members.py', 'this account has no traffic limit'),
+    ('This account now has unlimited data. Decline the request or set a quota and try again.', 'members.py',
+     'This account now has unlimited data.'),
     ('managed by the main server: change it there', 'web.py', 'managed by the main server'),
     ('speed limit must be 0-100000 Mbps', 'web.py', "'%s must be 0-%d Mbps'"),
     ('slow-down speed must be 0-100000 Mbps', 'web.py', "('throttle_mbps', 'slow-down speed')"),
@@ -105,7 +107,7 @@ class EmptyNumberBoxes(unittest.TestCase):
         js = read('vps2vpn', 'static', 'app.js')
         self.assertIn("const numOrNull = v => (v === '' ? null : Number(v));", js)
         self.assertIn('traffic_rate: numOrNull(r.value)', js)
-        self.assertIn("el.type === 'number' ? numOrNull(el.value)", js)
+        self.assertIn("el.type === 'number' ? numOrNull(submitted[i])", js)
         self.assertNotIn('traffic_rate: Number(', js)
 
     def test_server_rejects_an_empty_traffic_rate(self):

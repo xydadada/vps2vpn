@@ -24,3 +24,13 @@ class FeedbackReplyRevision(tu.Base):
         feedback.admin_act(self.fid, 'answer', 'A')
         self.assertEqual(feedback.mark_seen(self.uid, [{'id': self.fid}, {'id': True, 'answered_at': 1}, 'x']), 0)
         self.assertEqual(feedback.mark_seen(self.uid, [self.fid]), 1)
+
+    def test_peek_flags_only_the_current_unread_versions(self):
+        self.assertFalse(feedback.for_member(self.uid, mark_seen=False)[0]['unread'])
+        feedback.admin_act(self.fid, 'answer', 'first')
+        item = feedback.for_member(self.uid, mark_seen=False)[0]
+        self.assertIs(item['unread'], True)
+        self.assertEqual(feedback.unread(self.uid), 1)
+        self.assertEqual(feedback.mark_seen(self.uid, [item]), 1)
+        self.assertIs(feedback.for_member(self.uid, mark_seen=False)[0]['unread'], False)
+        self.assertNotIn('unread', feedback.for_member(self.uid)[0])

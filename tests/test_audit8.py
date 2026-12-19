@@ -120,6 +120,36 @@ class MemberPageZeroQuota(unittest.TestCase):
         self.assertIn('q != null && (q > 0 ? used / q : 1) >= .9', js)        # and the "almost used up" note shows
         self.assertNotRegex(js, r'\bq \? ')                                     # no "0 means unlimited" test left
 
+    @unittest.skipUnless(shutil.which('node'), 'needs Node.js')
+    def test_admin_usage_and_low_filter_agree_with_the_member_page(self):
+        app = read('vps2vpn', 'static', 'app.js')
+        kit = read('vps2vpn', 'static', 'kit.js')
+        script = '''
+const assert = require('node:assert/strict');
+const GB = 1073741824, t = key => key;
+const h = (tag, props, ...kids) => ({tag, props, kids});
+''' + kit[kit.index('const fmt='):kit.index('/* ---------- theme')] + \
+            app[app.index('const quotaBytes ='):app.index('const SORTS =')] + \
+            app[app.index('function usageBar('):app.index('function renderUsersList(')] + '''
+for (const [plan,effective,used,label,percent,low] of [
+  [10, 0, 0, '0 B', 100, true],
+  [10, 0, 2, '0 B', 100, true],
+  [0, 0, 2, 'unlimited', 0, false],
+  [10, 1/GB, 0, '1 B', 0, false],
+  [10, 5, 4*GB, '5.00 GB', 80, true],
+  [10, undefined, 5*GB, '10.0 GB', 50, false],
+]) {
+  const u = {quota_gb:plan, quota_eff:effective, used_up:0, used_down:used, enabled:true};
+  const [top, bar] = usageBar(u).kids;
+  assert.equal(top.kids[1].kids[0], label);
+  assert.equal(bar.kids[0].props.style, 'width:' + percent + '%');
+  assert.equal(FILTERS.low(u), low);
+  assert.equal(FILTERS.low({...u, enabled:false}), false);
+}
+'''
+        result = subprocess.run(['node'], input=script, capture_output=True, encoding='utf-8', timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 from tests import test_member_page as tm          # noqa: E402  (sets VPS2VPN_ROOT / dev mode first)
 from vps2vpn import cluster, db, notify, qr, web  # noqa: E402
