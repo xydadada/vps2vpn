@@ -129,6 +129,56 @@ def midnight(year, mon, day):
     return int(dt.datetime(year, mon, day, tzinfo=tz).timestamp())
 
 
+_MONTH = re.compile(r'\d{4}-\d{2}')
+
+
+def _current_month(now, cache):
+    if cache is None:
+        return month(now)
+    if 'month' not in cache:
+        cache['month'] = month(now)
+    return cache['month']
+
+
+def reset_action(u, now=None, _cache=None):
+    """('reset' | 'mark' | '', period) for the account's monthly reset (in the owner's time zone).
+
+    `period` is the month in which the current billing period began; `last_reset` holds it after a reset.
+    - 'reset': a period has begun since the last reset, also one that began while the server was off
+      (one catch-up reset, not one per missed month).
+    - 'mark': an account created inside the current period has nothing to reset yet: it only records the
+      period, so traffic it used since it was created is kept.
+    """
+    now = time.time() if now is None else now
+    day = u['reset_day']
+    if not day:
+        return '', _current_month(now, _cache)
+    if _cache is not None and day in _cache:
+        y, m, d, period = _cache[day]
+    else:
+        y, m, d = period_start(day, now)
+        period = '%04d-%02d' % (y, m)
+        if _cache is not None:
+            _cache[day] = (y, m, d, period)
+    last = u['last_reset'] or ''
+    if _MONTH.fullmatch(last):
+        return ('reset' if last < period else ''), period
+    if not last:
+        if _cache is not None:
+            mkey = ('mid', y, m, d)
+            mid = _cache.get(mkey)
+            if mid is None:
+                mid = midnight(y, m, d)
+                _cache[mkey] = mid
+        else:
+            mid = midnight(y, m, d)
+        if (u.get('created_at') or 0) >= mid:
+            return 'mark', period
+    # never reset (a reset day set on an older account) or an unreadable value: on the reset day, as before
+    current = _current_month(now, _cache)
+    return ('reset' if reached(day, now) and last != current else ''), current
+
+
 def next_reset(reset_day, ts=None):
     """When the next monthly reset happens (0 = never)."""
     if not reset_day:

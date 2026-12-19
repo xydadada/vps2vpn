@@ -14,6 +14,7 @@ import time
 import traceback
 
 from . import abuse, aicheck, certs, clientsync, clock, cluster, cores, db, members, monitor, notify, paths, restarts, rules, shaper, system, upgrade, upgradeall, joining, moving
+from .clock import reset_action
 
 LOG = []          # recent events shown in the panel
 _log_lock = threading.Lock()
@@ -44,60 +45,6 @@ def over_limit(u, now=None, quota=None):
     if u['quota_gb'] and u['used_up'] + u['used_down'] >= quota * (1 << 30):
         return 'quota'
     return ''
-
-
-_MONTH = re.compile(r'\d{4}-\d{2}')
-
-
-def reset_action(u, now=None, _cache=None):
-    """('reset' | 'mark' | '', period) for the account's monthly reset (in the owner's time zone; see clock).
-
-    `period` is the month in which the current billing period began; `last_reset` holds it after a reset.
-    - 'reset': a period has begun since the last reset, also one that began while the server was off
-      (one catch-up reset, not one per missed month).
-    - 'mark': an account created inside the current period has nothing to reset yet: it only records the
-      period, so traffic it used since it was created is kept.
-    """
-    now = now or time.time()
-    day = u['reset_day']
-    if not day:
-        if _cache is not None:
-            month = _cache.get('month')
-            if month is None:
-                month = clock.month(now)
-                _cache['month'] = month
-            return '', month
-        return '', clock.month(now)
-    if _cache is not None and day in _cache:
-        y, m, d, period = _cache[day]
-    else:
-        y, m, d = clock.period_start(day, now)
-        period = '%04d-%02d' % (y, m)
-        if _cache is not None:
-            _cache[day] = (y, m, d, period)
-    last = u['last_reset'] or ''
-    if _MONTH.fullmatch(last):
-        return ('reset' if last < period else ''), period
-    if not last:
-        if _cache is not None:
-            mkey = ('mid', y, m, d)
-            mid = _cache.get(mkey)
-            if mid is None:
-                mid = clock.midnight(y, m, d)
-                _cache[mkey] = mid
-        else:
-            mid = clock.midnight(y, m, d)
-        if (u.get('created_at') or 0) >= mid:
-            return 'mark', period
-    # never reset (a reset day set on an older account) or an unreadable value: on the reset day, as before
-    if _cache is not None:
-        month = _cache.get('month')
-        if month is None:
-            month = clock.month(now)
-            _cache['month'] = month
-    else:
-        month = clock.month(now)
-    return ('reset' if clock.reached(day, now) and last != month else ''), month
 
 
 def monthly_reset(u, now=None):
@@ -218,14 +165,8 @@ def _enforce_current(now, main_slow, defer):
                             by_id[cid]['expire_after_days'] = 0
                     defer(log, '%s used the account for the first time; expires in %d days' % (u['name'], days))
                 device_due = not u['enabled'] and u['disabled_reason'] == 'devices' and t_now >= u['paused_until']
-                action, month = reset_action(u, t_now, _cache=reset_cache)
-                if action == 'reset':
-                    db.update_user(u['id'], used_up=0, used_down=0, last_reset=month, extra_gb=0)
-                    u.update(used_up=0, used_down=0, last_reset=month, extra_gb=0)
+                if db.advance_period(u, t_now, reset_cache):
                     defer(log, 'monthly reset: %s' % u['name'])
-                elif action == 'mark':
-                    db.update_user(u['id'], last_reset=month)
-                    u.update(last_reset=month)
                 quota = members.effective_quota(u, now=t_now, index=invitees)
                 reason = over_limit(u, t_now, quota)
                 # Quota used up on an account that slows down instead of stopping: it keeps working, held to

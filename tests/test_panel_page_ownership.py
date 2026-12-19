@@ -185,7 +185,7 @@ assert.equal(closed,0);assert.equal(drawings,0);process.stdout.write('done');
         action = section('  const act = async (btn, fn, ok)', '  const actBtn =')
         script = '''
 const assert=require('node:assert/strict'), navigator={language:'en'};
-const S={view:'users',sel:new Set([1,2]),viewSeq:1,pageSeq:1,sessionSeq:1};
+const S={view:'users',sel:new Set([1,2]),viewSeq:1,pageSeq:1,sessionSeq:1,q:'',data:{users:[{id:1},{id:2}]}};
 const view={},$=()=>view,current=()=>true,messages=[];
 let reply,refreshes=0;
 const api=async()=>reply,modal=async()=>5,load=async()=>{refreshes++;},drawUsers=()=>{},closeDrawer=()=>{};
