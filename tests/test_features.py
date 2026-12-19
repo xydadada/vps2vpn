@@ -2784,7 +2784,7 @@ class AirportFeatures(tu.Base):
         db.update_user(u['id'], name='two\nproxies: [] x')
         text = subscription.clash_yaml(db.settings(), db.user(u['id']), 'https://203.0.113.9:8443')
         self.assertTrue(text.splitlines()[0].startswith('# vps2vpn two proxies: [] x - '))
-        self.assertEqual(text.splitlines()[1], '{')
+        self.assertIn('proxies', json.loads(text.partition('\n')[2]))
 
     def test_invites_carry_servers_and_speed_and_member_codes_inherit_them(self):
         code = members.create_invite('admin', 50, 7, servers=['abcd1234'], speed_mbps=30, throttle_mbps=2)['code']
@@ -3406,6 +3406,20 @@ class SubscriptionUX(tu.Base):
     def _decode(self, v):
         self.assertTrue(v.startswith('base64:'), v)
         return base64.b64decode(v[len('base64:'):]).decode('utf-8')
+
+    def test_subscription_encoding_preserves_order_without_pretty_printing(self):
+        db.set_settings(node_name='香港 "A", B', tuic_enabled=True, custom_direct=['sub.example.org'],
+                        custom_proxy=['example.org'])
+        u = mk('ann')
+        s, base = db.settings(), 'https://example.org'
+        for fmt, build in (('clash', subscription.clash), ('singbox', subscription.singbox)):
+            with self.subTest(fmt=fmt):
+                body = subscription.render(fmt, s, u, base)[1]
+                if fmt == 'clash':
+                    body = body.partition('\n')[2]
+                pretty = json.dumps(build(s, u, base), ensure_ascii=False, indent=1)
+                self.assertEqual(json.loads(body, object_pairs_hook=list), json.loads(pretty, object_pairs_hook=list))
+                self.assertLess(len(body.encode()), len(pretty.encode()))
 
     def test_profile_headers(self):
         db.set_settings(node_name='香港 节点', support_url='https://t.me/helpdesk')

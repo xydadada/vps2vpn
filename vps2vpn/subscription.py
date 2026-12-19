@@ -887,12 +887,17 @@ def config_version(s, u, base_url):
     return ver
 
 
+def _profile_json(profile):
+    # Retain line breaks for large profiles without indenting every level of the tree.
+    return json.dumps(profile, ensure_ascii=False, separators=(',\n ', ': '))
+
+
 def clash_yaml(s, u, base_url):
     """JSON is valid YAML 1.2, and every Clash/mihomo build reads it as a YAML profile."""
     # a comment line: a line break in the name (older panels let a rename through) would end it and add YAML
     name = _UNSAFE_LINE_RE.sub(' ', str(u['name']))
     return '# vps2vpn %s - %s\n' % (name, time.strftime('%Y-%m-%d %H:%M')) + \
-        json.dumps(clash(s, u, base_url), ensure_ascii=False, indent=1)
+        _profile_json(clash(s, u, base_url))
 
 
 # --- sing-box (1.12+ format) -----------------------------------------------------
@@ -1321,7 +1326,7 @@ def render(fmt, s, u, base_url, quota_gb=None):
     if fmt == 'clash':
         return 'text/yaml; charset=utf-8', clash_yaml(s, u, base_url), headers
     if fmt == 'singbox':
-        return 'application/json; charset=utf-8', json.dumps(singbox(s, u, base_url), ensure_ascii=False, indent=1), headers
+        return 'application/json; charset=utf-8', _profile_json(singbox(s, u, base_url)), headers
     if fmt == 'shadowrocket':
         headers['Content-Disposition'] = "attachment; filename*=UTF-8''%s.conf" % qname
         return 'text/plain; charset=utf-8', shadowrocket(s, u, base_url, '%s/s/%s' % (base_url, u['sub_token'])), headers
