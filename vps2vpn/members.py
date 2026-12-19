@@ -554,8 +554,10 @@ def decide(rid, approve, add_gb=None, answer=''):
             db.decide_request(rid, 'rejected', answer)
             return
         gb = r['add_gb'] if explicit_gb is None else explicit_gb
-        top_up(u, gb)
-        db.decide_request(rid, 'approved', answer, gb)
+        # Use the same instant for the credit and its receipt, even across a monthly reset.
+        now = int(time.time())
+        top_up(u, gb, now=now)
+        db.decide_request(rid, 'approved', answer, gb, now=now)
 
 
 def top_up(u, gb, now=None):

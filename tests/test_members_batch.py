@@ -169,6 +169,27 @@ class BulkPeriod(tu.Base):
             forget.assert_not_called()
         self.assertEqual(db.users(), before)
 
+    def test_approval_uses_the_period_recorded_on_the_request(self):
+        rid = db.add_request(self.first, 8, '')
+        credit = members.top_up
+
+        def cross_midnight(*args, **kwargs):
+            result = credit(*args, **kwargs)
+            now.return_value = self.midnight + .01
+            return result
+
+        with mock.patch('time.time', return_value=self.midnight - .01) as now, \
+                mock.patch.object(members, 'top_up', cross_midnight):
+            members.decide(rid, True, add_gb=3)
+        req = db.request_by_id(rid)
+        self.assertEqual((req['status'], req['add_gb']), ('approved', 3))
+        user = db.user(self.first)
+        period = jobs.period_of(req['decided_at'], user['reset_day'])[:7]
+        self.assertEqual(user['last_reset'], period)
+        self.assertEqual(user['extra_gb'], 7 if period == '2027-01' else 3)
+        jobs.enforce(self.midnight + 1)
+        self.assertEqual(db.user(self.first)['extra_gb'], 0 if period == '2027-01' else 3)
+
 
 class _Web(tu.Web):
     pass
