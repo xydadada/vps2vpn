@@ -33,6 +33,24 @@ class ServiceUnits(tu.unittest.TestCase):
 
 
 class DailyHousekeeping(tu.Base):
+    def test_history_counts_panel_dates_including_today_and_ignores_future_rows(self):
+        uid, other = db.add_user('ann'), db.add_user('ben')
+        db.set_settings(time_zone='UTC+8')
+        now = 1709224200  # 2024-02-29 16:30 UTC, already March 1 in the panel
+        for offset in (-30, -29, -1, 0, 1):
+            db.add_traffic(uid, 1, 2, now=now + offset * 86400)
+        db.add_traffic(other, 3, 4, now=now)
+        with mock.patch('time.time', return_value=now):
+            self.assertEqual(db.local_day(), '2024-03-01')
+            expected = ['2024-02-01', '2024-02-29', '2024-03-01']
+            self.assertEqual([r['day'] for r in db.user_traffic(uid, 30)], expected)
+            self.assertEqual([r['day'] for r in db.traffic_days(30)], expected)
+            self.assertEqual(db.traffic_by_user(30), {uid: (3, 6), other: (3, 4)})
+            self.assertEqual(db.traffic_days(1), [{'day': '2024-03-01', 'up': 4, 'down': 6}])
+            self.assertEqual(db.traffic_by_user(1), {uid: (1, 2), other: (3, 4)})
+            self.assertEqual(len(db.user_traffic(uid, 1)), 1)
+        self.assertEqual(db.user(uid)['used_down'], 10)
+
     def test_old_daily_traffic_goes_and_recent_stays(self):
         uid = db.add_user('ann')
         now = time.time()

@@ -18,7 +18,7 @@ import unittest
 from unittest import mock
 
 from tests import test_unit as tu          # sets VPS2VPN_ROOT / dev mode first
-from vps2vpn import certs, clock, cluster, db, devices, feedback, jobs, nodestatus, notify, secure, subscription, web
+from vps2vpn import certs, clock, cluster, db, devices, feedback, jobs, members, nodestatus, notify, secure, subscription, web
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SID = 'a1b2c3d4'
@@ -247,6 +247,56 @@ class OverHttps(tu.Base):
     def j(self, *a):
         st, body, _ = self.req(*a)
         return st, json.loads(body or b'{}')
+
+
+class MemberPoll(OverHttps):
+    def test_client_fields_match_the_full_view_without_page_queries(self):
+        db.set_settings(client_node_status=True, client_feedback=True, member_invites=True, member_requests=True)
+        db.add_user('guest', 5, invited_by=self.uid, invite_deduct=5)
+        db.update_user(self.uid, extra_gb=2, used_up=123, used_down=456)
+        for grant in (1, 2):
+            members.create_invite('member', grant, 7, 1, inviter=self.uid, by_member=True)
+        with mock.patch.object(db, 'invite_tree', wraps=db.invite_tree) as tree, \
+                mock.patch.object(db, 'member_live_invites', wraps=db.member_live_invites) as live:
+            st, full = self.j('GET', self.me)
+        self.assertEqual(st, 200)
+        self.assertEqual((tree.call_count, live.call_count), (1, 1))
+        self.assertEqual((full['shared_gb'], full['quota_eff'], full['reserved_gb'], full['capacity']), (5, 17, 3, 11))
+        self.assertEqual([i['void'] for i in full['invites']], [False, False])
+        with mock.patch.object(web, 'online_all') as online, mock.patch.object(db, 'invites') as codes, \
+                mock.patch.object(db, 'requests') as requests, mock.patch.object(db, 'user_traffic') as history, \
+                mock.patch.object(db, 'member_live_invites') as live, mock.patch.object(db, 'user_names_for') as names, \
+                mock.patch.object(subscription, 'import_links') as links, mock.patch.object(web.prefs, 'view') as routing:
+            st, poll = self.j('GET', self.me + '?part=client')
+        self.assertEqual(st, 200)
+        for query in (online, codes, requests, history, live, names, links, routing):
+            query.assert_not_called()
+        keys = ('name enabled disabled_reason used_up used_down quota_gb quota_eff expire_at expire_day '
+                'expire_after_days next_reset_day throttled limit_mbps ai client features nodes config_version '
+                'feedback_unread feedback_replies').split()
+        self.assertEqual(poll, {k: full[k] for k in keys})
+        self.assertTrue({'history', 'online', 'invites', 'import', 'routing', 'sub_url'}.issubset(full))
+        self.assertEqual(set(self.j('GET', self.me + '?part=unknown')[1]), set(full))
+        db.update_user(self.uid, quota_gb=6)
+        after = self.j('GET', self.me)[1]
+        self.assertEqual({i['quota_gb']: i['void'] for i in after['invites']}, {1: False, 2: True})
+
+    def test_client_poll_keeps_zero_quota_distinct_from_unlimited_and_omits_disabled_features(self):
+        db.add_user('guest', 20, invited_by=self.uid, invite_deduct=20)
+        db.update_user(self.uid, enabled=0, disabled_reason='quota')
+        path = self.me + '?part=client'
+        st, poll = self.j('GET', path)
+        self.assertEqual(st, 200)
+        self.assertEqual((poll['enabled'], poll['disabled_reason'], poll['quota_gb'], poll['quota_eff']),
+                         (False, 'quota', 20, 0))
+        self.assertTrue({'nodes', 'feedback_unread', 'feedback_replies'}.isdisjoint(poll))
+        db.update_user(self.uid, quota_gb=0)
+        db.set_settings(client_node_status=True)
+        with mock.patch.object(db, 'invite_tree') as tree:
+            st, poll = self.j('GET', path)
+        tree.assert_not_called()
+        self.assertEqual((st, poll['nodes'], poll['quota_gb'], poll['quota_eff']), (200, [], 0, 0))
+        self.assertIs(poll['features']['requests'], False)
 
 
 class NodesOverHttps(OverHttps):

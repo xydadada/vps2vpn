@@ -1,6 +1,7 @@
 """SQLite storage: settings, users, sessions, daily traffic, invite codes, quota requests and events."""
 import contextlib
 import copy
+import datetime as dt
 import hashlib
 import json
 import math
@@ -628,15 +629,21 @@ def local_day(now=None):
     return clock.strftime('%Y-%m-%d', time.time() if now is None else now)
 
 
-def user_traffic(uid, days=30):
-    since = local_day(time.time() - days * 86400)
-    return [dict(r) for r in q('SELECT day, up, down FROM traffic WHERE user_id=? AND day>=? ORDER BY day', (uid, since))]
+def _traffic_window(days, today=None):
+    """Inclusive calendar dates in the panel time zone, even across a daylight-saving change."""
+    end = dt.date.fromisoformat(today or local_day())
+    return (end - dt.timedelta(days=days - 1)).isoformat(), end.isoformat()
+
+
+def user_traffic(uid, days=30, *, today=None):
+    return [dict(r) for r in q('SELECT day, up, down FROM traffic WHERE user_id=? AND day BETWEEN ? AND ? '
+                               'ORDER BY day', (uid, *_traffic_window(days, today)))]
 
 
 def traffic_by_user(days=30):
-    since = local_day(time.time() - days * 86400)
     return {r['user_id']: (r['up'], r['down']) for r in
-            q('SELECT user_id, SUM(up) up, SUM(down) down FROM traffic WHERE day>=? GROUP BY user_id', (since,))}
+            q('SELECT user_id, SUM(up) up, SUM(down) down FROM traffic WHERE day BETWEEN ? AND ? '
+               'GROUP BY user_id', _traffic_window(days))}
 
 
 def update_user(uid, **kv):
@@ -838,10 +845,9 @@ def add_traffic_many(deltas, now=None):
             raise OverflowError('daily traffic exceeds SQLite INTEGER range')
 
 
-def traffic_days(days=30):
-    since = local_day(time.time() - days * 86400)
-    return [dict(r) for r in q('SELECT day, SUM(up) up, SUM(down) down FROM traffic WHERE day>=? '
-                                'GROUP BY day ORDER BY day', (since,))]
+def traffic_days(days=30, *, today=None):
+    return [dict(r) for r in q('SELECT day, SUM(up) up, SUM(down) down FROM traffic WHERE day BETWEEN ? AND ? '
+                                'GROUP BY day ORDER BY day', _traffic_window(days, today))]
 
 
 TRAFFIC_KEEP_DAYS = 800     # daily traffic rows kept; the panel's charts ask for at most 400 days

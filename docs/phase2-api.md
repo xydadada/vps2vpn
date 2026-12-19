@@ -21,6 +21,14 @@
 - 写操作只接受 `POST`，请求体是 JSON（`Content-Type: application/json`）。`GET` 用来读。
 - 客户端用的订阅链接都来自主服务器，所以这些接口只在主服务器上用到，子服务器不另做。
 
+### 客户端轮询（#488）
+
+`GET api/me?part=client` 只返回客户端用到的字段。省略参数或传入其他值时，仍返回会员中心使用的完整内容。旧版服务端忽略这个参数，新客户端也能直接读取完整响应。两种响应的同名字段含义相同。
+
+- 账号和流量用 `name`、`enabled`、`disabled_reason`、`used_up`、`used_down`、`quota_gb`、`quota_eff`、`throttled`、`limit_mbps`。只有 `quota_gb` 为 0 才是不限量。
+- 日期用 `expire_at`、`expire_day`、`expire_after_days`、`next_reset_day`。
+- 同时返回 `config_version`、`features`、`ai` 和 `client`。开启对应功能时，另有 `nodes`、`feedback_unread` 和 `feedback_replies`。
+
 ### 自签名证书时的导入链接（2026-12-06 起）
 
 没有受信任证书时订阅链接是 `http://`，订阅内容和 `x-vps2vpn-pin` 都是明文，中间人第一次就能一起换掉。所以给 vps2vpn 客户端的导入链接多带两个参数（`subscription.import_links`，面板、会员中心、明文落地页、`vps2vpn info` 都一样）：

@@ -1303,7 +1303,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 days = max(1, min(400, int(self.query.get('days', 30))))
             except ValueError:
                 days = 30
-            return self.json({'days': db.user_traffic(int(m.group(1)), days), 'today': db.local_day()})
+            today = db.local_day()
+            return self.json({'days': db.user_traffic(int(m.group(1)), days, today=today), 'today': today})
         m = re.fullmatch(r'invites/(\d+)/revoke', api)
         if m:
             return self.refused(lambda: members.revoke_invite(int(m.group(1)))) if method == 'POST' else self.json({'error': 'POST only'}, 405)
@@ -1836,7 +1837,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             days = max(1, min(400, int(self.query.get('days', 30))))
         except ValueError:
             days = 30
-        return self.json({'days': db.traffic_days(days), 'today': db.local_day()})
+        today = db.local_day()
+        return self.json({'days': db.traffic_days(days, today=today), 'today': today})
 
     def api_settings(self, method, s):
         if method != 'POST':
@@ -2459,7 +2461,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not _render_slots.acquire(blocking=False):
                 return self.json({'error': 'busy, try again shortly'}, 503, headers=_BUSY)
             try:
-                return self.json(self.member_view(s, u, by_link))
+                client = method == 'GET' and self.query.get('part') == 'client'
+                return self.json(self.member_view(s, u, client=client))
             finally:
                 _render_slots.release()
         if api == 'qr':
@@ -2779,51 +2782,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                'base': '/s/%s/' % cur['sub_token'], 'replayed': True},
                               **({'login_cleared': True} if hit[2] else {})))
 
-    def member_view(self, s, u, by_link):
+    def member_view(self, s, u, *, client=False):
         base = self.base_url(s)
         sub_url = '%s/s/%s' % (base, u['sub_token'])
         # Installer downloads are only served over TLS (route() requires secure_ok), so never emit http:// here.
         dl_url = 'https://' + sub_url[7:] if sub_url.startswith('http://') else sub_url
-        invs = db.invites(u['id'])[:20] if s['member_invites'] else []
-        need_ids = [u['invited_by']]
-        for inv in invs:
-            need_ids.append(inv.get('inviter'))
-            need_ids += (inv.get('used_by') or '').split(',')      # "3,5": every account that used the code
-        names = db.user_names_for(need_ids)
-        invitees = members.invitee_index(db.invite_tree(u['id']))    # this account's invite chain only
+        now = time.time()
+        invitees = members.invitee_index(db.invite_tree(u['id'])) if u['quota_gb'] or not client else {}
+        shared = members.given_away(u['id'], now=now, index=invitees)
         nxt = clock.next_reset(u['reset_day'])
-        reg = '%s/%s/' % (base, s['member_path'])
-        online = (online_all(s) or {}).get(u['id'])
-        if online:
-            # The member side never sees whole addresses (devices list, feedback): whoever holds the link would
-            # otherwise learn where every other device of the account is, the owner's included.
-            online = dict(online, ips=[feedback.mask_ips(str(ip)) for ip in online.get('ips') or ()])
-        return {
+        view = {
             'name': u['name'], 'enabled': bool(u['enabled']), 'disabled_reason': u['disabled_reason'],
             'used_up': u['used_up'], 'used_down': u['used_down'], 'quota_gb': u['quota_gb'],
-            'extra_gb': members.extra(u), 'expire_after_days': u['expire_after_days'], 'max_ips': u['max_ips'],
-            'quota_eff': members.effective_quota(u, index=invitees),
-            'shared_gb': round(members.given_away(u['id'], index=invitees), 2),
-            'capacity': members.capacity(u) if s['member_invites'] else None,
-            'reserved_gb': round(members.reserved(u['id']), 2) if u['quota_gb'] else 0,   # promised to unused codes
-            'expire_at': u['expire_at'], 'reset_day': u['reset_day'], 'next_reset': nxt, 'created_at': u['created_at'],
+            'quota_eff': members.effective_quota(u, shared=shared),
+            'expire_at': u['expire_at'], 'expire_after_days': u['expire_after_days'],
             'expire_day': clock.date_of(u['expire_at']), 'next_reset_day': clock.date_of(nxt),
-            'invited_by': names.get(u['invited_by'], ''), 'has_login': bool(u['login_hash']),
-            'sub_url': sub_url, 'import': subscription.import_links(sub_url, s['node_name'] or 'vps2vpn',
-                                                                    pin=subscription.link_pin(s, sub_url)),
             # changes whenever this account's subscription would: our app refreshes it at once (logic review O-10)
             'config_version': subscription.config_version(s, u, base),
-            'history': db.user_traffic(u['id'], 30),
-            'today': db.local_day(),
-            'requests': db.requests(u['id'])[:10] if s['member_requests'] else [],
-            'invites': [members.invite_view(i, names, reg) for i in invs],
-            'invitees': [{'name': x['name'], 'quota_gb': x['invite_deduct'], 'active': members.deducting(x)}
-                         for x in invitees.get(u['id'], ())],
-            'online': online,
-            'servers': int(db.allowed_on(u, db.MAIN_SERVER)) + len([x for x in s['servers'] if x.get('info')
-                                                                     and x.get('enabled', True) and db.allowed_on(u, x['id'])]),
-            'speed_mbps': u['speed_mbps'] or 0, 'throttle_mbps': u['throttle_mbps'] or 0, 'throttled': bool(u['throttled']),
-            'limit_mbps': db.limit_mbps(u),
+            'throttled': bool(u['throttled']), 'limit_mbps': db.limit_mbps(u),
             'ai': ai_view(aicheck.latest()),
             'client': client_info(s, dl_url),
             # switches for our own app; an app that finds no key keeps that feature off, so older panels are safe
@@ -2838,9 +2814,46 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # the member's own choices change the names (flags) and the order (TCP first): as in the subscription
             **({'nodes': nodestatus.for_member(subscription.with_prefs(s, u), u) if u['enabled'] else []}
                if nodestatus.on(s) else {}),
-            'routing': prefs.view(s, u),     # None: the admin keeps routing to themselves (#468)
             **({'feedback_unread': feedback.unread(u['id']),
                 'feedback_replies': feedback.unread_replies(u['id'])} if feedback.on(s) else {}),
+        }
+        if client:
+            return view
+
+        invs = db.invites(u['id'])[:20] if s['member_invites'] else []
+        need_ids = [u['invited_by']]
+        for inv in invs:
+            need_ids.append(inv.get('inviter'))
+            need_ids += (inv.get('used_by') or '').split(',')      # "3,5": every account that used the code
+        names = db.user_names_for(need_ids)
+        reserved = members.reserved(u['id'], now) if u['quota_gb'] else 0
+        reg = '%s/%s/' % (base, s['member_path'])
+        online = (online_all(s) or {}).get(u['id'])
+        if online:
+            # The member side never sees whole addresses (devices list, feedback): whoever holds the link would
+            # otherwise learn where every other device of the account is, the owner's included.
+            online = dict(online, ips=[feedback.mask_ips(str(ip)) for ip in online.get('ips') or ()])
+        today = db.local_day(now)
+        return {
+            **view,
+            'extra_gb': members.extra(u), 'max_ips': u['max_ips'],
+            'shared_gb': round(shared, 2), 'reserved_gb': round(reserved, 2),
+            'capacity': members.capacity(u, now, shared=shared, reserved_gb=reserved) if s['member_invites'] else None,
+            'reset_day': u['reset_day'], 'next_reset': nxt, 'created_at': u['created_at'],
+            'invited_by': names.get(u['invited_by'], ''), 'has_login': bool(u['login_hash']),
+            'sub_url': sub_url, 'import': subscription.import_links(sub_url, s['node_name'] or 'vps2vpn',
+                                                                    pin=subscription.link_pin(s, sub_url)),
+            'history': db.user_traffic(u['id'], 30, today=today),
+            'today': today,
+            'requests': db.requests(u['id'])[:10] if s['member_requests'] else [],
+            'invites': [members.invite_view(i, names, reg, now=now, inviter=u, shared=shared) for i in invs],
+            'invitees': [{'name': x['name'], 'quota_gb': x['invite_deduct'], 'active': members.deducting(x, now)}
+                         for x in invitees.get(u['id'], ())],
+            'online': online,
+            'servers': int(db.allowed_on(u, db.MAIN_SERVER)) + len([x for x in s['servers'] if x.get('info')
+                                                                     and x.get('enabled', True) and db.allowed_on(u, x['id'])]),
+            'speed_mbps': u['speed_mbps'] or 0, 'throttle_mbps': u['throttle_mbps'] or 0,
+            'routing': prefs.view(s, u),     # None: the admin keeps routing to themselves (#468)
         }
 
     def api_password(self, method, s):
