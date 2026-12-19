@@ -140,11 +140,9 @@ class InvitesSwitchedOff(tu.Base):
         inviter = db.add_user('host', 100)
         inv = {'kind': 'member', 'inviter': inviter, 'status': 'unused', 'valid_until': time.time() + 3600,
                'uses': 0, 'max_uses': 1, 'quota_gb': 10}
-        with mock.patch.object(members, '_live', return_value=True), \
-                mock.patch.object(members, '_room', return_value=50.0):
-            self.assertFalse(members.void_code(inv))
-            db.set_settings(member_invites=False)
-            self.assertTrue(members.void_code(inv))
+        self.assertFalse(members.void_code(inv))
+        db.set_settings(member_invites=False)
+        self.assertTrue(members.void_code(inv))
 
 
 class TrafficDayZone(tu.Base):

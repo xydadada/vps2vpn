@@ -184,20 +184,25 @@ def reserved(uid, now=None):
                for i in db.member_live_invites(uid, now) if i['kind'] == 'member')
 
 
-def _room(u, now, keep=MIN_KEEP_GB):
-    """GB left for new codes after shares, live reservations, traffic already used and `keep` GB of headroom
-    (the inviter keeps 1 GB usable on top of what they used). Redeeming a code asks _redeem_room instead:
-    spending the kept 1 GB must not void it, nor must another code's reservation."""
+def capacity(u, now=None, *, shared=None, reserved_gb=None):
+    """Largest total GB this member may still share; None for unlimited accounts. The member page already
+    has both deductions. Redeeming a code uses _redeem_room instead: spending the kept 1 GB must not void it."""
     if not u['quota_gb']:
         return None
+    now = time.time() if now is None else now
+    if shared is None:
+        shared = given_away(u['id'], now=now)
+    if reserved_gb is None:
+        reserved_gb = reserved(u['id'], now)
     used_gb = (u.get('used_up', 0) + u.get('used_down', 0)) / (1 << 30)
     # This period's top-up (approved requests) is used first: what it covers takes nothing from the room.
     # The top-up itself is never room to share: it ends at the next reset, a share would outlive it.
     used_from_base = max(0.0, used_gb - extra(u))
-    return u['quota_gb'] - given_away(u['id'], None, now) - reserved(u['id'], now) - used_from_base - keep
+    room = u['quota_gb'] - shared - reserved_gb - used_from_base - MIN_KEEP_GB
+    return max(0.0, round(room, 3))
 
 
-def _redeem_room(inviter, grant, now):
+def _redeem_room(inviter, grant, now, *, shared=None):
     """GB the inviter has left after handing `grant` GB to one more account, or None when it cannot share at all
     (unlimited). Counts what it already shares and what it used, not its other unused codes: a code redeemed first
     is honoured while the quota still holds it, and the codes left over are the ones that cannot be (#373).
@@ -206,13 +211,9 @@ def _redeem_room(inviter, grant, now):
         return None
     used_gb = (inviter.get('used_up', 0) + inviter.get('used_down', 0)) / (1 << 30)
     used_from_base = max(0.0, used_gb - extra(inviter))
-    return inviter['quota_gb'] - given_away(inviter['id'], None, now) - used_from_base - grant
-
-
-def capacity(u, now=None):
-    """Largest total GB this member may still share; None = not allowed (unlimited account)."""
-    room = _room(u, time.time() if now is None else now)
-    return None if room is None else max(0.0, round(room, 3))
+    if shared is None:
+        shared = given_away(inviter['id'], now=now)
+    return inviter['quota_gb'] - shared - used_from_base - grant
 
 
 def _inherited(child, fields, after_days, new_reset_day, label):
@@ -493,7 +494,7 @@ def register_and_session(code, name, password, now=None):
     return _register(code, name, password, now=now, make_session=True)
 
 
-def void_code(inv, now=None):
+def void_code(inv, now=None, *, inviter=None, shared=None):
     """A usable member code that would be refused now: the inviter has no room left to honour it, or is
     unlimited now (an unlimited account cannot share quota)."""
     now = time.time() if now is None else now
@@ -501,16 +502,17 @@ def void_code(inv, now=None):
         return False
     if not db.settings().get('member_invites', True):
         return True
-    inviter = db.user(inv['inviter'])
+    if inviter is None or inviter['id'] != inv['inviter']:
+        inviter, shared = db.user(inv['inviter']), None
     if not inviter or not _can_honour(inviter, now):
         return True
-    room = _redeem_room(inviter, inv['quota_gb'], now)
+    room = _redeem_room(inviter, inv['quota_gb'], now, shared=shared)
     # The same test as _register: an inviter made unlimited since cannot carve a share, so the code is refused.
     return room is None or room < -1e-9
 
 
-def invite_view(inv, names, register_url=''):
-    now = time.time()
+def invite_view(inv, names, register_url='', *, now=None, inviter=None, shared=None):
+    now = time.time() if now is None else now
     status = 'expired' if inv['status'] == 'unused' and inv['valid_until'] <= now else inv['status']
     used = [int(x) for x in inv['used_by'].split(',') if x]
     return {'id': inv['id'], 'code': inv['code'], 'kind': inv['kind'], 'status': status, 'quota_gb': inv['quota_gb'],
@@ -520,7 +522,7 @@ def invite_view(inv, names, register_url=''):
             'created_at': inv['created_at'], 'note': inv['note'], 'servers': db.server_list(inv),
             'speed_mbps': inv['speed_mbps'] or 0, 'throttle_mbps': inv['throttle_mbps'] or 0,
             'register_url': register_url + '#register=' + inv['code'] if register_url else '',
-            'void': void_code(inv, now)}
+            'void': void_code(inv, now, inviter=inviter, shared=shared)}
 
 
 @_write
