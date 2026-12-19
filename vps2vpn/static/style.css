@@ -360,6 +360,10 @@ details.more>div{margin-top:10px;color:var(--muted);font-size:12.5px;line-height
 .login-card .row{display:flex;gap:8px}.login-card .row .btn{margin-top:8px}
 .login-card details.more{margin:6px 0 10px}.login-card details.more>div{display:flex;flex-direction:column;gap:12px;color:var(--text)}
 .stack{display:flex;flex-direction:column;gap:12px}
+.stack.quick-settings{gap:8px;padding:12px 14px;background:var(--panel-2);border-radius:14px}
+body:has(.save-bar) #toasts{margin-bottom:78px}
+.quick-settings .check{align-items:center;min-height:36px}
+@media (pointer:coarse),(max-width:860px){.quick-settings .check{min-height:44px}}
 .qr{display:block;width:220px;max-width:100%;margin:4px auto 10px;border-radius:12px;background:#fff;padding:8px}
 .log{font:12px/1.6 var(--mono);white-space:pre-wrap;max-height:300px;overflow:auto;background:var(--panel-2);border:1px solid var(--line);padding:12px;border-radius:12px;color:var(--text-2)}
 .svc{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:center;padding:11px 0;border-bottom:1px dashed var(--line)}
