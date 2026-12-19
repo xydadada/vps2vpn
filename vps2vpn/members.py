@@ -59,6 +59,10 @@ class Refused(ValueError):
     """A rule said no; the message is shown to the person."""
 
 
+class UnlimitedPlan(Refused):
+    """The account became unlimited while a top-up request was pending."""
+
+
 class StaleAuthorization(Refused):
     """The request lost its authority before its write could be committed."""
 
@@ -556,7 +560,8 @@ def decide(rid, approve, add_gb=None, answer=''):
         gb = r['add_gb'] if explicit_gb is None else explicit_gb
         # Use the same instant for the credit and its receipt, even across a monthly reset.
         now = int(time.time())
-        top_up(u, gb, now=now)
+        if not top_up(u, gb, now=now):
+            raise UnlimitedPlan('This account now has unlimited data. Decline the request or set a quota and try again.')
         db.decide_request(rid, 'approved', answer, gb, now=now)
 
 

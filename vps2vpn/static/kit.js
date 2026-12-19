@@ -85,6 +85,7 @@ const ERR_ZH=[
  [/^download link must start with/,'下载链接必须以 http:// 或 https:// 开头'],[/^masquerade must be/,'伪装地址必须是公开的 https:// 链接'],
  [/^cannot reach api\.telegram\.org/,'无法连接 api.telegram.org，请检查服务器网络'],
  [/^you already have a request waiting/,'你已经有一个申请在等批准了，请等管理员处理'],[/^no pending request/,'这条申请已经处理过了'],
+ [/^This account now has unlimited data/,'这个账号已改为不限量。可拒绝申请，或设置流量上限后重试。'],
  [/^the account no longer exists/,'这个账号已经不存在'],[/^current password is wrong/,'当前密码不对'],
  [/^wrong (user)?name or password/,'用户名或密码错误'],[/^too many attempts/,'尝试太多次了，请 10 分钟后再试'],
  [/^not a vps2vpn join code/,'这不是 vps2vpn 的加入码'],[/^the join code is damaged/,'加入码不完整，请重新复制'],

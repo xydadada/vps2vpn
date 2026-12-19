@@ -2114,6 +2114,29 @@ class MemberWeb(tu.Base):
 
     req = tu.Web.req
 
+    def test_approval_after_plan_becomes_unlimited_can_be_retried(self):
+        self.req('POST', '/adm/api/login', {'username': 'admin', 'password': 'adminpassword'})
+        uid = db.add_user('member', 10)
+        rid = members.request_more(uid, 3, 'extra')
+        path = '/adm/api/requests/%d/approve' % rid
+        before = db.request_by_id(rid)
+        db.update_user(uid, quota_gb=0)
+        with mock.patch.object(jobs, 'forget_quota_alerts') as forget, mock.patch.object(web, 'apply_async') as apply:
+            st, body, _ = self.req('POST', path, {'add_gb': 2.5, 'answer': 'approved'})
+            self.assertEqual(st, 400, body)
+            self.assertIn('unlimited', json.loads(body)['error'])
+            self.assertEqual(db.request_by_id(rid), before)
+            self.assertEqual(db.user(uid)['extra_gb'], 0)
+            forget.assert_not_called()
+            apply.assert_not_called()
+        db.update_user(uid, quota_gb=10)
+        st, body, _ = self.req('POST', path, {'add_gb': 2.5})
+        self.assertEqual(st, 200, body)
+        row = db.request_by_id(rid)
+        self.assertEqual((row['status'], row['asked_gb'], row['add_gb']), ('approved', 3, 2.5))
+        self.assertEqual(self.req('POST', path, {})[0], 400)
+        self.assertEqual(db.user(uid)['extra_gb'], 2.5)
+
     def test_register_login_and_self_service(self):
         st, body, _ = self.req('GET', '/mem/')
         self.assertIn(b'<base href="/mem/">', body)
