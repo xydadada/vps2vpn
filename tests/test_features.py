@@ -819,14 +819,14 @@ class MissedMonthlyReset(tu.Base):
         u = mk('blocked', 10, reset_day=15)
         db.update_user(u['id'], last_reset='2026-04')
         self.born(u, self.at(2026, 1, 1))
-        db.add_traffic(u['id'], 0, 11 * GIB)
+        db.add_traffic(u['id'], 0, 11 * GIB, now=self.at(2026, 5, 14, 11))
         jobs.enforce(self.at(2026, 5, 14, 12))
         self.assertEqual(db.user(u['id'])['disabled_reason'], 'quota')
         # down from May 14 to June 2: the May 15 period has begun, so June 2 resets and switches it back on
         jobs.enforce(self.at(2026, 6, 2, 9))
         got = db.user(u['id'])
         self.assertEqual((got['used_up'], got['used_down'], got['last_reset'], got['enabled']), (0, 0, '2026-05', 1))
-        db.add_traffic(u['id'], 0, GIB)
+        db.add_traffic(u['id'], 0, GIB, now=self.at(2026, 6, 10))
         jobs.enforce(self.at(2026, 6, 10))            # once: not again within the same period
         self.assertEqual(db.user(u['id'])['used_down'], GIB)
         jobs.enforce(self.at(2026, 6, 15, 1))         # and the next reset day as usual
@@ -839,7 +839,7 @@ class MissedMonthlyReset(tu.Base):
     def test_an_account_created_after_the_boundary_keeps_its_traffic(self):
         u = mk('newbie', 10, reset_day=15)
         self.born(u, self.at(2026, 5, 20, 8))
-        db.add_traffic(u['id'], 3, 4)
+        db.add_traffic(u['id'], 3, 4, now=self.at(2026, 5, 20, 8))
         jobs.enforce(self.at(2026, 5, 20, 9))
         got = db.user(u['id'])
         self.assertEqual((got['used_up'], got['used_down'], got['last_reset']), (3, 4, '2026-05'))
@@ -849,7 +849,7 @@ class MissedMonthlyReset(tu.Base):
     def test_created_before_its_first_reset_day(self):
         u = mk('early', 10, reset_day=15)
         self.born(u, self.at(2026, 5, 3))
-        db.add_traffic(u['id'], 0, 9)
+        db.add_traffic(u['id'], 0, 9, now=self.at(2026, 5, 3))
         jobs.enforce(self.at(2026, 5, 3, 1))
         self.assertEqual((db.user(u['id'])['used_down'], db.user(u['id'])['last_reset']), (9, '2026-04'))
         jobs.enforce(self.at(2026, 5, 15, 1))
@@ -867,6 +867,63 @@ class MissedMonthlyReset(tu.Base):
         u['last_reset'] = '2026-02'
         self.assertFalse(jobs.monthly_reset(u, self.at(2026, 3, 30))[0])
         self.assertTrue(jobs.monthly_reset(u, self.at(2026, 3, 31))[0])
+
+    def test_first_batch_after_midnight_is_in_both_usage_and_history(self):
+        midnight = self.at(2026, 2, 28)
+        uid = mk('turnover', 10, reset_day=31, last_reset='2026-01', extra_gb=3)['id']
+        db.add_traffic(uid, 100, 200, now=midnight - 1)
+        db.add_traffic_many([(uid, 2, 3), (uid, 4, 5)], now=midnight)
+        jobs.enforce(midnight + 1)
+        u = db.user(uid)
+        self.assertEqual((u['used_up'], u['used_down'], u['last_reset'], u['extra_gb']), (6, 8, '2026-02', 0))
+        rows = db.q('SELECT day, up, down FROM traffic WHERE user_id=? ORDER BY day', (uid,))
+        self.assertEqual([tuple(r) for r in rows], [('2026-02-27', 100, 200), ('2026-02-28', 6, 8)])
+
+    def test_approval_before_the_first_enforcement_survives_the_reset(self):
+        uid = mk('approved', 10, reset_day=1, last_reset='2026-12', extra_gb=4,
+                 used_down=15 * GIB, enabled=0, disabled_reason='quota')['id']
+        rid = members.request_more(uid, 8, '')
+        now = self.at(2027, 1, 1)
+        with mock.patch('time.time', return_value=now):
+            members.decide(rid, True, add_gb=2.5)
+        jobs.enforce(now + 1)
+        u = db.user(uid)
+        self.assertEqual((u['used_down'], u['extra_gb'], u['last_reset'], u['enabled']), (0, 2.5, '2027-01', 1))
+        self.assertEqual(db.request_by_id(rid)['add_gb'], 2.5)
+        db.add_traffic(uid, 1, 2, now=now + 2)
+        jobs.enforce(now + 3)
+        self.assertEqual((db.user(uid)['used_down'], db.user(uid)['extra_gb']), (2, 2.5))
+        jobs.enforce(self.at(2027, 2, 1))
+        self.assertEqual((db.user(uid)['used_down'], db.user(uid)['extra_gb']), (0, 0))
+
+    def test_remote_and_non_reset_counters_are_cumulative(self):
+        remote = mk('managed', 10, reset_day=1, remote_id=9, last_reset='2026-01', used_down=123)
+        forever = mk('total', 10, reset_day=0, extra_gb=3, used_down=456)
+        now = self.at(2026, 3, 1)
+        db.add_traffic_many([(remote['id'], 0, 7), (forever['id'], 0, 7)], now=now)
+        jobs.enforce(now + 1)
+        self.assertEqual(db.user(remote['id'])['used_down'], 130)
+        self.assertEqual(db.user(forever['id'])['used_down'], 463)
+        self.assertEqual(db.user(forever['id'])['extra_gb'], 3)
+
+    def test_failed_batch_rolls_back_the_reset_too(self):
+        uid = mk('rollback', 10, reset_day=1, used_down=1024, extra_gb=3, last_reset='2026-01')['id']
+        other = mk('overflow', 10, used_up=db.MAX_SQLITE_INT)['id']
+        with self.assertRaises(OverflowError):
+            db.add_traffic_many([(uid, 1, 1), (other, 1, 1)], now=self.at(2026, 2, 1))
+        u = db.user(uid)
+        self.assertEqual((u['used_down'], u['extra_gb'], u['last_reset']), (1024, 3, '2026-01'))
+        self.assertEqual(db.q('SELECT * FROM traffic WHERE user_id=?', (uid,)), [])
+
+    def test_large_batch_shares_one_calendar_across_chunks(self):
+        with db.transaction():
+            ids = [db.add_user('batch-%d' % i, reset_day=15) for i in range(501)]
+            db.x("UPDATE users SET last_reset='2026-01', used_up=100")
+        with mock.patch.object(self.clock, 'period_start', wraps=self.clock.period_start) as start:
+            db.add_traffic_many(((uid, 5, 10) for uid in ids), now=self.at(2026, 2, 15))
+        self.assertEqual(start.call_count, 1)
+        rows = db.q("SELECT id FROM users WHERE last_reset='2026-02' AND used_up=5 AND used_down=10")
+        self.assertEqual({row['id'] for row in rows}, set(ids))
 
 
 class Abuse(tu.Base):

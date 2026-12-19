@@ -795,14 +795,28 @@ def delete_user(uid):
 MAX_SQLITE_INT = (1 << 63) - 1
 
 
+def advance_period(u, now, cache=None):
+    """Bring a local account and its in-transaction snapshot up to date. True if its counters were reset."""
+    from . import clock
+    if u['remote_id']:  # managed counters must stay cumulative for the main server
+        return False
+    action, period = clock.reset_action(u, now, _cache=cache)
+    if not action:
+        return False
+    changes = {'last_reset': period}
+    if action == 'reset':
+        changes.update(used_up=0, used_down=0, extra_gb=0)
+    update_user(u['id'], **changes)
+    u.update(changes)
+    return action == 'reset'
+
+
 def add_traffic(uid, up, down, now=None):
     add_traffic_many([(uid, up, down)], now)
 
 
 def add_traffic_many(deltas, now=None):
     """Bill non-negative byte deltas atomically without overflowing SQLite INTEGER."""
-    ts = now or time.time()
-    day = local_day(ts)
     deltas = list(deltas)
     if not deltas:
         return
@@ -811,10 +825,20 @@ def add_traffic_many(deltas, now=None):
            for _, up, down in deltas):
         raise ValueError('invalid traffic delta')
     with transaction() as c:
-        # A user may have been deleted while core counters were being read.
-        # Ignore their stale deltas rather than losing other users' usage.
-        deltas = [(uid, up, down) for uid, up, down in deltas
-                  if c.execute('SELECT 1 FROM users WHERE id=?', (uid,)).fetchone()]
+        ts = time.time() if now is None else now
+        day = local_day(ts)
+        # Collection can precede enforcement after midnight. Roll over before the first credit, using
+        # the same instant as the daily history. Ignore users deleted while counters were being read.
+        existing, cache = set(), {}
+        ids = list(dict.fromkeys(d[0] for d in deltas))
+        for n in range(0, len(ids), 500):  # stay under SQLite's bind parameter limit
+            part = ids[n:n + 500]
+            query = 'SELECT id, reset_day, last_reset, created_at, remote_id FROM users WHERE id IN (%s)'
+            for row in c.execute(query % ','.join('?' * len(part)), part).fetchall():
+                existing.add(row['id'])
+                if row['reset_day']:
+                    advance_period(dict(row), ts, cache)
+        deltas = [d for d in deltas if d[0] in existing]
         if not deltas:
             return
         # SQLite promotes overflowing INTEGER addition to REAL. The bounded
@@ -1023,11 +1047,12 @@ def add_request(user_id, add_gb, reason):
              (user_id, float(add_gb), reason, int(time.time())))
 
 
-def decide_request(rid, status, answer='', add_gb=None):
+def decide_request(rid, status, answer='', add_gb=None, *, now=None):
     # An approval for a different amount keeps what was asked in asked_gb, so the member can see why it differs.
+    decided_at = int(time.time() if now is None else now)
     x('UPDATE requests SET status=?, answer=?, decided_at=?%s WHERE id=?'
       % (', asked_gb=CASE WHEN add_gb<>? THEN add_gb ELSE 0 END, add_gb=?' if add_gb is not None else ''),
-      [status, answer, int(time.time())] + ([float(add_gb), float(add_gb)] if add_gb is not None else []) + [rid])
+      [status, answer, decided_at] + ([float(add_gb), float(add_gb)] if add_gb is not None else []) + [rid])
 
 
 def add_event(kind, user_id=0, detail=''):
