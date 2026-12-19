@@ -2041,7 +2041,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         reset_ids.append(uid)          # more quota: running out again is told again
                 elif action == 'add_extra':
                     # this period only, like an approved request: what the owner gives without being asked
-                    if members.top_up(u, value):
+                    if members.top_up(u, value, now):
                         reset_ids.append(uid)          # more quota: running out again is told again
                 elif action == 'set_quota':
                     db.update_user(uid, quota_gb=value)
@@ -2050,6 +2050,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     ded = members.deduct_after_quota(u, value)
                     if ded is not None:
                         db.update_user(uid, invite_deduct=ded)
+            if action == 'add_extra' and reset_ids:
+                # The batch becomes visible together. If it crossed local midnight, carry just this
+                # grant into each newly due period, leaving other accounts' accumulated extras alone.
+                finished = time.time()
+                if clock.date_of(finished) != clock.date_of(now):
+                    cache = {}
+                    for uid in reset_ids:
+                        u = db.user(uid)
+                        if u['reset_day'] and db.advance_period(u, finished, cache):
+                            db.update_user(uid, extra_gb=value)
         # Alert receipts include an in-memory cache: change them only after commit.
         for uid in reset_ids:
             jobs.forget_quota_alerts(uid)
