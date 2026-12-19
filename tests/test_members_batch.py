@@ -5,7 +5,7 @@ import unittest
 from unittest import mock
 
 from tests import test_unit as tu
-from vps2vpn import db, devices, members, secure
+from vps2vpn import clock, db, devices, jobs, members, secure, web
 
 
 def mk(name, quota=0, **kv):
@@ -111,6 +111,84 @@ class DeleteReparent(tu.Base):
         c = mk('fu-c', 10, invited_by=b, invite_deduct=10, expire_after_days=7)['id']
         db.delete_user(b)
         self.assertEqual(self.life(c), (a, 0, 30, 0))
+
+
+class BulkPeriod(tu.Base):
+    def setUp(self):
+        super().setUp()
+        db.set_settings(time_zone='UTC+8')
+        clock.forget()
+        self.addCleanup(clock.forget)
+        self.midnight = clock.midnight(2027, 2, 28)  # also the reset day for a 31st plan
+        self.first = mk('first', 10, reset_day=31, last_reset='2027-01', extra_gb=4, used_down=123)['id']
+        self.second = mk('second', 10, reset_day=31, last_reset='2027-01', extra_gb=2, used_down=456)['id']
+        self.later = mk('later', 10, reset_day=1, last_reset='2027-02', extra_gb=5, used_down=789)['id']
+        self.total = mk('total', 10, extra_gb=1)['id']
+        self.ids = [self.first, self.second, self.later, self.total]
+
+    def across_midnight(self):
+        handler = mock.Mock()
+        handler.body_json.return_value = {'action': 'add_extra', 'ids': self.ids + [self.first], 'value': 3}
+        handler.json.side_effect = lambda result: result
+        top_up = members.top_up
+
+        def credit(*args, **kwargs):
+            result = top_up(*args, **kwargs)
+            now.return_value = self.midnight + .01
+            return result
+
+        with mock.patch('time.time', return_value=self.midnight - .01) as now, \
+                mock.patch.object(members, 'top_up', credit), mock.patch.object(web, 'apply_async'), \
+                mock.patch.object(jobs.cores, 'can_slow_here', return_value=False):
+            return web.Handler.api_users_bulk(handler, 'POST', db.settings())
+
+    def test_only_credits_crossing_a_reset_move_to_the_new_period(self):
+        result = self.across_midnight()
+        self.assertEqual(result['done'], 4)
+        jobs.enforce(self.midnight + 1)
+        rows = [db.user(uid) for uid in self.ids]
+        self.assertEqual([u['extra_gb'] for u in rows], [3, 3, 8, 4])
+        self.assertEqual([u['used_down'] for u in rows], [0, 0, 789, 0])
+        self.assertEqual([u['last_reset'] for u in rows[:3]], ['2027-02'] * 3)
+        jobs.enforce(clock.midnight(2027, 3, 1))
+        self.assertEqual([db.user(uid)['extra_gb'] for uid in self.ids], [3, 3, 0, 4])
+
+    def test_failed_rollover_rolls_back_the_whole_batch(self):
+        before = db.users()
+        advance = db.advance_period
+
+        def fail_after_reset(u, now, *args, **kwargs):
+            if advance(u, now, *args, **kwargs):
+                raise RuntimeError('reset failed')
+            return False
+
+        with mock.patch.object(db, 'advance_period', fail_after_reset), \
+                mock.patch.object(jobs, 'forget_quota_alerts') as forget:
+            with self.assertRaisesRegex(RuntimeError, 'reset failed'):
+                self.across_midnight()
+            forget.assert_not_called()
+        self.assertEqual(db.users(), before)
+
+    def test_approval_uses_the_period_recorded_on_the_request(self):
+        rid = db.add_request(self.first, 8, '')
+        credit = members.top_up
+
+        def cross_midnight(*args, **kwargs):
+            result = credit(*args, **kwargs)
+            now.return_value = self.midnight + .01
+            return result
+
+        with mock.patch('time.time', return_value=self.midnight - .01) as now, \
+                mock.patch.object(members, 'top_up', cross_midnight):
+            members.decide(rid, True, add_gb=3)
+        req = db.request_by_id(rid)
+        self.assertEqual((req['status'], req['add_gb']), ('approved', 3))
+        user = db.user(self.first)
+        period = jobs.period_of(req['decided_at'], user['reset_day'])[:7]
+        self.assertEqual(user['last_reset'], period)
+        self.assertEqual(user['extra_gb'], 7 if period == '2027-01' else 3)
+        jobs.enforce(self.midnight + 1)
+        self.assertEqual(db.user(self.first)['extra_gb'], 0 if period == '2027-01' else 3)
 
 
 class _Web(tu.Web):

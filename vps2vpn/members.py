@@ -558,18 +558,20 @@ def decide(rid, approve, add_gb=None, answer=''):
             db.decide_request(rid, 'rejected', answer)
             return
         gb = r['add_gb'] if explicit_gb is None else explicit_gb
-        if not top_up(u, gb):
+        # Use the same instant for the credit and its receipt, even across a monthly reset.
+        now = int(time.time())
+        if not top_up(u, gb, now=now):
             raise UnlimitedPlan('This account now has unlimited data. Decline the request or set a quota and try again.')
-        db.decide_request(rid, 'approved', answer, gb)
+        db.decide_request(rid, 'approved', answer, gb, now=now)
 
 
-def top_up(u, gb):
+def top_up(u, gb, now=None):
     """`gb` more for the current period ("exams this month"), dropped at the account's next traffic reset. Raising
     the plan itself is the owner's edit. An approved request and the owner's own "Add data" both come here.
     Call it inside a transaction; returns True when the account had a quota to add to (unlimited stays so)."""
     if not u['quota_gb']:
         return False
-    now = time.time()
+    now = time.time() if now is None else now
     if u['reset_day']:
         db.advance_period(u, now)
     db.update_user(u['id'], extra_gb=extra(u) + gb)

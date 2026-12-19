@@ -1047,11 +1047,12 @@ def add_request(user_id, add_gb, reason):
              (user_id, float(add_gb), reason, int(time.time())))
 
 
-def decide_request(rid, status, answer='', add_gb=None):
+def decide_request(rid, status, answer='', add_gb=None, *, now=None):
     # An approval for a different amount keeps what was asked in asked_gb, so the member can see why it differs.
+    decided_at = int(time.time() if now is None else now)
     x('UPDATE requests SET status=?, answer=?, decided_at=?%s WHERE id=?'
       % (', asked_gb=CASE WHEN add_gb<>? THEN add_gb ELSE 0 END, add_gb=?' if add_gb is not None else ''),
-      [status, answer, int(time.time())] + ([float(add_gb), float(add_gb)] if add_gb is not None else []) + [rid])
+      [status, answer, decided_at] + ([float(add_gb), float(add_gb)] if add_gb is not None else []) + [rid])
 
 
 def add_event(kind, user_id=0, detail=''):
