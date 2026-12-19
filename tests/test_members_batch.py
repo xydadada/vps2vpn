@@ -145,6 +145,7 @@ class BulkPeriod(tu.Base):
     def test_only_credits_crossing_a_reset_move_to_the_new_period(self):
         result = self.across_midnight()
         self.assertEqual(result['done'], 4)
+        self.assertEqual((result['applied'], result['skipped']), (4, 0))
         jobs.enforce(self.midnight + 1)
         rows = [db.user(uid) for uid in self.ids]
         self.assertEqual([u['extra_gb'] for u in rows], [3, 3, 8, 4])
