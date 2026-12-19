@@ -25,7 +25,7 @@ class PublicNodeAddresses(unittest.TestCase):
             with self.subTest(address=address), mock.patch.object(
                     cluster.socket, 'getaddrinfo', return_value=answer):
                 with self.assertRaisesRegex(cluster.SyncError, 'non-public'):
-                    cluster._resolve_public_node_targets('node.example', 443)
+                    cluster._resolve_public_node_targets('node.example', 443, cluster.netio.Deadline(5))
 
 
 if __name__ == '__main__':
