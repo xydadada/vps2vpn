@@ -353,7 +353,7 @@ def _client_asset(name):
     modern = CLIENT_FILE_RELEASE.fullmatch(name)
     if modern:
         line, version, platform, arch, form, ext = modern.groups()
-        # The member API exposes one download per OS. Prefer common builds
+        # The updater consumes one download per OS. Prefer common builds
         # and a Windows installer when several architectures/forms coexist.
         ranks = {
             'windows': ('amd64', 'arm64', 'universal', 'armv7'),
@@ -377,7 +377,8 @@ def _copy_client_files(v):
     if v is None:
         return None
     return {'version': v['version'], 'files': dict(v['files']),
-            'versions': dict(v['versions']), 'unsigned': list(v['unsigned'])}
+            'versions': dict(v['versions']), 'unsigned': list(v['unsigned']),
+            'android_apks': dict(v['android_apks'])}
 
 
 def client_files():
@@ -392,12 +393,20 @@ def client_files():
         cached = _client_files_cache.get('entry')
         if cached is not None and cached[0] == stamp:
             return _copy_client_files(cached[1])
-    best = {}
+    best, apks = {}, {}
     for name in regular:
         asset = _client_asset(name)
         if not asset:
             continue
         version, platform, preference = asset
+        # A browser cannot tell which Android ABIs the device supports. Keep same-release
+        # alternatives for the member page without changing the updater's preferred file.
+        if platform == 'android':
+            match = re.search(r'-android-(arm64|armv7|amd64|universal)\.apk$', name)
+            if match:
+                key = (version, match.group(1))
+                if key not in apks or preference > apks[key][0]:
+                    apks[key] = (preference, name)
         current = best.get(platform)
         if current is None or (_ver(version), preference) > (_ver(current[0]), current[1]):
             best[platform] = (version, preference, name)
@@ -407,9 +416,11 @@ def client_files():
         versions = {platform: entry[0] for platform, entry in best.items()}
         v = max(versions.values(), key=_ver)
         files = {platform: entry[2] for platform, entry in best.items()}
+        choices = {arch: entry[1] for (version, arch), entry in apks.items() if version == versions.get('android')}
         # The app refuses an installer without its signature (<installer>.sig from the same GitHub release).
-        unsigned = sorted(n for n in files.values() if (n + '.sig') not in regular)
-        out = {'version': v, 'files': files, 'versions': versions, 'unsigned': unsigned}
+        offered = set(files.values()) | set(choices.values())
+        unsigned = sorted(n for n in offered if (n + '.sig') not in regular)
+        out = {'version': v, 'files': files, 'versions': versions, 'unsigned': unsigned, 'android_apks': choices}
     with _client_files_lock:
         _client_files_cache['entry'] = (stamp, out)
     return _copy_client_files(out)
@@ -438,7 +449,10 @@ def client_info(s, link):
     url = (s['client_url'] if link_ok else '') or files.get('windows') or next(iter(files.values()), '')
     if not version or not url:
         return None
-    return {'version': version, 'url': url, 'notes': s['client_notes'], 'files': files, 'versions': versions}
+    info = {'version': version, 'url': url, 'notes': s['client_notes'], 'files': files, 'versions': versions}
+    if 'android' in files and found.get('android_apks'):
+        info['android_apks'] = {arch: '%s/download/%s' % (link, name) for arch, name in found['android_apks'].items()}
+    return info
 
 
 _apply_retry = [0]          # seconds until the next retry after a failed apply (0 = last apply worked)
@@ -3482,6 +3496,8 @@ LANDING = {
         'title': '我的订阅', 'used': '已用', 'of': '共', 'unlimited': '不限量', 'expires': '到期', 'never': '永不过期',
         'disabled': '此订阅已停用（流量用完、已到期或被管理员关闭）', 'step1': '第 1 步：装一个 App',
         'step2': '第 2 步：一键导入', 'copy': '复制订阅链接', 'copied': '已复制', 'scan': '手机扫码导入',
+        'manual': '未能复制，请长按或选中下方链接，手动复制。', 'other_device': '在另一台设备上扫码', 'more_apps': '其他客户端',
+        'chat': '请在浏览器中打开此页，或复制订阅链接到 App 中导入。',
         'apps': [('Windows', 'vps2vpn 客户端（免费，推荐），或 Clash Verge Rev、FlClash'), ('macOS', 'Clash Verge Rev 或 FlClash（免费）'),
                  ('Android', 'FlClash 或 Hiddify（免费）'),
                  ('iPhone / iPad', 'Shadowrocket（小火箭）或 Stash（都要付费），免费的用 Karing')],
@@ -3492,6 +3508,8 @@ LANDING = {
         'never': 'never', 'disabled': 'This subscription is paused (quota used up, expired or turned off).',
         'step1': 'Step 1: install an app', 'step2': 'Step 2: import with one tap', 'copy': 'Copy link',
         'copied': 'Copied', 'scan': 'Scan with your phone',
+        'manual': 'Could not copy. Select the link below and copy it manually.', 'other_device': 'Scan on another device', 'more_apps': 'Other apps',
+        'chat': 'Open this page in your browser, or copy the subscription link into your app.',
         'apps': [('Windows', 'the vps2vpn app (free, recommended), or Clash Verge Rev / FlClash'), ('macOS', 'Clash Verge Rev or FlClash (free)'),
                  ('Android', 'FlClash or Hiddify (free)'),
                  ('iPhone / iPad', 'Shadowrocket or Stash (both paid), or Karing (free)')],
@@ -3532,20 +3550,54 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:0 0 10px}.mute{color:v
 .bar i{display:block;height:100%%;background:var(--acc)}.btn{display:block;text-align:center;padding:12px;border-radius:10px;background:var(--acc);color:#fff;text-decoration:none;margin:8px 0;font-weight:600}
 button{width:100%%;padding:12px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--fg);font:inherit;cursor:pointer}
 .qr{display:block;margin:8px auto;width:220px;max-width:100%%;border-radius:8px}.warn{background:#fee4e2;color:#912018;padding:10px;border-radius:8px}
-ul{padding-left:18px;margin:0}code{word-break:break-all;font-size:12px;color:var(--mute)}</style></head><body><main>
+summary{cursor:pointer;font-weight:600;min-height:44px;line-height:44px}main{overflow-wrap:anywhere}ul{padding-left:18px;margin:0}code{word-break:break-all;font-size:12px;color:var(--mute)}</style></head><body><main>
 <h1>%(name)s</h1><div class="mute">%(node)s</div>%(warn)s
 <div class="card"><div>%(used_l)s %(used)s %(of)s %(quota)s</div><div class="bar"><i style="width:%(pct)d%%"></i></div>
 <div class="mute">%(exp_l)s：%(exp)s</div></div>
-<div class="card"><h2>%(step1)s</h2><ul>%(apps)s</ul></div>
-<div class="card"><h2>%(step2)s</h2>%(buttons)s
-<button id="cp">%(copy)s</button><p><code id="u">%(sub)s</code></p></div>
-<div class="card"><h2>%(scan)s</h2><img class="qr" alt="QR" src="%(qr)s"></div>
+<details class="card" id="apps" open><summary>%(step1)s</summary><ul>%(apps)s</ul></details>
+<div class="card"><h2>%(step2)s</h2><p id="chat" hidden>%(chat)s</p><div id="links">%(buttons)s</div>
+<button id="cp">%(copy)s</button><div id="notice" role="status"></div><p><code id="u">%(sub)s</code></p></div>
+<details class="card" id="scan" open><summary>%(scan)s</summary><img class="qr" alt="QR" src="%(qr)s"></details>
 <p class="mute">%(tip)s</p></main>
-<script>document.getElementById('cp').onclick=function(){var t=document.getElementById('u').textContent;
-(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).catch(function(){var r=document.createRange();
-r.selectNode(document.getElementById('u'));getSelection().removeAllRanges();getSelection().addRange(r);document.execCommand('copy')});
-this.textContent='%(copied)s'};
+<script>
+const byId = id => document.getElementById(id);
+byId('cp').onclick = async function () {
+  this.disabled = true;
+  byId('notice').textContent = '';
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(byId('u').textContent);
+    copied = true;
+  } catch {
+    try {
+      const range = document.createRange(), selection = getSelection();
+      range.selectNodeContents(byId('u'));
+      selection.removeAllRanges();
+      selection.addRange(range);
+      copied = document.execCommand('copy');
+    } catch {}
+  } finally {
+    byId('notice').textContent = copied ? %(copied)s : %(manual)s;
+    this.disabled = false;
+  }
+};
 (function(){var ua=navigator.userAgent||'',k='v2v-app-opened',tag=%(tag)s,seen=[];
+if (/Android|iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) {
+  byId('apps').open = false;
+  byId('scan').open = false;
+  const links = byId('links'), more = document.createElement('details'), summary = document.createElement('summary');
+  summary.textContent = %(more_apps)s;
+  more.appendChild(summary);
+  for (const link of Array.from(links.children)) {
+    if (!/Android/i.test(ua) || !link.href.startsWith('vps2vpn:')) more.appendChild(link);
+  }
+  if (!/MicroMessenger|QQ\\//i.test(ua)) byId('u').parentNode.after(more);
+  byId('scan').querySelector('summary').textContent = %(other_device)s;
+}
+if (/MicroMessenger|QQ\\//i.test(ua)) {
+  byId('chat').hidden = false;
+  byId('links').hidden = true;
+}
 if(!/Windows/i.test(ua)||/MicroMessenger|QQ\\//i.test(ua))return;
 try{seen=JSON.parse(localStorage.getItem(k)||'[]')}catch(e){}if(!Array.isArray(seen))seen=[];if(seen.indexOf(tag)>=0)return;
 function took(){stop();try{localStorage.setItem(k,JSON.stringify(seen.concat([tag]).slice(-20)))}catch(e){}}
@@ -3557,7 +3609,8 @@ location.href=%(app)s},300)})()</script></body></html>''' % {
         'node': e(s['node_name']), 'warn': warn, 'used_l': e(t['used']), 'used': fmt_bytes(used), 'of': e(t['of']),
         'quota': e(quota), 'pct': pct, 'exp_l': e(t['expires']), 'exp': e(exp), 'step1': e(t['step1']),
         'apps': apps, 'step2': e(t['step2']), 'buttons': buttons, 'copy': e(t['copy']), 'sub': e(sub_url),
-        'scan': e(t['scan']), 'qr': e('/s/%s/qr.svg' % u['sub_token']), 'tip': e(t['tip']), 'copied': e(t['copied']),
+        'scan': e(t['scan']), 'qr': e('/s/%s/qr.svg' % u['sub_token']), 'tip': e(t['tip']), 'chat': e(t['chat']),
+        'more_apps': _js_str(t['more_apps']), 'copied': _js_str(t['copied']), 'manual': _js_str(t['manual']), 'other_device': _js_str(t['other_device']),
         # opened on Windows, the page hands the subscription to the vps2vpn app once per browser (as member.js)
         'app': _js_str(links['vps2vpn']), 'tag': _js_str(hashlib.sha256(sub_url.encode()).hexdigest()[:12])}
 

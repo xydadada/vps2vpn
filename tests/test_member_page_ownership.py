@@ -61,6 +61,61 @@ const startRotation = async () => {const p=findButton(t('rotate')).onclick();con
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'done', 'the async scenario must complete')
 
+    def test_android_only_offers_a_matching_download_and_waits_for_a_tap(self):
+        self.run_js(r'''
+const render = async (ua, files) => {
+  navigator.userAgent = ua;
+  nodes.length = 0;
+  const i = pending.length, ready = renderHome();
+  answer(i, {...member('a'),import:{vps2vpn:'app-link',clash:'clash-link'},client:{files,url:'installer.exe'}});
+  await ready;
+  assert.equal(autoOpenTried, false);
+  assert.ok(nodes.some(n => n.attrs.href === 'clash-link'));
+  return nodes.filter(n => n.tag === 'a').map(n => n.attrs.href).filter(Boolean);
+};
+const android = 'Linux Android 14 Mobile';
+let links = await render(android, {windows:'installer.exe'});
+assert.ok(links.includes('app-link'));
+assert.ok(!links.includes('installer.exe'));
+assert.ok(!nodes.some(n => n.tag === 'a' && textOf(n) === t('get_app')));
+assert.ok(nodes.some(n => n.tag === 'details' && !n.attrs.open && textOf(n).includes(t('other_device'))));
+links = await render(android, {android:'archive.zip'});
+assert.ok(!links.includes('archive.zip'));
+links = await render(android, {android:'app.apk',windows:'installer.exe'});
+assert.ok(links.includes('app.apk') && !links.includes('installer.exe'));
+for (const ua of [android+' MicroMessenger', android+' QQ/9', 'iPhone']) {
+  links = await render(ua, {android:'app.apk'});
+  assert.ok(!links.includes('app-link') && !links.includes('app.apk'));
+  assert.ok(findButton(t('copy')));
+}
+''')
+
+    def test_android_downloads_prefer_universal_and_label_split_apks(self):
+        self.run_js(r'''
+const render = async (apks, ua='Android') => {
+  navigator.userAgent=ua;nodes.length=0;
+  const ready=renderHome();
+  answer(pending.length-1,{...member('a'),import:{vps2vpn:'app-link'},
+    client:{files:{android:'a.apk',windows:'installer.exe'},android_apks:apks}});
+  await ready;
+  return nodes.filter(n=>n.tag==='a' && n.attrs.class==='muted m-download');
+};
+const split={armv7:'b.apk',arm64:'a.apk',amd64:'c.apk'};
+let links=await render({...split,universal:'all.apk'});
+assert.deepEqual(links.map(n=>n.attrs.href),['all.apk']);
+assert.match(textOf(links[0]),/universal/i);
+links=await render(split);
+assert.deepEqual(links.map(n=>n.attrs.href),['a.apk','b.apk','c.apk']);
+assert.match(textOf(links[0]),/64-bit ARM/);assert.match(textOf(links[1]),/32-bit ARM/);
+assert.match(textOf(links[2]),/x86-64/);
+L='zh';links=await render({armv7:'b.apk'});
+assert.deepEqual(links.map(n=>n.attrs.href),['b.apk']);assert.match(textOf(links[0]),/32 位 ARM/);
+assert.deepEqual(await render(split,'Android MicroMessenger'),[]);
+assert.deepEqual(await render(split,'iPhone'),[]);
+autoOpenTried=true;
+assert.deepEqual((await render(split,'Windows')).map(n=>n.attrs.href),['installer.exe']);
+''')
+
     def test_late_rotation_cannot_reveal_a_link_to_the_next_account(self):
         self.run_js(r'''
 await showHome('account-a');
