@@ -43,9 +43,25 @@ def scope(page):
 @unittest.skipUnless(shutil.which('node'), 'needs Node.js')
 class PanelPageOwnership(unittest.TestCase):
     def run_js(self, code):
-        result = subprocess.run(['node', '-e', code], text=True, capture_output=True, timeout=10)
+        result = subprocess.run(['node', '-'], input=code, encoding='utf-8', capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'done', 'the awaited scenario must finish')
+
+    def test_invite_actions_match_whether_the_code_can_be_used(self):
+        self.run_js('''
+const assert=require('node:assert/strict');
+const h=(tag,attrs,...children)=>({tag,attrs,children:children.filter(Boolean)});
+const icon=k=>k,t=k=>k,chip=(kind,label)=>({kind,label}),fmt={time:String};
+const inv={invites:[{status:'unused',void:true},{status:'unused'},{status:'revoked'}].map(
+  i=>({...i,used_by:[],kind:'member',quota_gb:1}))};
+''' + section('  const invRows =', '  const cb =') + '''
+const [blocked,live,revoked]=invRows.map(row=>row.children.at(-1).children);
+assert.deepEqual(blocked[0],{kind:'bad',label:'st_void'});
+assert.equal(blocked.length,2);assert.deepEqual(blocked[1].children,['revoke']);
+assert.equal(live[0].label,'st_unused');assert.equal(live[1].attrs.title,'copy_link');
+assert.equal(revoked.length,1);assert.equal(revoked[0].label,'st_revoked');
+process.stdout.write('done');
+''')
 
     def callback_script(self, page, body):
         callback, invoke = CALLBACKS[page]

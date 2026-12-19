@@ -99,7 +99,7 @@ const T = {
     invites: '邀请码', inv_tip: '管理员邀请码：自定义额度和有效期，不占用任何人的流量。会员也可以在会员中心用自己的额度生成邀请码。',
     inv_make: '生成邀请码', inv_quota: '每个账号的流量 (GB，0 = 不限)', inv_life: '账号有效期（天，0 = 永久）', inv_uses: '可使用次数', inv_valid: '邀请码几天内有效', inv_reset: '每月几号重置（0 = 不重置）',
     inv_none: '还没有邀请码。', inv_by: '生成者', inv_admin: '管理员', revoke: '撤销', copy_code: '复制邀请码', copy_link: '复制注册链接',
-    st_unused: '可用', st_used: '已用完', st_revoked: '已撤销', st_expired: '已过期', used_by: '注册了',
+    st_unused: '可用', st_used: '已用完', st_revoked: '已撤销', st_expired: '已过期', st_void: '暂不可用', used_by: '注册了',
     member_centre: '会员中心', member_url: '会员中心地址（发给会员，或附在邀请码后面）', member_enabled: '开启会员中心', member_invites: '允许会员用自己的额度邀请朋友', member_requests: '允许会员申请增加流量', member_routing: '允许会员自己设置分流：「分流」里除 BT 以外的开关，和自己的直连 / 走代理 / 屏蔽列表（每类最多 100 条，只影响他自己的订阅；禁止 BT 和你的屏蔽列表他改不了）', own_routing: '分流', own_routing_on: '会员自己改过', member_notice: '给会员的公告（显示在会员中心顶部，留空则不显示）', save_notice: '保存公告',
     servers: '已加入的服务器', servers_tip: '只有一台服务器时，不需要设置这一页。有第二台（例如新加坡 + 美国）时：在另一台的面板复制它的「加入码」，粘贴到下面，点击「添加服务器」。之后每个人的订阅里会同时包含两台服务器的节点，流量计入同一个额度，用户只在这台服务器上管理。',
     join_code: '本机加入码', join_tip: '只在反过来、要让这台服务器被另一台管理时使用：把这串字符复制到另一台面板的「多服务器」页面。它相当于这台服务器的钥匙，请勿发给他人。', reset_key: '更换加入码',
@@ -271,7 +271,7 @@ const T = {
     invites: 'Invite codes', inv_tip: 'Admin codes: any quota and lifetime, nobody is charged. Members can also make codes from their own quota in the member center.',
     inv_make: 'Create code', inv_quota: 'Quota per account (GB, 0 = unlimited)', inv_life: 'Account lifetime (days, 0 = forever)', inv_uses: 'Uses', inv_valid: 'Code valid for (days)', inv_reset: 'Monthly reset day (0 = never)',
     inv_none: 'No invite codes yet.', inv_by: 'By', inv_admin: 'admin', revoke: 'Revoke', copy_code: 'Copy code', copy_link: 'Copy sign-up link',
-    st_unused: 'usable', st_used: 'used up', st_revoked: 'revoked', st_expired: 'expired', used_by: 'registered',
+    st_unused: 'usable', st_used: 'used up', st_revoked: 'revoked', st_expired: 'expired', st_void: 'Unavailable', used_by: 'registered',
     member_centre: 'Member center', member_url: 'Member center address (send it to members or with an invite code)', member_enabled: 'Member center on', member_invites: 'Members may invite friends from their own quota', member_requests: 'Members may ask for more quota', member_routing: 'Members may set their own routing: the Routing switches except BitTorrent, and their own direct / proxy / block lists (up to 100 each, only their own subscription; your BitTorrent block and block list still apply)', own_routing: 'Routing', own_routing_on: 'changed by the member', member_notice: 'Notice for members (shown at the top of the member center; empty = none)', save_notice: 'Save notice',
     servers: 'Joined servers', servers_tip: 'Only one server? You can ignore this page. With a second one (say Singapore + US): copy the other server\'s join code from its panel, paste it below and click "Add server". Every subscription then lists both servers, traffic counts against the same quota, and users are managed here only.',
     join_code: 'Join code of this server', join_tip: 'Only for the other way round, when another server should manage this one: paste this code into that server\'s Servers page. It is a key to this server: keep it private.', reset_key: 'New join code',
@@ -1560,8 +1560,8 @@ async function drawMembers() {
       (i.speed_mbps ? ' · ⏬ ' + i.speed_mbps + ' Mbps' : '') + (i.throttle_mbps ? ' · ' + t('slowed') + ' ' + i.throttle_mbps + ' Mbps' : '') +
       (i.servers && i.servers.length ? ' · ' + i.servers.map(id => (serverChoices().find(x => x.id === id) || {name: id}).name).join('/') : '') +
       ' · ' + fmt.time(i.valid_until)),
-    h('span', {class: 'tl-acts'}, chip(i.status === 'unused' ? 'ok' : 'off', t('st_' + i.status)),
-      i.status === 'unused' ? h('button', {class: 'btn sm', title: t('copy_link'), onclick: () => copyText(i.register_url || i.code, t('copy_link'))}, icon('link')) : null,
+    h('span', {class: 'tl-acts'}, i.void ? chip('bad', t('st_void')) : chip(i.status === 'unused' ? 'ok' : 'off', t('st_' + i.status)),
+      i.status === 'unused' && !i.void ? h('button', {class: 'btn sm', title: t('copy_link'), onclick: () => copyText(i.register_url || i.code, t('copy_link'))}, icon('link')) : null,
       i.status === 'unused' ? h('button', {class: 'btn sm', onclick: async e => { const b = e.currentTarget; if (await confirmBox(t('q_revoke'), t('revoke_tip')(i.code), {danger: true, confirm: t('revoke')})) { if (!current()) return; b.disabled = true; try { await api(`invites/${i.id}/revoke`, {}); redraw(); } catch (er) { if (current()) err(er); b.disabled = false; } } }}, t('revoke')) : null)));
   const cb = k => { const e = h('input', {type: 'checkbox', checked: !!s[k]}); e.onchange = () => saveSettings({[k]: e.checked}); return check(t(k), e); };
   view.replaceChildren(h('section', {class: 'page'},
