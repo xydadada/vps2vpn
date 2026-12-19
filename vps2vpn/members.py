@@ -99,8 +99,9 @@ def deducting(u, now=None):
         return False
     if u['expire_at'] and u['expire_at'] <= now:
         return False
-    # Keep quota-exhausted and device-paused invitees charged so their quota cannot be recycled.
-    return bool(u['enabled']) or u.get('disabled_reason') in ('quota', 'devices')
+    # An expired account with a new date has just been renewed. Its share counts even before enforcement
+    # clears the old reason, including when its own quota is already used up.
+    return bool(u['enabled']) or u.get('disabled_reason') in ('quota', 'devices', 'expired')
 
 
 def _given_away(uid, by_inviter, now, seen):

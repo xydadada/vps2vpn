@@ -319,6 +319,17 @@ class Invites(tu.Base):
         self.assertEqual(db.user(c['id'])['invited_by'], 0)
         self.assertEqual(members.effective_quota(db.user(a['id'])), 90)    # still charged for dee
 
+    def test_renewed_invitee_keeps_priority_over_manual_pause_when_reparented(self):
+        parent = mk('parent', 10)
+        middle = mk('middle', 6, invited_by=parent['id'], invite_deduct=3)
+        held = mk('held', 3, invited_by=middle['id'], invite_deduct=3, enabled=0, disabled_reason='manual')
+        renewed = mk('renewed', 3, invited_by=middle['id'], invite_deduct=3, enabled=0, disabled_reason='expired',
+                     expire_at=int(time.time()) + 86400)
+        db.delete_user(middle['id'])
+        self.assertEqual(db.user(renewed['id'])['invited_by'], parent['id'])
+        self.assertEqual(db.user(held['id'])['invited_by'], 0)
+        self.assertEqual(members.effective_quota(db.user(parent['id'])), 7)
+
     def test_delete_inviter_cleans_up(self):
         a = mk('a', 20)
         rec = members.create_invite('member', 2, 7, max_uses=3, inviter=a['id'])
@@ -2422,6 +2433,56 @@ class AirportFeatures(tu.Base):
         self.assertEqual(db.clean_servers(['main', 'abcd1234', 'main']), 'main,abcd1234')
         self.assertEqual(db.clean_servers(''), '')
         self.assertEqual(db.clean_servers([]), '')
+
+    @mock.patch('vps2vpn.shaper.active', return_value=True)
+    def test_renewed_account_can_slow_immediately_but_other_pauses_stay(self, _active):
+        now = int(time.time())
+        user = mk('renewed', 1, expire_at=now - 1, throttle_mbps=5, used_down=GIB)
+        held = [mk(reason, 1, enabled=0, disabled_reason=reason, paused_until=now + 120,
+                   throttle_mbps=5, used_down=GIB) for reason in ('manual', 'devices')]
+        with mock.patch.object(jobs.notify, 'send') as send:
+            jobs.enforce(now)
+            self.assertEqual(db.user(user['id'])['disabled_reason'], 'expired')
+            db.update_user(user['id'], expire_at=now + 86400)
+            send.reset_mock()
+            self.assertTrue(jobs.enforce(now))
+            row = db.user(user['id'])
+            self.assertEqual((row['enabled'], row['disabled_reason'], row['throttled']), (1, '', 1))
+            self.assertFalse(jobs.enforce(now))
+            send.assert_called_once()
+        for old in held:
+            row = db.user(old['id'])
+            self.assertEqual((row['enabled'], row['disabled_reason'], row['throttled']), (0, old['disabled_reason'], 0))
+
+    def test_renewal_charges_the_inviter_before_the_first_quota_decision(self):
+        now = int(time.time())
+        parent = mk('parent', 10, used_down=9 * GIB)
+        child = mk('child', 3, used_down=3 * GIB, invited_by=parent['id'], invite_deduct=3, expire_at=now - 1)
+        with mock.patch.object(jobs.notify, 'send') as send:
+            jobs.enforce(now)
+            self.assertEqual(members.effective_quota(parent, now=now), 10)
+            db.update_user(child['id'], expire_at=0)
+            send.reset_mock()
+            self.assertTrue(jobs.enforce(now))
+            self.assertEqual(members.effective_quota(parent, now=now), 7)
+            for u in (parent, child):
+                self.assertEqual(db.user(u['id'])['disabled_reason'], 'quota')
+            self.assertFalse(jobs.enforce(now))
+            self.assertEqual([c.kwargs['key'] for c in send.call_args_list], ['off-%d-quota' % parent['id']])
+
+    @mock.patch('vps2vpn.shaper.active', return_value=True)
+    def test_slowdown_notices_show_the_effective_speed_limit(self, _active):
+        user = mk('limited', 1, speed_mbps=2, throttle_mbps=5, used_down=GIB)
+        with mock.patch.object(jobs.notify, 'send') as send, mock.patch.object(jobs, 'log') as log:
+            jobs.enforce()
+        row = db.user(user['id'])
+        self.assertEqual(db.limit_mbps(row), 2)
+        self.assertIn('2 Mbps', log.call_args.args[0])
+        self.assertEqual(send.call_args.args[0].count('2 Mbps'), 2)
+        for text in subscription.warning_text(row):
+            self.assertIn('2 Mbps', text)
+        for text in subscription.warning_text({'throttled': 1, 'throttle_mbps': 5}):
+            self.assertIn('5 Mbps', text)
 
     def test_no_slowing_down_where_limits_cannot_hold(self):
         u = mk('box', 1, throttle_mbps=5)

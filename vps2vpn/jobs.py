@@ -171,10 +171,10 @@ def _enforce_current(now, main_slow, defer):
                 reason = over_limit(u, t_now, quota)
                 # Quota used up on an account that slows down instead of stopping: it keeps working, held to
                 # its slow-down speed until the next reset or more quota.
-                # only an account that runs, one stopped for its quota or one whose device pause is over: switched
-                # off by hand or still paused for devices it stays so (and is not reported as slowed down)
+                # A renewed account may still say "expired" until this very pass. Manual and active device
+                # pauses remain in force.
                 slow = int(reason == 'quota' and (u['throttle_mbps'] or 0) > 0 and can_slow(u)
-                           and (u['enabled'] or u['disabled_reason'] == 'quota' or device_due))
+                           and (u['enabled'] or u['disabled_reason'] in ('quota', 'expired') or device_due))
                 if slow:
                     reason = ''
                 if slow != (u['throttled'] or 0):
@@ -182,9 +182,10 @@ def _enforce_current(now, main_slow, defer):
                     u.update(throttled=slow)
                     pass_changed = True
                     if slow:
-                        defer(log, 'slowed %s down to %g Mbps (quota used up)' % (u['name'], u['throttle_mbps']))
+                        limit = db.limit_mbps(u)
+                        defer(log, 'slowed %s down to %g Mbps (quota used up)' % (u['name'], limit))
                         defer(notify.send, '%s used up %g GB: slowed down to %g Mbps / %s 流量已用完，已降速到 %g Mbps' % (
-                            u['name'], quota, u['throttle_mbps'], u['name'], u['throttle_mbps']),
+                            u['name'], quota, limit, u['name'], limit),
                             # with the quota: a top-up that runs out again in the same period is told again
                             key='slow-%d-%s-%g' % (u['id'], u['last_reset'] or 'total', quota), every=40 * 86400)
                     elif not reason:
