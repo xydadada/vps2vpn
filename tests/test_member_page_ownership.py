@@ -30,6 +30,7 @@ const h = (tag, attrs, ...children) => {
     value:attrs?.value ?? (tag==='textarea' ? children.join('') : ''),
     focus() {},replaceChildren(...kids) {this.children=kids.flat();},append(...kids) {this.children.push(...kids);}};
   for (const [key,value] of Object.entries(attrs || {})) if (key.startsWith('on')) node[key]=value;
+  node.reportValidity = () => true;
   node.firstChild=node.children[0]; nodes.push(node); return node;
 };
 const document = {documentElement:{lang:''},body:{replaceChildren(node) {frames.push(node);}}};
@@ -363,4 +364,37 @@ answer(pending.length-1,member('account-a')); await out;
 const again=findButton(t('logout')).onclick();
 assert.equal(pending.at(-1).url,'api/logout');
 answer(pending.length-1,{}); await again; assert.equal(M.me,null);
+''')
+
+    def test_invite_total_and_limits_follow_edits_and_pending_saves(self):
+        self.run_js(r'''
+await showHome('member');
+M.me.capacity = 0.3004;
+const panelNode = invitesPanel(), submit = findButton(t('make'));
+const [gb,uses,days] = nodes.filter(n=>n.attrs.type==='number').slice(-3);
+const status = nodes.find(n=>n.attrs.role==='status');
+const edit = (field,value) => {field.value=value;field.oninput();};
+assert.equal(gb.attrs.step,'any');
+assert.equal(submit.disabled,false);
+edit(gb,'0.1'); edit(uses,'3');
+assert.match(textOf(status),/0[.]3 GB/);
+assert.equal(submit.disabled,false);
+const count = pending.length;
+for(const [field,value] of [[gb,'0.1002'],[uses,'3.5'],[uses,'21'],[days,'31'],[days,'0'],[gb,'']]){
+  const old=field.value; edit(field,value);
+  assert.equal(submit.disabled,true);
+  await submit.onclick(); assert.equal(pending.length,count);
+  edit(field,old);
+}
+const saving = submit.onclick();
+assert.equal(pending.length,count+1);
+edit(uses,'2'); assert.equal(submit.disabled,true);
+await submit.onclick(); assert.equal(pending.length,count+1);
+pending.at(-1).reject(Error('offline'));await saving;
+assert.equal(submit.disabled,false);
+assert.equal(uses.value,'2');
+M.me.invite_limit_reached=true;
+assert.ok(textOf(invitesPanel()).includes(t('share_limit')));
+M.me.invite_limit_reached=false; M.me.capacity=0.0996;
+assert.ok(textOf(invitesPanel()).includes(t('share_none')));
 ''')

@@ -250,6 +250,34 @@ class OverHttps(tu.Base):
 
 
 class MemberPoll(OverHttps):
+    def test_old_live_invite_stays_visible_and_revocable(self):
+        db.set_settings(member_invites=True)
+        live = members.create_invite('member', 0.75, 7, 2, inviter=self.uid, by_member=True)
+        for i in range(105):
+            db.add_invite(code='PAST%d' % i, kind='member', inviter=self.uid, quota_gb=1, max_uses=1,
+                          uses=1, status='used', valid_until=int(time.time()) + 86400)
+        st, full = self.j('GET', self.me)
+        self.assertEqual(st, 200)
+        self.assertEqual(full['reserved_gb'], 1.5)
+        self.assertFalse(full['invite_limit_reached'])
+        self.assertEqual(len(full['invites']), 20)
+        self.assertEqual(full['invites'][0]['id'], live['id'])
+        self.assertEqual(full['invites'][0]['status'], 'unused')
+        self.assertEqual(self.j('POST', self.me.rsplit('/', 1)[0] + '/invite-revoke', {'id': live['id']})[0], 200)
+        updated = self.j('GET', self.me)[1]
+        self.assertEqual(updated['reserved_gb'], 0)
+        self.assertEqual(updated['capacity'], full['capacity'] + 1.5)
+
+    def test_member_limit_is_released_when_a_code_is_revoked(self):
+        db.set_settings(member_invites=True)
+        codes = [members.create_invite('member', 0.1, 7, inviter=self.uid, by_member=True)
+                 for _ in range(members.MEMBER_PENDING_MAX)]
+        self.assertTrue(self.j('GET', self.me)[1]['invite_limit_reached'])
+        with self.assertRaises(members.Refused):
+            members.create_invite('member', 0.1, 7, inviter=self.uid, by_member=True)
+        members.revoke_invite(codes[0]['id'], by_member=self.uid)
+        self.assertFalse(self.j('GET', self.me)[1]['invite_limit_reached'])
+
     def test_client_fields_match_the_full_view_without_page_queries(self):
         db.set_settings(client_node_status=True, client_feedback=True, member_invites=True, member_requests=True)
         db.add_user('guest', 5, invited_by=self.uid, invite_deduct=5)
