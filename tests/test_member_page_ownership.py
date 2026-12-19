@@ -131,6 +131,37 @@ assert.equal(M.me.name,'account-b');
 await rotation.done;
 ''')
 
+    def test_follow_admin_label_tracks_the_confirmed_routing_switch(self):
+        for language in ('zh', 'en'):
+            with self.subTest(language=language):
+                self.run_js(f"L='{language}';" + r'''
+await showHome('member');
+M.me.routing={switches:{tcp_first:{mine:true,admin:false}},lists:{},max:100};
+routingPanel();
+const group=nodes.find(n=>n.attrs.role==='group' && n.attrs['aria-label']===t('rt_tcp_first'));
+const [follow,on,off]=group.children;
+for (const b of group.children) b.setAttribute=(k,v)=>{b.attrs[k]=v;};
+const draft=nodes.filter(n=>n.tag==='textarea').at(-1);
+draft.value='unfinished';
+const labels=L==='zh' ? ['跟随管理员（关）','跟随管理员（开）'] : ['Admin’s choice (Off)','Admin’s choice (On)'];
+assert.equal(textOf(follow),labels[0]);
+const save=follow.onclick();
+answer(pending.length-1,{routing:{switches:{tcp_first:{mine:null,admin:true}}}});
+await save;
+assert.equal(textOf(follow),labels[1]);
+assert.equal(follow.attrs['aria-pressed'],'true');
+const failed=off.onclick();
+pending.at(-1).reject(Error('offline')); await failed;
+assert.equal(textOf(follow),labels[1]);
+assert.equal(follow.attrs['aria-pressed'],'true');
+const retry=on.onclick();
+answer(pending.length-1,{routing:{switches:{tcp_first:{mine:true,admin:false}}}});
+await retry;
+assert.equal(textOf(follow),labels[0]);
+assert.equal(on.attrs['aria-pressed'],'true');
+assert.equal(draft.value,'unfinished');
+''')
+
     def test_rotation_is_rejected_as_soon_as_sign_out_starts(self):
         self.run_js(r'''
 await showHome('account-a');

@@ -685,7 +685,11 @@ function routingPanel() {
   const owner = memberOwner();
   const r = M.me.routing;
   const rows = Object.entries(r.switches).map(([k, v]) => {
-    const opts = [[null, t('rt_follow') + (L === 'zh' ? '（' : ' (') + t(v.admin ? 'rt_on' : 'rt_off') + (L === 'zh' ? '）' : ')')], [true, t('rt_on')], [false, t('rt_off')]];
+    const followLabel = () => {
+      const state = t(v.admin ? 'rt_on' : 'rt_off');
+      return t('rt_follow') + (L === 'zh' ? `（${state}）` : ` (${state})`);
+    };
+    const opts = [[null, followLabel()], [true, t('rt_on')], [false, t('rt_off')]];
     const btns = opts.map(([val, label]) => h('button', {type: 'button', 'aria-pressed': String(v.mine === val)}, label));
     const seg = h('div', {class: 'seg', role: 'group', 'aria-label': t('rt_' + k)}, ...btns);
     btns.forEach((b, i) => { b.onclick = async () => {
@@ -696,6 +700,7 @@ function routingPanel() {
         const j = await api('routing', {switches: {[k]: val}}, owner);
         if (!owner()) return;
         v.mine = j.routing.switches[k].mine; v.admin = j.routing.switches[k].admin;
+        btns[0].replaceChildren(followLabel());
         toast(t('rt_saved'));
       } catch (e) { err(e); }
       btns.forEach((x, n) => { x.disabled = false; x.setAttribute('aria-pressed', String(v.mine === opts[n][0])); });
