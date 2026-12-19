@@ -351,6 +351,35 @@ class Admin(_Web):
         r = self.post('users-bulk', {'action': 'extend', 'ids': [uid], 'value': 1})
         self.assertEqual((r['done'], r['applied'], r['skipped'], r['skip_reason']), (0, 0, 1, 'unavailable'))
 
+    def test_extend_usable_through_dates_across_short_and_long_days(self):
+        try:
+            zone = clock.parse('America/New_York')
+        except ValueError:
+            self.skipTest('IANA time zones unavailable')
+        parent = mk('parent', 20)['id']
+        child = mk('child', 10, invited_by=parent, invite_deduct=10)['id']
+        with mock.patch.object(clock, 'zone', return_value=zone), mock.patch.object(web, 'time', wraps=time) as t:
+            t.time.return_value = clock.day_end('2030-01-01')
+            for before, after in [('2030-03-09', '2030-03-10'), ('2030-11-02', '2030-11-03')]:
+                with self.subTest(before=before):
+                    self.post('users/%d/save' % parent, {'expire_date': before})
+                    r = self.post('users-bulk', {'action': 'extend', 'ids': [child, parent], 'value': 1})
+                    self.assertEqual((r['applied'], r['skipped']), (2, 0))
+                    self.assertEqual([db.user(i)['expire_at'] for i in (parent, child)], [clock.day_end(after)] * 2)
+
+    def test_extend_keeps_elapsed_time_for_custom_expiry_fraction_and_expired_account(self):
+        try:
+            zone = clock.parse('America/New_York')
+        except ValueError:
+            self.skipTest('IANA time zones unavailable')
+        with mock.patch.object(clock, 'zone', return_value=zone), mock.patch.object(web, 'time', wraps=time) as t:
+            end = clock.day_end('2030-03-09')
+            t.time.return_value = end - 3600
+            for n, (expiry, days) in enumerate([(end - 1800, 1), (end, 0.5), (end - 86400, 1)]):
+                uid = mk('timer%d' % n, 10, expire_at=expiry)['id']
+                self.post('users-bulk', {'action': 'extend', 'ids': [uid], 'value': days})
+                self.assertEqual(db.user(uid)['expire_at'], max(expiry, t.time.return_value) + days * 86400)
+
     def test_bulk_receipt_counts_selected_accounts_once_including_inherited_expiry(self):
         expiry = int(time.time()) + 86400
         parent = mk('parent', 20, expire_at=expiry)['id']
