@@ -98,40 +98,57 @@ const action=INVOKE; await settle();
 assert.equal(pending.length,1,'the mutation is waiting');
 BEFORE
 TRANSITION
-pending.at(-1).resolve({done:1}); await action; await settle();
-assert.equal(drawings,0,'a later form must retain its current contents');
+pending.at(-1).resolve({done:1}); await settle();
+if (pending.length > 1) pending[1].resolve({});
+await action; await settle();
+assert.equal(drawings,EXPECTED,'only a current user list may refresh across visits');
 assert.deepEqual(errors,[]);
 process.stdout.write('done');
 '''
                         before = '' if stage == 'mutation' else 'pending[0].resolve({ok:true});await settle();assert.equal(loads,1);'
+                        refresh_list = page == 'users' and name in ('A to B to A', 'same-page render')
+                        script = script.replace('EXPECTED', str(int(refresh_list)))
                         self.run_js(self.callback_script(page, script.replace('BEFORE', before).replace('TRANSITION', transition)))
 
-    def test_bulk_grant_is_locked_through_reload_only_for_its_own_visit(self):
+    def test_bulk_grant_stays_locked_across_visits_until_balances_arrive(self):
         self.run_js(self.callback_script('users', '''
 const modal=async()=>5,t=k=>k.startsWith('q_')?()=>k:k;
 const grant=()=>bulk('add_extra');
 const first=grant();await settle();
-const duplicate=grant();await settle();
-assert.equal(pending.length,1,'duplicate while the write is pending');
-await duplicate;
+S.viewSeq+=2;
+await grant();
+assert.equal(pending.length,1,'a second visit must not repeat the pending write');
 pending[0].resolve({done:1});await settle();
-assert.equal(pending.length,2);
-const duringRefresh=grant();await settle();
-assert.equal(pending.length,2,'duplicate before the new balance arrives');
-await duringRefresh;
+assert.equal(pending.length,2,'reload the balance after leaving and returning');
 S.viewSeq++;
-const next=grant();await settle();
-assert.equal(pending.length,3,'a later visit can operate independently');
+await grant();
+assert.equal(pending.length,2,'keep the lock while the balance is loading');
+S.sel.add(2);
 pending[1].resolve({});await first;
-const late=grant();await settle();
-assert.equal(pending.length,3,'finishing the first visit cannot unlock the second');
-await late;
+assert.equal(drawings,1);
+assert.deepEqual([...S.sel],[2],'retain new selections but retire the completed grant');
+S.sel=new Set([1]);
+const next=grant();await settle();
 pending[2].reject(Error('rejected'));await next;
 const retry=grant();await settle();
 assert.equal(pending.length,4,'a rejected write may be corrected and retried');
 pending[3].resolve({done:1});await settle();pending[4].resolve({});await retry;
-assert.equal(drawings,1);assert.equal(errors.length,1);
+assert.equal(drawings,2);assert.equal(errors.length,1);
 process.stdout.write('done');
+'''))
+
+    def test_old_session_cannot_unlock_a_new_grant(self):
+        self.run_js(self.callback_script('users', '''
+const first=INVOKE;await settle();
+S.sessionSeq++;
+const second=INVOKE;await settle();
+assert.equal(pending.length,2);
+pending[0].resolve({done:1});await first;
+assert.equal(loads,0);
+await INVOKE;
+assert.equal(pending.length,2);
+pending[1].resolve({done:1});await settle();pending[2].resolve({});await second;
+assert.equal(drawings,1);assert.equal(loads,1);process.stdout.write('done');
 '''))
 
     def test_reply_success_only_clears_its_own_unchanged_draft(self):
@@ -403,9 +420,14 @@ const settle=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
                         scenario = '''
 const action=INVOKE;await settle();
 BEFORE
-S.drawerSeq++;
-pending.at(-1)({ids:[2],id:2});await action;
-assert.equal(closed,0);assert.equal(drawings,0);process.stdout.write('done');
+S.drawerSeq++; S.sel.add(7);
+pending.at(-1)({ids:[2],id:2});await settle();
+assert.equal(pending.length,2,'a closed drawer still needs a balance refresh');
+pending[1]({});await action;
+assert.equal(messages.length,1,'acknowledge the write');
+assert.equal(closed,0);assert.equal(drawings,1);
+assert.deepEqual([...S.sel],[7],'do not select a previous batch');
+process.stdout.write('done');
 '''.replace('INVOKE', invoke).replace('BEFORE', '' if phase == 'request' else 'pending[0]({ids:[2],id:2});await settle();assert.equal(pending.length,2);')
                     else:
                         scenario = '''
@@ -418,13 +440,11 @@ if (PHASE==='failed write') {
   pending[0]({ids:[2],id:2});await settle();assert.equal(pending.length,2);
   const stale=PHASE==='stale failed reload';
   if (stale) S.drawerSeq++;
-  const count=messages.length;
   pending[1].reject(Error('offline'));await action;
   assert.equal(closed,stale?0:1);assert.equal(drawings,0);
-  if(stale) assert.equal(messages.length,count);
-  else {
-    assert.equal(messages[0][1],undefined,'first acknowledge the successful write');
-    assert.deepEqual(messages.at(-1),['users_refresh_failed','err']);
+  assert.equal(messages[0][1],undefined,'first acknowledge the successful write');
+  assert.deepEqual(messages.at(-1),['users_refresh_failed','err']);
+  if(!stale) {
     assert.equal(save.disabled,true);
     await run();assert.equal(pending.length,2,'a retry must not repeat a committed operation');
   }

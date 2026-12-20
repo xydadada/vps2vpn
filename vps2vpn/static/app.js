@@ -20,7 +20,7 @@ const T = {
     users: '用户', add_user: '添加用户', name: '名字', quota: '流量上限 (GB，0 = 不限)', expire: '到期日（留空 = 永久）',
     reset_day: '每月几号重置流量（0 = 不重置）', passed_on: '服务器、限速和设备上限也同步给了它邀请的 {n} 个账号。', period_ends: '已保存。改了重置日：这一期用到 {d} 才重置（不会马上清零），之后每月按新的日子重置。', note: '备注', save: '保存', cancel: '取消', del: '删除',
     used: '已用', unlimited: '不限', never: '永久', status: '状态', expires: '到期', last_seen: '最近使用', sub_fetched: '最近拉取订阅', sub_never: '还没有 App 拉取过', sub_app: '拉取订阅的 App',
-    enabled: '正常', r_quota: '流量用完', r_expired: '已到期', r_manual: '手动停用', r_remote: '主服务器停用', search: '搜索名字或备注',
+    enabled: '正常', r_quota: '流量用完', r_expired: '已到期', r_manual: '手动停用', r_remote: '主服务器停用', search: '搜索名字或备注', sort_users: '用户排序', usage_quota: '已用 / 额度',
     share: '订阅', share_tip: '把链接或二维码发给用户：手机扫码，或在 App 里「从 URL 导入」。',
     copy: '复制订阅链接', open_page: '打开导入页面', open_app: '在 vps2vpn 客户端中打开', rotate: '更换订阅链接', reset: '清零流量',
     confirm_del: '删除后该用户的链接立即失效，不能恢复。', confirm_rotate: '旧链接会立刻失效，需要把新链接重新发给该用户。',
@@ -202,7 +202,7 @@ const T = {
     users: 'Users', add_user: 'Add user', name: 'Name', quota: 'Quota (GB, 0 = unlimited)', expire: 'Expires (empty = never)',
     reset_day: 'Monthly reset day (0 = never)', passed_on: 'Servers, speed and device limits were also passed on to the accounts it invited ({n}).', period_ends: 'Saved. The reset day changed: this period runs until the reset on {d} (nothing is wiped now), then monthly on the new day.', note: 'Note', save: 'Save', cancel: 'Cancel', del: 'Delete',
     used: 'Used', unlimited: 'unlimited', never: 'never', status: 'Status', expires: 'Expires', last_seen: 'Last seen', sub_fetched: 'Subscription last fetched', sub_never: 'Not fetched by an app yet', sub_app: 'App that fetched it',
-    enabled: 'active', r_quota: 'quota used', r_expired: 'expired', r_manual: 'paused', r_remote: 'paused by main server', search: 'Search name or note',
+    enabled: 'active', r_quota: 'quota used', r_expired: 'expired', r_manual: 'paused', r_remote: 'paused by main server', search: 'Name or note', sort_users: 'Sort users', usage_quota: 'Used / quota',
     share: 'Subscription', share_tip: 'Send this link or QR code to the user. Scan it, or use "Import from URL" in the app.',
     copy: 'Copy link', open_page: 'Open import page', open_app: 'Open in the vps2vpn app', rotate: 'New subscription link', reset: 'Reset usage',
     confirm_del: 'Their link stops working immediately. This cannot be undone.', confirm_rotate: 'The old link stops working immediately; send them the new one.',
@@ -606,6 +606,35 @@ async function reloadSavedUsers(current) {
     if (current()) toast(t('users_refresh_failed'), 'err');
     return false;
   }
+}
+// A confirmed account write belongs to the login, even if Back closed the
+// drawer or the admin left Users. Keep the lock through the balance refresh.
+async function saveUserChange(send, receipt) {
+  if (S.userSaving?.()) { toast(t('syncing')); return; }
+  const session = S.sessionSeq, view = $('view');
+  const active = () => session === S.sessionSeq && view === $('view');
+  S.userSaving = active;
+  try {
+    let r;
+    try { r = await send(); } catch (e) { if (active()) err(e); return; }
+    if (!active()) return;
+    receipt(r);
+    const loaded = await reloadSavedUsers(active);
+    if (active()) return {r, loaded, active};
+  } finally { if (S.userSaving === active) S.userSaving = null; }
+}
+async function saveDrawerChange(current, button, send, receipt, after) {
+  if (!current() || button?.disabled) return;
+  if (button) button.disabled = true;
+  const result = await saveUserChange(send, receipt);
+  if (!result) { if (button && current()) button.disabled = false; return; }
+  if (!result.active()) return;
+  // Never close a newer drawer, change its selection or open the previous account.
+  if (current()) {
+    closeDrawer();
+    if (result.loaded && after) after(result.r);
+  }
+  if (result.loaded && S.view === 'users') drawUsers();
 }
 // Logo: picked, checked and saved on its own (it is not part of the form or the 5 s state poll)
 function logoField() {
@@ -1270,7 +1299,7 @@ function matchesUserSearch(u, q) {
 async function bulk(action) {
   const current = pageCurrent('users');
   if (!current()) return;
-  if (S.bulkPending?.()) return toast(t('syncing'));
+  if (S.userSaving?.()) return toast(t('syncing'));
   const ids = [...S.sel]; if (!ids.length) return;
   // Search input can be ahead of its debounced results. Never use the old selection then.
   const selectionChanged = () => ($('uSearch')?.value ?? S.q) !== S.q ||
@@ -1298,23 +1327,18 @@ async function bulk(action) {
     drawUsers();
     return toast(t('selection_changed'), 'err');
   }
-  // A second confirmation may finish while the first is writing or refreshing the balances.
-  if (S.bulkPending?.()) return toast(t('syncing'));
-  S.bulkPending = current;
-  try {
-    const r = await api('users-bulk', {ids, action, value});
-    if (!current()) return;
+  const selection = S.sel;
+  const result = await saveUserChange(() => api('users-bulk', {ids, action, value}), r => {
     if (r.skip_reason) toast(t('skip_' + r.skip_reason), 'err');
     else if (r.skipped) toast(t('bulk_result')(r.applied, r.skipped), r.applied ? undefined : 'err');
     else toast(t('bulk_done') + ' ' + r.done);
     if (r.still_paused) toast(t('still_n').replace('{n}', r.still_paused), 'err');
-    if (action === 'delete') for (const id of ids) S.sel.delete(id);
-    const loaded = await reloadSavedUsers(current);
-    if (!current()) return;
-    if (!loaded) for (const id of ids) S.sel.delete(id);
-    drawUsers();
-  } catch (e) { if (current()) err(e); }
-  finally { if (S.bulkPending === current) S.bulkPending = null; }
+  });
+  if (!result?.active()) return;
+  if (S.sel === selection && (action === 'delete' || !result.loaded || !current())) {
+    for (const id of ids) S.sel.delete(id);
+  }
+  if (S.view === 'users') drawUsers();
 }
 function usageBar(u) {
   const used = u.used_up + u.used_down, q = quotaBytes(u), p = quotaFraction(u, q);
@@ -1353,9 +1377,13 @@ function renderUsersList() {
     return k !== 'all' && !n && S.f !== k ? null : h('button', {class: 'filter-chip', 'aria-pressed': String(S.f === k), onclick: () => { S.f = k; renderUsersList(); }}, t('f_' + k), h('span', {class: 'n'}, n));
   }));
   const allSel = list.length > 0 && list.every(u => S.sel.has(u.id));
-  const selAll = h('input', {type: 'checkbox', 'aria-label': t('sel_all'), checked: allSel});
+  const selAll = h('input', {type: 'checkbox', 'aria-label': t('sel_all') + ' (' + list.length + ')', checked: allSel, disabled: !list.length});
+  selAll.indeterminate = !allSel && S.sel.size > 0;
   selAll.onchange = () => { for (const u of list) selAll.checked ? S.sel.add(u.id) : S.sel.delete(u.id); renderUsersList(); };
-  const head = h('div', {class: 'acct-grid u-grid acct-head'}, h('div', {class: 'c-sel'}, selAll), h('div', null, t('name')), h('div', {class: 'c-use'}, t('usage')), h('div', {class: 'c-exp'}, t('expires')), h('div', {class: 'c-state'}, t('status')), h('div', {class: 'c-acts'}));
+  const head = h('div', {class: 'acct-grid u-grid acct-head'},
+    h('label', {class: 'c-sel'}, selAll, h('span', {class: 'mob-only'}, t('sel_all') + ' (' + list.length + ')')),
+    h('div', {class: 'c-name'}, t('name')), h('div', {class: 'c-use'}, t('usage_quota')),
+    h('div', {class: 'c-exp'}, t('expires')), h('div', {class: 'c-state'}, t('status')), h('div', {class: 'c-acts'}));
   const rows = list.map(u => {
     const box = h('input', {type: 'checkbox', checked: S.sel.has(u.id), 'aria-label': u.name});
     box.onchange = () => { box.checked ? S.sel.add(u.id) : S.sel.delete(u.id); renderUsersList(); };
@@ -1363,8 +1391,8 @@ function renderUsersList() {
     return h('div', {class: 'acct-grid u-grid acct-row' + (S.sel.has(u.id) ? ' sel' : ''), tabindex: '0',
         onclick: e => { if (!e.target.closest('button,input,label')) openUser(u.id); }, onkeydown: e => { if (e.key === 'Enter' && e.target === e.currentTarget) openUser(u.id); }},
       h('label', {class: 'c-sel'}, box),
-      h('div', {class: 'who'}, h('span', {class: 'ava', style: 'background:' + AVA[u.id % AVA.length]}, (u.name[0] || '?').toUpperCase()),
-        h('div', {style: 'min-width:0'}, h('b', null, u.online ? h('span', {class: 'on-dot', title: t('online_now')}) : null, u.name),
+      h('div', {class: 'who'}, h('span', {class: 'ava', style: 'background:' + AVA[u.id % AVA.length]}, sealText(u.name || '?')),
+        h('div', {style: 'min-width:0'}, h('b', {title: u.name}, u.online ? h('span', {class: 'on-dot', title: t('online_now')}) : null, u.name),
           h('small', null, u.online ? t('online_now') + (dev ? ' · ' + dev + (u.max_ips ? '/' + u.max_ips : '') + ' ' + tn('devices', dev) : '') + ' · ' + protoNames(u.online.protocols).join(' / ')
             : noteText(u.note) || (u.last_seen ? t('last_seen') + ' ' + fmt.ago(u.last_seen) : '—')),
           h('div', {class: 'mob-exp' + (FILTERS.soon(u) ? ' warn' : '')}, t('expires') + (L === 'zh' ? '：' : ': ') + expText(u)))),
@@ -1373,7 +1401,7 @@ function renderUsersList() {
         [u.reset_day ? t('reset_on').replace('{d}', u.reset_day) : '', u.max_ips ? t('dev_limit') + ' ' + u.max_ips : ''].filter(Boolean).join(' · ')) : null,
         u.limit_mbps ? h('div', {class: 'cell-sub'}, (u.throttled ? t('slowed') : t('limited_now')) + ' ' + u.limit_mbps + ' Mbps') : null),
       h('div', {class: 'c-state'}, userState(u)),
-      h('div', {class: 'row-acts c-acts'}, h('button', {class: 'btn sm soft', onclick: () => openUser(u.id)}, icon('link'), t('share')),
+      h('div', {class: 'row-acts c-acts'}, h('button', {class: 'btn sm soft', title: t('share'), 'aria-label': t('share') + ' · ' + u.name, onclick: () => openUser(u.id)}, icon('link'), h('span', null, t('share'))),
         h('button', {class: 'btn sm icon', title: t('edit'), onclick: () => {
           // A row may be reused when only non-visible settings such as server access changed.
           const latest = S.data.users.find(row => row.id === u.id);
@@ -1412,7 +1440,7 @@ function localNotice(us) {
 function drawUsers() {
   if (S.view !== 'users' || !$('view')) return;
   if ($('uBody')) { renderUsersList(); return; }
-  const search = h('input', {id: 'uSearch', type: 'search', placeholder: t('search'), value: S.q});
+  const search = h('input', {id: 'uSearch', type: 'search', 'aria-label': t('search'), placeholder: t('search'), value: S.q});
   let composing = false, searchTimer = 0;
   const applySearch = () => {
     clearTimeout(searchTimer); searchTimer = 0;
@@ -1427,7 +1455,7 @@ function drawUsers() {
     if (!search.value) { applySearch(); return; }
     searchTimer = setTimeout(applySearch, 80);
   };
-  const sort = h('select', {'aria-label': 'sort'}, Object.keys(SORTS).map(k => h('option', {value: k}, t('s_' + k)))); sort.value = S.sort;
+  const sort = h('select', {'aria-label': t('sort_users')}, Object.keys(SORTS).map(k => h('option', {value: k}, t('s_' + k)))); sort.value = S.sort;
   sort.onchange = () => { S.sort = sort.value; renderUsersList(); };
   const body = h('div', {id: 'uBody', class: 'stack'});
   $('view').replaceChildren(h('section', {class: 'page' + (S.fresh ? '' : ' still')},
@@ -1455,22 +1483,17 @@ function batchAdd() {
       field(t('quota'), f.quota), field(t('reset_day'), f.reset), field(t('exp_mode'), f.mode), daysF, field(t('max_ips'), f.ips)), field(t('note'), f.note),
     h('div', {style: 'display:flex;gap:8px;justify-content:flex-end'}, h('button', {class: 'btn ghost', type: 'button', onclick: closeDrawer}, t('cancel')), save));
   form.onsubmit = async e => {
-    e.preventDefault(); if (!current() || save.disabled || !form.reportValidity()) return; save.disabled = true;
+    e.preventDefault(); if (!current() || save.disabled || !form.reportValidity()) return;
     const days = Number(f.days.value);
-    let r;
-    try {
-      r = await api('users-batch', {prefix: f.prefix.value.trim(), count: Number(f.count.value), quota_gb: Number(f.quota.value), reset_day: Number(f.reset.value || 0),
-        max_ips: Number(f.ips.value || 0), note: f.note.value, expire_days: f.mode.value === 'days' ? days : 0, expire_after_days: f.mode.value === 'first' ? days : 0});
-    } catch (er) { if (current()) err(er); save.disabled = false; return; }
-    if (!current()) return;
-    toast(Array.isArray(r.ids) ? t('batch_made') + ' ' + r.ids.length : t('saved'));
-    const loaded = await reloadSavedUsers(current);
-    if (!current()) return;
-    closeDrawer();
-    if (!loaded || visit !== S.viewSeq) return;
-    S.sel = new Set(r.ids); S.f = 'all'; S.q = '';
-    const search = $('uSearch'); if (search) search.value = '';
-    if (S.view === 'users') drawUsers(); else go('users');
+    await saveDrawerChange(current, save, () => api('users-batch', {
+      prefix: f.prefix.value.trim(), count: Number(f.count.value), quota_gb: Number(f.quota.value), reset_day: Number(f.reset.value || 0),
+      max_ips: Number(f.ips.value || 0), note: f.note.value, expire_days: f.mode.value === 'days' ? days : 0, expire_after_days: f.mode.value === 'first' ? days : 0
+    }), r => toast(Array.isArray(r.ids) ? t('batch_made') + ' ' + r.ids.length : t('saved')), r => {
+      if (visit !== S.viewSeq) return;
+      S.sel = new Set(r.ids); S.f = 'all'; S.q = '';
+      const search = $('uSearch'); if (search) search.value = '';
+      if (S.view !== 'users') go('users');
+    });
   };
   $('drawer').replaceChildren(h('div', {class: 'dr-h'}, h('span', {class: 'ava', style: 'background:var(--accent)'}, icon('users')),
       h('div', null, h('b', null, t('batch_add'))), h('button', {class: 'btn ghost icon', onclick: closeDrawer, title: KT.cancel}, icon('x'))),
@@ -1529,27 +1552,17 @@ async function openUser(id, first) {
   const histBox = h('div', {class: 'chart h160'});
   const devBox = h('div'), reqBox = h('div');
   const pwIn = h('input', {type: 'password', autocomplete: 'new-password', placeholder: t('pw_ph'), 'aria-label': t('pw_ph')});
-  const ringBox = h('div', {class: 'ring-box'}, h('div', {class: 'chart'}), h('div', {class: 'lbl'}, h('b', null, q != null ? fmt.pct(fraction) : '∞'), h('small', null, t('used'))));
-  const act = async (btn, fn, ok) => {
-    if (!current() || btn?.disabled) return;
-    if (btn) btn.disabled = true;
-    let r;
-    try { r = await fn(); }
-    catch (e) { if (current()) err(e); if (btn) btn.disabled = false; return; }
-    if (!current()) return;
+  const ringBox = h('div', {class: 'ring-box'}, h('div', {class: 'chart'}), h('div', {class: 'lbl'}, h('b', null, q == null ? '∞' : fraction >= 10 ? '999%+' : fmt.pct(fraction)), h('small', null, q == null ? t('unlimited') : t('used'))));
+  const act = async (btn, fn, ok) => saveDrawerChange(current, btn, fn, r => {
     if (r?.skip_reason) toast(t('skip_' + r.skip_reason), 'err');
     else if (r?.still_paused) toast(t('still_' + r.still_paused), 'err');
     else toast(ok || t('saved'));
-    const loaded = await reloadSavedUsers(current);
-    if (!current()) return;
-    closeDrawer();
-    if (loaded && S.view === 'users') drawUsers();
-  };
+  });
   const actBtn = (cls, ic, label, onClick) => { const b = h('button', {class: cls}, ...(ic ? [icon(ic)] : []), label); b.onclick = () => onClick(b); return b; };
   const imp = links.import;
   const sep = L === 'zh' ? '：' : ': ';
   $('drawer').replaceChildren(
-    h('div', {class: 'dr-h'}, h('span', {class: 'ava', style: 'background:' + AVA[u.id % AVA.length]}, (u.name[0] || '?').toUpperCase()),
+    h('div', {class: 'dr-h'}, h('span', {class: 'ava', style: 'background:' + AVA[u.id % AVA.length]}, sealText(u.name || '?')),
       h('div', null, h('b', null, first ? t('done_title') : u.name), h('small', null, first ? t('done_sub') : (noteText(u.note) || ('#' + u.id)))),
       h('button', {class: 'btn ghost icon', onclick: closeDrawer, title: KT.cancel}, icon('x'))),
     h('div', {class: 'dr-b'},
@@ -1700,19 +1713,10 @@ function editUser(u) {
       body.expire_after_days = days;
     }
     if (!Object.keys(body).length) return closeDrawer();
-    save.disabled = true;
-    let r;
-    try { r = isNew ? await api('users', body) : await api(`users/${u.id}/save`, body); }
-    catch (er) { if (current()) err(er); save.disabled = false; return; }
-    if (!current()) return;
-    toast((r && r.period_ends ? t('period_ends').replace('{d}', r.period_ends) : t('saved')) +
-      (r && r.limits_passed_on ? ' ' + t('passed_on').replace('{n}', r.limits_passed_on) : ''));
-    const loaded = await reloadSavedUsers(current);
-    if (!current()) return;
-    closeDrawer();
-    if (!loaded) return;
-    if (S.view === 'users') drawUsers();
-    if (isNew && r.id) openUser(r.id);
+    await saveDrawerChange(current, save, () => isNew ? api('users', body) : api(`users/${u.id}/save`, body),
+      r => toast((r && r.period_ends ? t('period_ends').replace('{d}', r.period_ends) : t('saved')) +
+        (r && r.limits_passed_on ? ' ' + t('passed_on').replace('{n}', r.limits_passed_on) : '')),
+      r => { if (isNew && r.id) openUser(r.id); });
   };
   $('drawer').replaceChildren(h('div', {class: 'dr-h'}, h('span', {class: 'ava', style: 'background:var(--accent)'}, icon(isNew ? 'plus' : 'edit')),
       h('div', null, h('b', null, isNew ? t('add_user') : u.name), h('small', null, isNew ? '' : '#' + u.id)),
