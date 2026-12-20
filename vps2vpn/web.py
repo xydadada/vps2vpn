@@ -1979,7 +1979,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # A repeated account must not have its quota or expiry extended
             # twice. Preserve request order after de-duplication.
             ids = list(dict.fromkeys(user_id(i) for i in raw_ids))
-            value = number(d.get('value'))
+            # Zero explicitly removes the cap. Missing data must never do that.
+            value = number(d.get('value'), empty=math.nan if action == 'set_quota' else 0)
         except (TypeError, ValueError, OverflowError):    # a 310-digit JSON integer overflows float()
             return self.json({'error': 'invalid number'}, 400)
         if not math.isfinite(value) or abs(value) > 1e6:
@@ -3149,7 +3150,7 @@ def user_fields(d):
     out = {}
     try:
         if 'quota_gb' in d:
-            q = number(d['quota_gb'])
+            q = number(d['quota_gb'], empty=math.nan)
             if not math.isfinite(q) or q > 1e6:     # max(0, nan) would quietly mean "unlimited"
                 return 'invalid number'
             if q < 0:                                # -5 typed for 5 would be 0 = unlimited, not 5 GB

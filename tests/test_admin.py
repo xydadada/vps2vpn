@@ -792,6 +792,27 @@ class AdminWeb(tu.Base):
         self.assertEqual([(db.user(i)['used_up'], db.user(i)['used_down'], db.user(i)['extra_gb'])
                           for i in (first, second)], [(100, 200, 1), (100, 200, 1)])
 
+    def test_blank_quota_cannot_reactivate_a_paused_account(self):
+        self.login()
+        uid = db.add_user('quota-paused', 10, enabled=0, disabled_reason='quota', used_down=11 * GIB)
+        other = db.add_user('still-capped', 20)
+        for fields in ({}, {'value': None}, {'value': ''}, {'value': ' '}, {'value': False}):
+            with self.subTest(fields=fields):
+                status, body, _ = self.req('POST', '/adm/api/users-bulk',
+                                           {'ids': [other, uid], 'action': 'set_quota', **fields})
+                self.assertEqual(status, 400, body)
+                self.assertEqual(db.user(other)['quota_gb'], 20)
+                self.assertEqual(db.user(uid)['enabled'], 0)
+        for blank in (None, ''):
+            status, body, _ = self.req('POST', '/adm/api/users/%d/save' % uid, {'quota_gb': blank})
+            self.assertEqual(status, 400, body)
+            self.assertEqual(db.user(uid)['quota_gb'], 10)
+            self.assertEqual(db.user(uid)['disabled_reason'], 'quota')
+        status, body, _ = self.req('POST', '/adm/api/users-bulk',
+                                   {'ids': [uid], 'action': 'set_quota', 'value': 0})
+        self.assertEqual(status, 200, body)
+        self.assertEqual((db.user(uid)['quota_gb'], db.user(uid)['enabled']), (0, 1))
+
     def test_bulk_value_too_large_for_float_is_rejected_not_500(self):
         self.login()
         uid = db.add_user('bulk-huge', 10)
