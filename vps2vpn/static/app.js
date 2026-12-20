@@ -384,7 +384,11 @@ async function api(path, body, opts = {}) {
   const session = S.sessionSeq;
   // Retry the same unacknowledged grant with its original key. A confirmed grant
   // must not prevent an intentional second grant of the same amount.
-  const batch = path === 'users-batch' || (path === 'users-bulk' && ['add_extra', 'extend', 'add_gb'].includes(body?.action));
+  const grant = path === 'users-bulk' && ['add_extra', 'extend', 'add_gb'].includes(body?.action);
+  const batch = path === 'users-batch' || grant;
+  // Rechecking the same accounts can change Set iteration order. Keep both
+  // the retry key and the server's request fingerprint stable.
+  if (grant && Array.isArray(body.ids)) body = {...body, ids: [...body.ids].sort((a, b) => a - b)};
   const payload = body === undefined ? undefined : JSON.stringify(body);
   let pending, key;
   if (batch) {
@@ -833,7 +837,9 @@ function go(v, how) {
 }
 
 async function refresh(manual) {
-  if (!$('view') || (S.refreshing && !manual)) return;
+  // A live poll cannot supply new accounts, and must not supersede a
+  // full state request that is loading them after a save.
+  if (!$('view') || (!manual && (S.refreshing || S.loadingSettings))) return;
   S.refreshing = true;
   const seq = ++S.refreshSeq, startView = S.view, current = pageCurrent(S.view);
   try {

@@ -61,6 +61,29 @@ pending[0].resolve(state('old')); await old;
 assert.equal(S.data.name, 'fresh');
 ''')
 
+    def test_home_poll_does_not_discard_a_new_accounts_full_snapshot(self):
+        self.run_js('''
+S.view='home'; S.fullAt=Date.now();
+S.data={...state('old'),version:'1',users:[{id:1}]};
+const saved=reloadSavedUsers(()=>true);
+assert.equal(pending[0].path,'state');
+const poll=refresh(false);
+if(pending[1])pending[1].resolve({version:'1',users:[],health:{time:2}});
+pending[0].resolve({...state('new'),version:'1',users:[{id:1},{id:2}]});
+assert.equal(await saved,true);
+assert.deepEqual(S.data.users.map(u=>u.id),[1,2],'openUser needs the newly created account');
+await settle();
+for(const item of pending.slice(1))item.resolve({days:[]});
+await poll;
+assert.equal(pending.length,1);
+const next=refresh(false);
+assert.equal(pending[1].path,'state?part=live');
+pending[1].resolve({version:'1',users:[],health:{time:3}});
+await settle();if(pending[2])pending[2].resolve({days:[]});
+await next;
+assert.equal(S.data.users.length,2);
+''')
+
     def test_older_traffic_failure_cannot_clear_newer_history(self):
         self.run_js('''
 const old = loadDays(), fresh = loadDays();
@@ -364,6 +387,29 @@ const fetch=async(path,opts)=>{
   assert.notEqual(keys[3],keys[5]);
   await api('settings',{});
   assert.equal(keys[6],undefined);
+  process.stdout.write('done');
+})().catch(e=>{console.error(e);process.exit(1);});
+''')
+
+    def test_reselecting_the_same_accounts_in_another_order_retries_one_grant(self):
+        self.run_node('''
+const assert=require('node:assert/strict'),S={sessionSeq:1},KT={net:'offline'};
+const requests=[],crypto=require('node:crypto').webcrypto;
+const fetch=async(path,opts)=>{
+  requests.push([opts.headers['X-V2V-Request'],opts.body]);
+  if(requests.length===1)throw Error('lost receipt');
+  return {status:200,ok:true,json:async()=>({ok:true})};
+};
+''' + section('async function api(', 'const err =') + '''
+(async()=>{
+  const send=ids=>api('users-bulk',{ids, action:'add_extra', value:5});
+  const ids=[15,2];
+  await assert.rejects(send(ids));
+  await send([2,15]);
+  assert.deepEqual(requests[1],requests[0]);
+  assert.deepEqual(ids,[15,2]);
+  await send([2,15]);
+  assert.notEqual(requests[2][0],requests[1][0]);
   process.stdout.write('done');
 })().catch(e=>{console.error(e);process.exit(1);});
 ''')
