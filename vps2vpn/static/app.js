@@ -385,7 +385,7 @@ async function api(path, body, opts = {}) {
   // Retry the same unacknowledged grant with its original key. A confirmed grant
   // must not prevent an intentional second grant of the same amount.
   const grant = path === 'users-bulk' && ['add_extra', 'extend', 'add_gb'].includes(body?.action);
-  const batch = path === 'users-batch' || grant;
+  const batch = path === 'users-batch' || (path === 'users' && body !== undefined) || grant;
   // Rechecking the same accounts can change Set iteration order. Keep both
   // the retry key and the server's request fingerprint stable.
   if (grant && Array.isArray(body.ids)) body = {...body, ids: [...body.ids].sort((a, b) => a - b)};

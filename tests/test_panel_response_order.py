@@ -387,6 +387,12 @@ const fetch=async(path,opts)=>{
   assert.notEqual(keys[3],keys[5]);
   await api('settings',{});
   assert.equal(keys[6],undefined);
+  fail=true;await assert.rejects(api('users',{name:'Team'}));
+  fail=false;await api('users',{name:'Team'});
+  assert.ok(keys[7]);
+  assert.equal(keys[7],keys[8]);
+  await api('users/1/save',{note:'edited'});
+  assert.equal(keys[9],undefined);
   process.stdout.write('done');
 })().catch(e=>{console.error(e);process.exit(1);});
 ''')

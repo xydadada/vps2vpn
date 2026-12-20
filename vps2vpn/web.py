@@ -1583,7 +1583,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json({'error': changes}, 400)
         admin_user = re.sub(r'[\x00-\x1f\x7f]', '', str(d.get('username') or 'admin')).strip()[:32] or 'admin'
         changes.update(admin_user=admin_user, admin_hash=secure.hash_password(pw))   # slow: before the lock
-        first = re.sub(r'[\x00-\x1f\x7f]', '', str(d.get('first_user') or 'me')).strip()[:32] or 'me'
+        first = _account_name(d.get('first_user')) or 'me'
         # Two requests with the setup link (a double click, two tabs) both passed the checks above on the
         # settings read at the start. Only the first one sets the server up; the second must not replace its
         # admin password or get a session of its own.
@@ -1936,19 +1936,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             clean = [{k: v for k, v in u.items() if k not in secret_fields} for u in db.users()]
             return self.json({'users': clean})
         d = self.body_json()
-        name = re.sub(r'[\x00-\x1f\x7f]', '', str(d.get('name', ''))).strip()[:32]
-        if not name:
-            return self.json({'error': 'name required'}, 400)
-        if db.user_by_name(name):
-            return self.json({'error': 'name already used'}, 400)
         fields = user_fields(d)
         if isinstance(fields, str):
             return self.json({'error': fields}, 400)
-        uid = db.add_user(name, fields.get('quota_gb', 0), fields.get('expire_at', 0), fields.get('reset_day', 0),
-                          fields.get('note', ''), max_ips=fields.get('max_ips', 0),
-                          expire_after_days=fields.get('expire_after_days', 0), **_limit_fields(fields))
+        name = fields.get('name')
+        if not name:
+            return self.json({'error': 'name required'}, 400)
+        # Login and restore compare names with NOCASE, but SQLite's UNIQUE
+        # constraint is case sensitive. Reserve the name in the write transaction.
+        with db.transaction() as conn:
+            record = _batch_receipt(conn, self.headers, 'users', d)
+            if db.user_by_name(name):
+                raise _BadRequest('name already used')
+            uid = db.add_user(name, fields.get('quota_gb', 0), fields.get('expire_at', 0), fields.get('reset_day', 0),
+                              fields.get('note', ''), max_ips=fields.get('max_ips', 0),
+                              expire_after_days=fields.get('expire_after_days', 0), **_limit_fields(fields))
+            result = {'ok': True, 'id': uid}
+            if record:
+                record(result)
         apply_async()
-        return self.json({'ok': True, 'id': uid})
+        return self.json(result)
 
     def api_users_batch(self, method, s):
         """Create many accounts at once: prefix-01, prefix-02, ... with the same limits."""
@@ -3185,6 +3192,11 @@ def _limit_fields(fields):
     return {k: fields[k] for k in ('servers', 'speed_mbps', 'throttle_mbps') if k in fields}
 
 
+def _account_name(value):
+    # Names also appear in a one-line comment in the subscription.
+    return re.sub(r'[\x00-\x1f\x7f\x85\u2028\u2029]+', '', str(value or '')).strip()[:32].rstrip()
+
+
 def user_fields(d):
     out = {}
     try:
@@ -3248,11 +3260,9 @@ def user_fields(d):
                 out['servers'] = db.clean_servers(d['servers'])
             except ValueError as e:
                 return str(e)
-        # control characters as on creation: a line break in a name would end the comment line it is printed
-        # on in the Clash file and start YAML of its own
-        name = re.sub(r'[\x00-\x1f\x7f\x85\u2028\u2029]+', '', str(d['name'])).strip() if 'name' in d else ''
+        name = _account_name(d.get('name'))
         if name:
-            out['name'] = name[:32]
+            out['name'] = name
     except (TypeError, ValueError, OverflowError):
         return 'invalid number'
     return out

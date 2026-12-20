@@ -570,6 +570,53 @@ class AdminWeb(tu.Base):
         self.assertEqual((row['throttle_mbps'], row['limit_mbps']), (2.0, 0.0))
         self.assertIn('active', json.loads(body)['shaper'])
 
+    def test_concurrent_creation_preserves_login_and_backup_name_uniqueness(self):
+        self.login()
+        ready = threading.Barrier(2)
+        validate = web.user_fields
+        results = []
+
+        def together(data):
+            fields = validate(data)
+            ready.wait(timeout=5)
+            return fields
+
+        def create(name):
+            results.append(self.req('POST', '/adm/api/users', {'name': name, 'quota_gb': 10})[0])
+
+        with mock.patch.object(web, 'user_fields', together):
+            threads = [threading.Thread(target=create, args=(name,)) for name in ('Team', 'team')]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(10)
+        self.assertEqual(sorted(results), [200, 400])
+        self.assertEqual(len(db.users()), 1)
+        db.import_all(db.export_all())
+        self.assertEqual(db.user_by_name('TEAM')['quota_gb'], 10)
+
+    def test_single_creation_lost_receipt_returns_the_original_account(self):
+        self.login()
+        data = {'name': 'Team', 'quota_gb': 10}
+        headers = {'X-V2V-Request': 'a' * 32}
+        first = self.req('POST', '/adm/api/users', data, headers=headers)[:2]
+        self.assertEqual(first[0], 200)
+        retry = self.req('POST', '/adm/api/users', data, headers=headers)[:2]
+        self.assertEqual(retry, first)
+        self.assertEqual(len(db.users()), 1)
+        self.assertEqual(self.req('POST', '/adm/api/users', data)[0], 400)
+        other = dict(data, name='New')
+        self.assertEqual(self.req('POST', '/adm/api/users', other, headers=headers)[0], 400)
+        self.assertEqual(len(db.users()), 1)
+
+    def test_creation_and_rename_use_the_same_display_name(self):
+        self.login()
+        raw = 'Team' + chr(0x85) + 'A' + chr(0x2028) + 'B' + chr(0x2029) + 'C'
+        code, body, _ = self.req('POST', '/adm/api/users', {'name': raw})
+        self.assertEqual(code, 200)
+        self.assertEqual(db.user(json.loads(body)['id'])['name'], 'TeamABC')
+        self.assertEqual(self.req('POST', '/adm/api/users', {'name': 'teamabc'})[0], 400)
+
     def test_batch_rolls_back_a_partial_creation_before_retry(self):
         self.login()
         data = {'prefix': 'trial', 'count': 3, 'quota_gb': 10}
