@@ -434,7 +434,7 @@ const LiquidPill=(()=>{
 /* Liquid Glass specular sheen: one passive delegated pointermove listener, rAF-coalesced, skipped on touch / reduced motion. */
 if(typeof document!=='undefined'&&typeof window!=='undefined'){let sheenEl=null,sheenX=0,sheenY=0,sheenRaf=0;
  document.addEventListener('pointermove',e=>{if(e.pointerType==='touch'||isReducedMotion())return;
-  const el=e.target&&e.target.closest?e.target.closest('.kpi,.node-card,.site,.btn.primary,.m-hero,.m-stats>div'):null;
+  const el=e.target&&e.target.closest?e.target.closest('.kpi,.node-card,.site,.btn.primary,.m-hero'):null;
   if(!el){if(sheenEl){sheenEl.style.removeProperty('--mx');sheenEl.style.removeProperty('--my');sheenEl=null;}return;}
   if(sheenEl&&sheenEl!==el){sheenEl.style.removeProperty('--mx');sheenEl.style.removeProperty('--my');}
   sheenEl=el;sheenX=e.clientX;sheenY=e.clientY;

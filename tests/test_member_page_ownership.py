@@ -61,6 +61,22 @@ const startRotation = async () => {const p=findButton(t('rotate')).onclick();con
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'done', 'the async scenario must complete')
 
+    def test_balance_distinguishes_unlimited_from_fully_shared_and_used_up(self):
+        self.run_js(r'''
+const show=async (quota,effective,used)=>{
+  const ready=renderHome();
+  answer(pending.length-1,{...member('name'),quota_gb:quota,quota_eff:effective,used_down:used});
+  await ready;
+  const byClass=cls=>[...nodes].reverse().find(n=>n.attrs.class===cls);
+  return [textOf(byClass('lbl')),byClass('m-totals').children.map(textOf)];
+};
+assert.deepEqual(await show(0,0,123),['∞Quota',['Used123','Quotaunlimited']]);
+assert.deepEqual(await show(1,0,0),['1Used',['Left0','Used0','Quota0']]);
+assert.deepEqual(await show(1,1,2*GB),['2Used',['Left0','Used'+2*GB,'Quota'+GB]]);
+assert.deepEqual(await show(1,1,11*GB),['999%+Used',['Left0','Used'+11*GB,'Quota'+GB]]);
+assert.deepEqual(await show(1,1,GB/2),['0.5Used',['Left'+GB/2,'Used'+GB/2,'Quota'+GB]]);
+''')
+
     def test_android_only_offers_a_matching_download_and_waits_for_a_tap(self):
         self.run_js(r'''
 const render = async (ua, files) => {

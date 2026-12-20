@@ -53,13 +53,15 @@ const T = {
     rotate_q: '更换后旧链接立即失效，所有设备都需要重新导入。', rotated: '已更换，请重新导入到 App',
     rotate_q_link: '更换后，当前页面的网址也会失效，请务必保存好新链接。通过链接设置的登录密码也会一起作废，需要在新页面重新设置。',
     new_link: '新的订阅链接', new_link_tip: '旧链接已失效。请复制并保存新链接，然后在每台设备上重新导入。', copy_short: '复制', close: '关闭',
-    rt: '我的分流', rt_tip: '按自己的网络和习惯调整分流，只影响你自己的订阅。选「跟随管理员」时用管理员的设置。改完后，vps2vpn 客户端会自动更新；其他 App 在下次更新订阅时生效（也可以在 App 里手动更新）。',
+    rt: '我的分流', rt_tip: '开关自动保存，只影响你的订阅。vps2vpn 会自动刷新订阅，其他 App 可手动刷新。选「跟随管理员」可恢复默认设置。',
     rt_follow: '跟随管理员', rt_on: '开', rt_off: '关', rt_saved: '已保存，App 更新订阅后生效',
     rt_pending: '上次提交已保存。你又修改了规则，请再次点击「保存规则」。',
     rt_unsaved: '有未保存的规则',
-    rt_tcp_first: 'TCP 优先：先用 Reality，再用 Hysteria 2 / TUIC（UDP 常被限速的网络，如部分校园网、公司网）', rt_block_ads: '屏蔽广告',
-    rt_ai_group: '单独的「AI 服务」分组（ChatGPT、Claude、Gemini 等）', rt_sub_compact: '有多台服务器时，「节点选择」只列出各台服务器（列表更短）',
-    rt_sub_flags: '服务器名前加国旗', rt_auto_all_rates: '低倍率服务器都无法连接时，「自动选择」也可以换到高倍率服务器（会多扣流量）',
+    rt_tcp_first: '优先使用 TCP', rt_tcp_first_hint: '先试 REALITY，再试 Hysteria 2 或 TUIC，适合 UDP 受限的网络。', rt_block_ads: '屏蔽广告',
+    rt_ai_group: '单独显示 AI 服务分组', rt_ai_group_hint: '包括 ChatGPT、Claude 和 Gemini 等服务。',
+    rt_sub_compact: '精简节点列表', rt_sub_compact_hint: '「节点选择」只列出服务器，方便快速切换。',
+    rt_sub_flags: '在服务器名前显示国旗', rt_auto_all_rates: '允许切换到高倍率服务器',
+    rt_auto_all_rates_hint: '低倍率服务器都无法连接时才自动切换，会消耗更多额度。',
     rt_lists: '我自己的规则', rt_lists_tip: '一行一个：域名（含它的子域名，如 example.com）、keyword:关键词，或 IP 段（如 203.0.113.0/24）。每类最多 {n} 条。优先级：屏蔽 > 直连 > 走代理 > 管理员的规则。管理员禁止的 BT 下载和管理员的屏蔽列表，这里改不了。',
     rt_block: '屏蔽（不能访问）', rt_direct: '直连（不走代理）', rt_proxy: '走代理', rt_save: '保存规则',
     wx: '在微信 / QQ 中无法打开 App。请点击右上角 ···，选择「在浏览器打开」；或点击「复制订阅链接」，再到 App 中导入。'
@@ -114,13 +116,15 @@ const T = {
     rotate_q: 'The old link stops working immediately and every device must re-import.', rotated: 'Done. Import the new link into your apps.',
     rotate_q_link: 'The address of this very page stops working too, so save the new link. A password set through a link is cleared as well; set it again on the new page.',
     new_link: 'Your new subscription link', new_link_tip: 'The old link no longer works. Copy and keep this one, and re-import it on every device.', copy_short: 'Copy', close: 'Close',
-    rt: 'My routing', rt_tip: 'Adjust routing to your own network and habits; only your own subscription changes. "Admin\u2019s choice" uses the admin\u2019s setting. The vps2vpn app picks a change up by itself; other apps at their next subscription update (or update it by hand in the app).',
+    rt: 'My routing', rt_tip: 'Switches save automatically for this subscription. vps2vpn refreshes your subscription automatically. In other apps, refresh it manually. Choose “Admin’s choice” to restore the default.',
     rt_follow: 'Admin\u2019s choice', rt_on: 'On', rt_off: 'Off', rt_saved: 'Saved; it applies once the app updates the subscription',
     rt_pending: 'Your earlier changes were saved. Save again to include your latest edits.',
     rt_unsaved: 'Unsaved rule changes',
-    rt_tcp_first: 'TCP first: Reality before Hysteria 2 / TUIC (for networks that slow UDP down, such as some campus or office networks)', rt_block_ads: 'Block ads',
-    rt_ai_group: 'Separate "AI" group (ChatGPT, Claude, Gemini…)', rt_sub_compact: 'With several servers, "Proxy" lists the servers only (a shorter list)',
-    rt_sub_flags: 'Country flag in front of server names', rt_auto_all_rates: '"Auto" may also move to a server with a higher rate when every cheaper one is down (uses more quota)',
+    rt_tcp_first: 'Prefer TCP', rt_tcp_first_hint: 'Try REALITY before Hysteria 2 or TUIC on networks that restrict UDP.', rt_block_ads: 'Block ads',
+    rt_ai_group: 'Separate AI group', rt_ai_group_hint: 'Group services like ChatGPT, Claude and Gemini together.',
+    rt_sub_compact: 'Shorter proxy list', rt_sub_compact_hint: 'With multiple servers, show only server names in “Proxy”.',
+    rt_sub_flags: 'Show country flags', rt_auto_all_rates: 'Allow higher-rate servers',
+    rt_auto_all_rates_hint: 'Auto can use these when all lower-rate servers are down. This uses more quota.',
     rt_lists: 'My own rules', rt_lists_tip: 'One per line: a domain (and the names under it, e.g. example.com), keyword:word, or an address block (e.g. 203.0.113.0/24). Up to {n} per list. Order: block > direct > proxy > the admin\u2019s rules. The admin\u2019s BitTorrent block and block list still apply.',
     rt_block: 'Block', rt_direct: 'Direct (no proxy)', rt_proxy: 'Through the proxy', rt_save: 'Save rules',
     wx: 'Apps cannot be opened from inside WeChat / QQ. Tap ··· at the top right and choose "Open in browser", or copy the subscription link into your app.'
@@ -327,24 +331,26 @@ async function renderHome() {
   const top = h('header', {class: 'm-top'}, brand(), h('div', {class: 'm-acts'},
     h('div', {class: 'seg', role: 'group', 'aria-label': t('theme')}, ['auto', 'light', 'dark'].map(v => h('button', {'data-theme-btn': v, 'aria-label': t('theme_' + v), title: t('theme_' + v)}, icon(v === 'auto' ? 'auto' : v === 'light' ? 'sun' : 'moon')))),
     logoutBtn));
-  const ringBox = h('div', {class: 'ring-box'}, h('div', {class: 'chart'}), h('div', {class: 'lbl'}, h('b', null, q != null ? fmt.pct(frac) : '∞'), h('small', null, t('used'))));
+  const percent = q == null ? '∞' : frac >= 10 ? '999%+' : fmt.pct(frac);
+  const ringBox = h('div', {class: 'ring-box'}, h('div', {class: 'chart'}), h('div', {class: 'lbl'}, h('b', null, percent), h('small', null, q == null ? t('quota') : t('used'))));
   const stat = (k, v) => h('div', null, h('small', null, k), h('b', null, v));
   const on = me.online;
   const dev = on ? (on.devices != null ? on.devices : on.ips.length) : 0;
   const hero = h('div', {class: 'panel m-hero'}, h('div', {class: 'panel-b'},
-    h('div', {class: 'm-hello'}, h('div', null, h('div', {class: 'kicker'}, t('kicker')), h('h1', null, me.name)),
+    h('div', {class: 'm-hello'}, h('h1', null, me.name),
       me.enabled ? chip('ok', t('ok')) : chip(me.disabled_reason === 'devices' ? 'warn' : 'bad', t(reason)),
       on ? chip('info', t('online_now') + (dev ? ' · ' + dev + ' ' + tn('devices', dev) : '')) : chip('off', t('offline'))),
-    h('div', {class: 'usage-hero'}, ringBox, h('div', {class: 'mini-stats m-stats'},
-      stat(t('used'), fmt.bytes(used)), stat(t('quota'), q != null ? fmt.bytes(q) : t('unlimited')),
-      // what the server lets this account still use, as the apps show it: unused invite codes do not stop it
-      // (using their share only voids them, #373), so they are explained by the invite panel, not taken off here
-      stat(t('left'), q != null ? fmt.bytes(Math.max(0, q - used)) : t('unlimited')),
-      stat(t('expires'), !me.expire_at && me.expire_after_days ? t('first_use').replace('{n}', me.expire_after_days) : dateStr(me.expire_day || me.expire_at)),
-      me.extra_gb ? stat(t('extra'), '+' + me.extra_gb + ' GB') : null,
-      stat('↓ ' + t('down'), fmt.bytes(me.used_down)), stat('↑ ' + t('up_'), fmt.bytes(me.used_up)),
-      stat(t('reset'), me.next_reset ? dateStr(me.next_reset_day || me.next_reset) : t('none')),
-      me.shared_gb ? stat(t('shared'), me.shared_gb + ' GB') : me.invited_by ? stat(t('invited_by'), me.invited_by) : null))));
+    h('div', {class: 'm-usage'},
+      h('div', {class: 'm-balance'}, ringBox, h('div', {class: 'm-totals'},
+        // Unused invitations do not reduce the amount the account can use (#373).
+        q != null ? stat(t('left'), fmt.bytes(Math.max(0, q - used))) : null,
+        stat(t('used'), fmt.bytes(used)), stat(t('quota'), q != null ? fmt.bytes(q) : t('unlimited')))),
+      h('div', {class: 'm-stats'},
+        stat(t('reset'), me.next_reset ? dateStr(me.next_reset_day || me.next_reset) : t('none')),
+        stat(t('expires'), !me.expire_at && me.expire_after_days ? t('first_use').replace('{n}', me.expire_after_days) : dateStr(me.expire_day || me.expire_at)),
+        stat('↓ ' + t('down'), fmt.bytes(me.used_down)), stat('↑ ' + t('up_'), fmt.bytes(me.used_up)),
+        me.extra_gb ? stat(t('extra'), '+' + me.extra_gb + ' GB') : null,
+        me.shared_gb ? stat(t('shared'), me.shared_gb + ' GB') : me.invited_by ? stat(t('invited_by'), me.invited_by) : null))));
   const days = h('div', {class: 'chart h160'});
   const im = me.import;
   const ua = navigator.userAgent || '';
@@ -397,9 +403,9 @@ async function renderHome() {
       ...statusAlerts(me, used, q),
       M.hello.mode === 'link' ? h('div', {class: 'alert'}, icon('lock'), t('link_mode')) : null,
       hero,
-      h('div', {class: 'grid g-2-1'}, importP, apps),
+      h('div', {class: mobile ? 'grid' : 'grid g-2-1'}, importP, apps),
       panel(t('history'), t('history_sub'), h('div', {class: 'legend'}, h('span', {style: '--c:var(--down)'}, t('down')), h('span', {style: '--c:var(--up)'}, t('up_'))), days),
-      h('div', {class: 'grid g-2'}, ...blocks))));
+      h('div', {class: 'grid g-2 m-sections'}, ...blocks))));
   Theme.mount();
   new Ring(ringBox.firstChild).set(frac, frac > .9 ? 'danger' : 'down');
   new DayBars(days).set(me.history.map(x => ({day: x.day, upload: x.up, download: x.down})), dayWindow(me.today, 30));
@@ -718,7 +724,9 @@ function routingPanel() {
       M.routingSwitches.set(k, request);
       return followSwitch(request);
     }; });
-    return h('div', {class: 'm-rt-row'}, h('span', null, t('rt_' + k)), seg);
+    const hint = T[L]['rt_' + k + '_hint'];
+    return h('div', {class: 'm-rt-row'}, h('div', {class: 'm-rt-label'}, h('b', null, t('rt_' + k)),
+      hint ? h('small', null, hint) : null), seg);
   });
   const ta = {}, draft = M.routingDraft;
   const unsaved = h('span', {class: 'muted m-tip', role: 'status'}, t('rt_unsaved'));
