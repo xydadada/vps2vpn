@@ -350,7 +350,7 @@ class ExpiryInThePanelsTimeZone(tu.Base):
         for bad in ('31/12/2026', '2026-13-01', '2026-02-30', 'x'):
             self.assertIsInstance(web.user_fields({'expire_date': bad}), str, bad)
         js = _static('app.js')
-        self.assertIn('{expire_date: exp}', js)
+        self.assertIn('body.expire_date = f.exp.value', js)
         self.assertNotIn("T23:59:59').getTime()", js)                   # the browser's time zone is not used
 
     def test_lists_and_member_page_show_the_day_there(self):

@@ -136,7 +136,15 @@ form.onsubmit({preventDefault(){}}).catch(e=>{console.error(e);process.exit(1);}
                                         input=json.dumps({'user': user, 'date': date}),
                                         capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                changes = web.user_fields(json.loads(result.stdout))
+                submitted = json.loads(result.stdout)
+                self.assertNotIn('expire_at', submitted)
+                if date == user['expire_day']:
+                    self.assertNotIn('expire_date', submitted)
+                    self.assertNotIn('expire_after_days', submitted)
+                else:
+                    self.assertEqual(submitted['expire_date'], date)
+                    self.assertEqual(submitted['expire_after_days'], 0)
+                changes = web.user_fields(submitted)
                 self.assertIsInstance(changes, dict, changes)
                 db.update_user(uid, **changes)
                 expected = original_expiry if date == user['expire_day'] else clock.day_end(date)
