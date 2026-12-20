@@ -247,6 +247,28 @@ S.viewSeq+=2;confirm(true);await operation;assert.equal(calls,0);process.stdout.
 })().catch(e=>{console.error(e);process.exit(1);});
 ''')
 
+    def test_opening_the_next_form_clears_old_success_receipts_only(self):
+        self.run_js("""
+const assert=require('node:assert/strict');
+let editing=false, receipts=3;
+const S={}, drawerPush=()=>{}, t=k=>k;
+const drawer={classList:{contains:()=>false,add(){}}, setAttribute(){},
+  querySelector:q=>q==='form' && editing ? {} : null};
+const $=()=>drawer;
+const document={body:{style:{}},querySelectorAll:q=>{
+  if(q==='.app,.tabbar')return [];
+  assert.equal(q,'#toasts .toast:not(.err)');
+  return Array.from({length:receipts},()=>({remove(){receipts--;}}));
+}};
+""" + section('function openDrawer()', 'function closeDrawer(') + """
+openDrawer();
+assert.equal(receipts,3);
+editing=true;
+openDrawer();
+assert.equal(receipts,0);
+process.stdout.write('done');
+""")
+
     def test_user_drawers_preserve_concurrent_changes_and_require_explicit_limits(self):
         self.run_js(r"""
 const assert = require('node:assert/strict');

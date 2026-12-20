@@ -1438,6 +1438,8 @@ function drawerPush() {
 }
 function openDrawer() {
   const d = $('drawer');
+  // Old save receipts can cover the next form's controls on a phone.
+  if (d.querySelector('form')) document.querySelectorAll('#toasts .toast:not(.err)').forEach(el => el.remove());
   if (!d.classList.contains('on')) S.drawerOpener = document.activeElement;
   drawerPush();
   d.inert = false;
