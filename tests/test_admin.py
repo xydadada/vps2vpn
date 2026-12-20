@@ -600,6 +600,35 @@ class AdminWeb(tu.Base):
         self.assertEqual(status, 200, body)
         self.assertEqual([db.user(i)['name'] for i in json.loads(body)['ids']], ['team-42', 'team-1002'])
 
+    def test_retried_batch_grants_return_the_original_receipt(self):
+        self.login()
+        def post(endpoint, payload, key):
+            return self.req('POST', '/adm/api/' + endpoint, payload, headers={'X-V2V-Request': key})[:2]
+
+        batch = {'prefix': 'trial', 'count': 2, 'quota_gb': 10, 'expire_days': 1}
+        first = post('users-batch', batch, 'a' * 32)
+        self.assertEqual(first[0], 200)
+        self.assertEqual(post('users-batch', batch, 'a' * 32), first)
+        self.assertEqual(post('users-batch', dict(batch, count=3), 'a' * 32)[0], 400)
+        self.assertEqual(post('users-batch', batch, 'invalid')[0], 400)
+        self.assertEqual(len(db.users()), 2)
+        ids = json.loads(first[1])['ids']
+        expiry = db.user(ids[0])['expire_at']
+        for action, key in [('add_extra', 'b'), ('extend', 'c'), ('add_gb', 'd')]:
+            grant = {'action': action, 'ids': ids, 'value': 5}
+            receipt = post('users-bulk', grant, key * 32)
+            self.assertEqual(receipt[0], 200)
+            self.assertEqual(post('users-bulk', grant, key * 32), receipt)
+        for uid in ids:
+            user = db.user(uid)
+            self.assertEqual((user['extra_gb'], user['quota_gb'], user['expire_at']), (5, 15, expiry + 5 * 86400))
+        self.assertEqual(post('users-bulk', grant, 'e' * 32)[0], 200)
+        self.assertEqual(db.user(ids[0])['quota_gb'], 20)
+        db.x('UPDATE admin_receipts SET expires=0')
+        self.assertEqual(post('users-bulk', grant, 'e' * 32)[0], 200)
+        self.assertEqual(db.user(ids[0])['quota_gb'], 25)
+        self.assertEqual(len(db.q('SELECT request_id FROM admin_receipts')), 1)
+
     def test_batch_bulk_and_export(self):
         self.login()
         st, body, _ = self.req('POST', '/adm/api/users-batch', {'prefix': 'team', 'count': 3, 'quota_gb': 10,

@@ -105,6 +105,32 @@ class _BadRequest(ValueError):
     """Malformed HTTP request framing, JSON body, or query parameter (answered with 400)."""
 
 
+class _BatchReplay(Exception):
+    """Unwind the write transaction before sending a previous receipt."""
+
+
+def _batch_receipt(conn, headers, endpoint, body):
+    """Called inside the same transaction as the write. Older clients omit the key."""
+    key = headers.get('X-V2V-Request')
+    if key is None:
+        return None
+    if not devices.REQUEST_ID_RE.fullmatch(key):
+        raise _BadRequest('invalid batch request id')
+    fingerprint = hashlib.sha256(json.dumps([endpoint, body], sort_keys=True).encode()).hexdigest()
+    now = int(time.time())
+    conn.execute('DELETE FROM admin_receipts WHERE expires <= ?', (now,))
+    row = conn.execute('SELECT fingerprint, result FROM admin_receipts WHERE request_id=?', (key,)).fetchone()
+    if row:
+        if row['fingerprint'] != fingerprint:
+            raise _BadRequest('batch request id already used for a different operation')
+        raise _BatchReplay(json.loads(row['result']))
+
+    def record(result):
+        conn.execute('INSERT INTO admin_receipts(request_id, fingerprint, result, expires) VALUES(?,?,?,?)',
+                     (key, fingerprint, json.dumps(result), now + 3600))
+    return record
+
+
 class _SessionEnded(Exception):
     """The admin session this request was let in with ended while its body was arriving (answered with 401)."""
 
@@ -1057,6 +1083,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.send(301, '', headers={'Location': pp + '/' + ('?' + url.query if url.query else '')})
                 return self.panel(method, path[len(pp):] or '/', s)
             return self.not_found()
+        except _BatchReplay as replay:
+            return self.json(replay.args[0])
         except members.StaleAuthorization:
             return self.json({'error': 'account credentials changed; retry'}, 409)
         except _SessionEnded:
@@ -1943,6 +1971,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # no earlier accounts from that batch should be left behind. The NOCASE index also
         # lets a long-running panel reuse a prefix without an arbitrary skipped-name limit.
         with db.transaction() as conn:
+            record = _batch_receipt(conn, self.headers, 'users-batch', d)
             while len(made) < count:
                 name = '%s-%0*d' % (prefix, width, n)
                 n += 1
@@ -1952,8 +1981,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                         fields.get('reset_day', 0), fields.get('note', ''),
                                         max_ips=fields.get('max_ips', 0),
                                         expire_after_days=fields.get('expire_after_days', 0), **_limit_fields(fields)))
+            result = {'ok': True, 'ids': made}
+            if record:
+                record(result)
         apply_async()
-        return self.json({'ok': True, 'ids': made})
+        return self.json(result)
 
     def api_users_bulk(self, method, s):
         """Apply one action to selected users. For extensions and additions distinguish processed from changed."""
@@ -1996,7 +2028,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if action == 'set_quota' and value < 0:          # max(0, -5) would make every chosen account unlimited
             return self.json({'error': 'invalid number'}, 400)
         reset_ids = []
-        with db.transaction():
+        grant = action in ('extend', 'add_gb', 'add_extra')
+        with db.transaction() as conn:
+            record = _batch_receipt(conn, self.headers, 'users-bulk', d) if grant else None
             now = int(time.time())
             done = 0
             applied = 0
@@ -2102,19 +2136,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         u = db.user(uid)
                         if u['reset_day'] and db.advance_period(u, finished, cache):
                             db.update_user(uid, extra_gb=value)
+            result = {'ok': True, 'done': done, 'still_paused': 0}
+            if grant:
+                result.update(applied=applied, skipped=len(ids) - applied)
+                if len(ids) == 1 and not applied:
+                    result['skip_reason'] = skip_reason
+                if record:
+                    record(result)
         # Alert receipts include an in-memory cache: change them only after commit.
         for uid in reset_ids:
             jobs.forget_quota_alerts(uid)
         jobs.enforce()
         apply_async()
-        still = 0
         if action == 'enable':
-            still = sum(1 for uid in ids if (lambda x: x and not x['enabled'] and x['disabled_reason'] in ('expired', 'quota'))(db.user(uid)))
-        result = {'ok': True, 'done': done, 'still_paused': still}
-        if action in ('extend', 'add_gb', 'add_extra'):
-            result.update(applied=applied, skipped=len(ids) - applied)
-            if len(ids) == 1 and not applied:
-                result['skip_reason'] = skip_reason
+            result['still_paused'] = sum(1 for uid in ids if (lambda x: x and not x['enabled'] and x['disabled_reason'] in ('expired', 'quota'))(db.user(uid)))
         return self.json(result)
 
     def api_users_export(self, method, s):

@@ -340,6 +340,34 @@ assert.equal(redraws, 0);
 assert.equal(pending.length, 1);
 ''')
 
+    def test_retry_after_lost_batch_response_reuses_only_the_uncertain_request(self):
+        self.run_node('''
+const assert=require('node:assert/strict'),S={sessionSeq:1},KT={net:'offline'};
+let fail=true, keys=[];
+const crypto=require('node:crypto').webcrypto;
+const fetch=async(path,opts)=>{
+  keys.push(opts.headers['X-V2V-Request']);
+  if(fail)throw Error('offline');
+  return {status:200,ok:true,json:async()=>({ok:true})};
+};
+''' + section('async function api(', 'const err =') + '''
+(async()=>{
+  const send=(value=5)=>api('users-bulk',{action:'add_extra',ids:[1],value});
+  await assert.rejects(send());fail=false;
+  await send();await send();
+  assert.match(keys[0],/^[a-f0-9-]{32,36}$/);
+  assert.equal(keys[0],keys[1]);
+  assert.notEqual(keys[1],keys[2]);
+  fail=true;await assert.rejects(send());fail=false;await send(7);
+  assert.notEqual(keys[3],keys[4]);
+  S.sessionSeq++;await send();
+  assert.notEqual(keys[3],keys[5]);
+  await api('settings',{});
+  assert.equal(keys[6],undefined);
+  process.stdout.write('done');
+})().catch(e=>{console.error(e);process.exit(1);});
+''')
+
     def test_an_old_unauthorized_reply_cannot_sign_out_a_new_session(self):
         api = section('async function api(', 'const err =')
         self.run_node('''

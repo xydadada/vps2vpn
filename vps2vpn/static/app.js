@@ -382,15 +382,32 @@ function setLang(l) {
 }
 async function api(path, body, opts = {}) {
   const session = S.sessionSeq;
+  // Retry the same unacknowledged grant with its original key. A confirmed grant
+  // must not prevent an intentional second grant of the same amount.
+  const batch = path === 'users-batch' || (path === 'users-bulk' && ['add_extra', 'extend', 'add_gb'].includes(body?.action));
+  const payload = body === undefined ? undefined : JSON.stringify(body);
+  let pending, key;
+  if (batch) {
+    pending = S.batchRetries ??= new Map();
+    const now = Date.now();
+    for (const [data, item] of pending) if (item.session !== session || item.until <= now) pending.delete(data);
+    if (!pending.has(payload)) {
+      const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+      pending.set(payload, {key: id, session, until: now + 30 * 60000});
+    }
+    key = pending.get(payload).key;
+  }
   let r;
   try {
     r = await fetch('api/' + path, body === undefined ? {credentials: 'same-origin', cache: 'no-store'} : {
       method: 'POST', credentials: 'same-origin', cache: 'no-store',
-      headers: Object.assign({'Content-Type': 'application/json', 'X-V2V': '1'}, opts.headers || {}), body: JSON.stringify(body)});
+      headers: Object.assign({'Content-Type': 'application/json', 'X-V2V': '1'}, opts.headers || {}, key ? {'X-V2V-Request': key} : {}), body: payload});
   } catch (e) { throw Error(KT.net); }
   if (opts.blob && r.ok) return r.blob();
   let j = {};
-  try { j = await r.json(); } catch (e) { /* empty */ }
+  try { j = await r.json(); } catch (e) { if (batch && r.ok) throw Error(KT.net); }
+  if (batch && r.ok && !j?.ok) throw Error(KT.net);
+  if (batch && (r.ok || (r.status >= 400 && r.status < 500)) && pending.get(payload)?.key === key) pending.delete(payload);
   if (r.status === 401 && !opts.quiet) { if (session === S.sessionSeq) renderLogin(); throw Error('login'); }
   if (!r.ok) throw Error(j.error || (KT.failed + ' (' + r.status + ')'));
   return j;

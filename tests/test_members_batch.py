@@ -221,7 +221,7 @@ class BulkPeriod(tu.Base):
         self.ids = [self.first, self.second, self.later, self.total]
 
     def across_midnight(self):
-        handler = mock.Mock()
+        handler = mock.Mock(headers={})
         handler.body_json.return_value = {'action': 'add_extra', 'ids': self.ids + [self.first], 'value': 3}
         handler.json.side_effect = lambda result: result
         top_up = members.top_up

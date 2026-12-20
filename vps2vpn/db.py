@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS traffic (
     day TEXT NOT NULL, user_id INTEGER NOT NULL, up INTEGER NOT NULL DEFAULT 0, down INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, user_id));
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS admin_receipts (
+    request_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL, expires INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_admin_receipts_expires ON admin_receipts(expires);
 CREATE TABLE IF NOT EXISTS alerts_sent (key TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS member_sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS invites (
@@ -1457,6 +1460,7 @@ def import_all(data):
         c.execute('DELETE FROM events')
         c.execute('DELETE FROM member_sessions')
         c.execute('DELETE FROM sessions')       # panel sign-ins of the replaced data: sign in again
+        c.execute('DELETE FROM admin_receipts')  # receipts refer to the previous account ids
         c.execute('DELETE FROM alerts_sent')    # keys name the old install's users/servers: stale after a restore
         c.execute('DELETE FROM invites')
         c.execute('DELETE FROM requests')
