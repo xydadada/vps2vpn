@@ -11,7 +11,7 @@ import sqlite3
 import threading
 import time
 
-from . import paths, secure
+from . import paths, prefs, secure
 
 _lock = threading.RLock()
 _conn = None
@@ -1113,7 +1113,7 @@ _IMPORT_REAL = ('quota_gb', 'invite_deduct', 'speed_mbps', 'throttle_mbps', 'ext
 _IMPORT_TEXT = ('name', 'uuid', 'hy2_pass', 'sub_token', 'disabled_reason', 'note', 'last_reset', 'login_hash',
                 'sub_ua', 'servers', 'prefs')
 _SQLITE_MAX = (1 << 63) - 1
-PREFS_MAX = 32 << 10        # prefs.STORED_MAX: a member's routing choices (what they hold is checked when read)
+PREFS_MAX = prefs.STORED_MAX
 # Account ids go into the low 24 bits of the speed-limit mark (shaper.mark). One larger restored id would also
 # push every account created after it past that, since new ids follow the largest one.
 USER_ID_MAX = 0xffffff

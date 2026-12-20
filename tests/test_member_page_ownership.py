@@ -28,7 +28,7 @@ const textOf = n => n == null ? '' : typeof n !== 'object' ? String(n) : (n.text
 const h = (tag, attrs, ...children) => {
   const node = {tag,attrs:attrs || {},children:children.flat().filter(x=>x!=null && x!==false),
     value:attrs?.value ?? (tag==='textarea' ? children.join('') : ''),
-    focus() {},replaceChildren(...kids) {this.children=kids.flat();},append(...kids) {this.children.push(...kids);}};
+    focus() {},setAttribute(k,v) {this.attrs[k]=v;},replaceChildren(...kids) {this.children=kids.flat();},append(...kids) {this.children.push(...kids);}};
   for (const [key,value] of Object.entries(attrs || {})) if (key.startsWith('on')) node[key]=value;
   node.reportValidity = () => true;
   node.firstChild=node.children[0]; nodes.push(node); return node;
@@ -162,6 +162,54 @@ assert.equal(on.attrs['aria-pressed'],'true');
 assert.equal(draft.value,'unfinished');
 ''')
 
+    def test_routing_switches_follow_an_invite_refresh_independently(self):
+        self.run_js(r'''
+M.hello.invites=true;
+const data=(tcp,ads)=>({...member('member'),routing:{max:100,lists:{},switches:{
+  tcp_first:{mine:tcp,admin:false},block_ads:{mine:ads,admin:false}}}});
+const row=k=>[...nodes].reverse().find(n=>n.attrs['aria-label']===t('rt_'+k)).children;
+const ready=renderHome();answer(0,data(false,false));await ready;
+const tcp=row('tcp_first')[1].onclick(), first=pending.length-1;
+const ads=row('block_ads')[1].onclick(), second=pending.length-1;
+const invite=findButton(t('make')).onclick();
+answer(pending.length-1,{code:'EXAMPLE'});await flush();
+assert.equal(pending.at(-1).url,'api/me');answer(pending.length-1,data(false,false));await invite;
+assert.ok(row('tcp_first').every(b=>b.disabled));assert.ok(row('block_ads').every(b=>b.disabled));
+const count=pending.length;await row('tcp_first')[1].onclick();assert.equal(pending.length,count);
+answer(second,{routing:data(false,true).routing});await ads;await flush();
+assert.equal(row('block_ads')[1].attrs['aria-pressed'],'true');
+assert.ok(row('tcp_first').every(b=>b.disabled));assert.ok(row('block_ads').every(b=>!b.disabled));
+answer(first,{routing:data(true,false).routing});await tcp;await flush();
+assert.equal(row('tcp_first')[1].attrs['aria-pressed'],'true');
+assert.equal(row('block_ads')[1].attrs['aria-pressed'],'true');
+const retry=row('tcp_first')[2].onclick();assert.equal(pending.length,count+1);
+answer(pending.length-1,{routing:data(false,true).routing});await retry;
+assert.equal(row('tcp_first')[2].attrs['aria-pressed'],'true');
+''')
+
+    def test_switch_failure_on_a_refreshed_page_and_late_replies_after_account_changes(self):
+        self.run_js(r'''
+const data=suffix=>({...member('member'),sub_url:'https://example.com/s/'+suffix,
+  routing:{max:100,lists:{},switches:{tcp_first:{mine:false,admin:false}}}});
+const row=()=>[...nodes].reverse().find(n=>n.attrs['aria-label']===t('rt_tcp_first')).children;
+const show=async suffix=>{const p=renderHome();answer(pending.length-1,data(suffix));await p;};
+await show('a');
+const failed=row()[1].onclick(), first=pending.length-1;
+await show('a');pending[first].reject(Error('offline'));await failed;await flush();
+assert.equal(row()[2].attrs['aria-pressed'],'true');assert.ok(row().every(b=>!b.disabled));
+assert.deepEqual(notices,[['network failed','err']]);
+const retry=row()[1].onclick(), second=pending.length-1;
+await show('b');assert.ok(row().every(b=>!b.disabled));
+const changed={routing:{switches:{tcp_first:{mine:true,admin:true}}}};
+answer(second,changed);await retry;await flush();
+assert.equal(row()[2].attrs['aria-pressed'],'true');assert.equal(notices.length,1);
+const leaving=row()[1].onclick(), third=pending.length-1;
+const out=findButton(t('logout')).onclick();answer(pending.length-1,{});await out;
+await show('b');answer(third,changed);await leaving;await flush();
+assert.equal(row()[2].attrs['aria-pressed'],'true');assert.ok(row().every(b=>!b.disabled));
+assert.equal(notices.length,1);
+''')
+
     def test_rotation_is_rejected_as_soon_as_sign_out_starts(self):
         self.run_js(r'''
 await showHome('account-a');
@@ -272,6 +320,49 @@ answer(pending.length-1,{routing:{lists:{block:['first.example'],direct:['new.ex
 await last;
 assert.equal(notices.at(-1)[0],t('rt_saved'));
 assert.deepEqual(M.me.routing.lists.direct,['new.example']);
+''')
+
+    def test_saving_one_list_keeps_another_pages_rules_and_explicit_clears(self):
+        self.run_js(r'''
+await showHome('member');
+M.me.routing={switches:{},lists:{block:['old.example'],direct:[],proxy:['previous.example']},max:100};
+routingPanel();
+const [block,direct,proxy]=nodes.filter(n=>n.tag==='textarea').slice(-3);
+const save=findButton(t('rt_save'));
+block.value='';block.oninput();
+const saving=save.onclick();
+const patch=JSON.parse(pending.at(-1).opt.body).lists;
+assert.deepEqual(patch,{block:''});
+// The other tab updated proxy before this save reached the server. Keep that value,
+// and also keep a new direct draft typed while this reply was in flight.
+direct.value='later.example';direct.oninput();
+answer(pending.length-1,{routing:{lists:{block:[],direct:[],proxy:['remote.example']}}});
+await saving;
+assert.equal(proxy.value,'remote.example');assert.equal(block.value,'');
+assert.equal(direct.value,'later.example');assert.deepEqual(M.routingDraft,{direct:'later.example'});
+const next=save.onclick();
+assert.deepEqual(JSON.parse(pending.at(-1).opt.body).lists,{direct:'later.example'});
+answer(pending.length-1,{routing:{lists:{block:[],direct:['later.example'],proxy:['remote.example']}}});
+await next;
+const count=pending.length;await save.onclick();assert.equal(pending.length,count);
+''')
+
+    def test_a_late_receipt_does_not_turn_a_refreshed_list_into_a_draft(self):
+        self.run_js(r'''
+const data=(block,proxy)=>({...member('member'),routing:{switches:{},max:100,
+  lists:{block:[block],direct:[],proxy:[proxy]}}});
+const show=async data=>{const p=renderHome();answer(pending.length-1,data);await p;};
+await show(data('old.example','first.example'));
+const block=nodes.filter(n=>n.tag==='textarea').at(-3);
+block.value='saved.example';block.oninput();
+const saving=findButton(t('rt_save')).onclick(), request=pending.length-1;
+// A separate tab has since edited proxy. A refresh sees its newer value before
+// the original write's delayed receipt arrives.
+await show(data('saved.example','new.example'));
+answer(request,data('saved.example','first.example'));await saving;await flush();
+assert.deepEqual(M.me.routing.lists.proxy,['new.example']);
+assert.deepEqual(M.routingDraft,{});
+const count=pending.length;await findButton(t('rt_save')).onclick();assert.equal(pending.length,count);
 ''')
 
     def test_reverting_a_submitted_rule_survives_an_invite_refresh(self):

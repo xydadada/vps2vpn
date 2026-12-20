@@ -28,6 +28,13 @@ def _clash_rules(s, u):
     return subscription.clash(subscription.for_account(s, u), u, BASE)['rules']
 
 
+def _full_lists():
+    # Three lists of 100 distinct valid 253-character names. Older panels already wrote
+    # these rows even when they could not read them back or restore their own export.
+    return {key: [('%s%02d' % (key, i)).ljust(63, 'x') + ('.' + 'a' * 63) * 2 + '.' + 'b' * 61
+                  for i in range(prefs.LIST_MAX)] for key in prefs.LISTS}
+
+
 class Stored(tu.Base):
     def test_nothing_chosen_is_an_empty_column_and_the_admins_settings_as_they_are(self):
         u = _user()
@@ -251,6 +258,17 @@ class Backup(tu.Base):
         db.import_all(json.loads(json.dumps(data)))
         self.assertEqual(db.user(u['id'])['prefs'], u['prefs'])
 
+    def test_existing_large_routing_row_is_readable_and_restorable(self):
+        choices = {'switches': {'tcp_first': True}, 'lists': _full_lists()}
+        raw = json.dumps(choices, sort_keys=True, separators=(',', ':'))
+        self.assertGreater(len(raw), 32 << 10)
+        u = _user(prefs=raw)
+        self.assertEqual(prefs.load(u), choices)
+        data = json.loads(json.dumps(db.export_all()))
+        db.import_all(data)
+        self.assertEqual(db.user(u['id'])['prefs'], raw)
+        self.assertEqual(prefs.load(db.user(u['id'])), choices)
+
     def test_old_backup_without_the_column(self):
         _user()
         data = db.export_all()
@@ -322,6 +340,22 @@ class Api(tm.Server):
         self.assertEqual(db.user(self.u['id'])['prefs'], '')
         _, me3 = self.j('GET', self.base + 'api/me')
         self.assertEqual(me3['config_version'], me['config_version'])
+
+    def test_full_lists_keep_the_switches_and_reach_the_subscription(self):
+        lists = _full_lists()
+        self.assertEqual(len(lists['proxy'][0]), 253)
+        switches = dict.fromkeys(prefs.SWITCHES, False)
+        self.assertEqual(self.post({'switches': switches})[0], 200)
+        _, before = self.j('GET', self.base + 'api/me')
+        st, saved = self.post({'lists': lists})
+        self.assertEqual(st, 200)
+        self.assertEqual(saved['routing']['lists'], lists)
+        _, after = self.j('GET', self.base + 'api/me')
+        self.assertEqual(after['routing'], saved['routing'])
+        self.assertTrue(all(v['mine'] is False for v in after['routing']['switches'].values()))
+        self.assertNotEqual(before['config_version'], after['config_version'])
+        rules = _clash_rules(db.settings(), db.user(self.u['id']))
+        self.assertIn('DOMAIN-SUFFIX,%s,DIRECT' % lists['direct'][-1], rules)
 
     def test_refusals(self):
         for body in ({'switches': {'block_bt': False}}, {'switches': {'tcp_first': 1}}, {'switches': []},

@@ -133,7 +133,7 @@ const tn = (k, n) => (n === 1 && T[L] && T[L][k + '_1']) || t(k);
 const GB = 1073741824;
 // an empty number box is sent as null, not Number('') === 0: the server then asks for a number
 const numOrNull = v => (v === '' ? null : Number(v));
-const M = {hello: null, me: null, viewSeq: 0, sessionSeq: 0, routingDraft: {}, routingSave: null};
+const M = {hello: null, me: null, viewSeq: 0, sessionSeq: 0, routingDraft: {}, routingSave: null, routingSwitches: new Map()};
 // A session generation also changes when the same account signs in again (A -> B -> A).
 // Link rotation may finish after an ordinary home refresh, but never after leaving its session.
 const memberOwner = (page = true) => {
@@ -263,6 +263,7 @@ function renderLogin(code) {
   M.me = null;
   M.routingDraft = {};
   M.routingSave = null;
+  M.routingSwitches.clear();
   const reg = code !== undefined;
   const f = {name: h('input', {type: 'text', autocomplete: 'username', required: true, maxlength: '32'}),
     pw: h('input', {type: 'password', autocomplete: reg ? 'new-password' : 'current-password', required: true}),
@@ -301,6 +302,7 @@ async function renderHome() {
     if (!data.routing || !data.sub_url || data.sub_url !== M.me?.sub_url || data.name !== M.me?.name) {
       M.routingDraft = {};
       M.routingSave = null;
+      M.routingSwitches.clear();
     }
     M.me = data;
   } catch (e) { if (view === M.viewSeq && e.message !== 'login') failPage(e.message, renderHome); return; }
@@ -315,6 +317,7 @@ async function renderHome() {
       b.disabled = true;
       ++M.sessionSeq;                 // sign-out intent invalidates old receipts before the network answers
       M.routingSave = null;
+      M.routingSwitches.clear();
       const signingOut = memberOwner(false);
       try { await api('logout', {}, signingOut); if (signingOut()) renderLogin(); }
       catch (e) { if (signingOut()) { err(e); await renderHome(); } }
@@ -692,18 +695,28 @@ function routingPanel() {
     const opts = [[null, followLabel()], [true, t('rt_on')], [false, t('rt_off')]];
     const btns = opts.map(([val, label]) => h('button', {type: 'button', 'aria-pressed': String(v.mine === val)}, label));
     const seg = h('div', {class: 'seg', role: 'group', 'aria-label': t('rt_' + k)}, ...btns);
-    btns.forEach((b, i) => { b.onclick = async () => {
-      const val = opts[i][0];
-      if (v.mine === val || !owner()) return;
+    // A home refresh may have read the old switch before this write committed. Let the
+    // replacement row follow the same request, independently of the other switches.
+    const followSwitch = async request => {
       btns.forEach(x => { x.disabled = true; });
       try {
-        const j = await api('routing', {switches: {[k]: val}}, owner);
+        const j = await request;
         if (!owner()) return;
         v.mine = j.routing.switches[k].mine; v.admin = j.routing.switches[k].admin;
         btns[0].replaceChildren(followLabel());
         toast(t('rt_saved'));
-      } catch (e) { err(e); }
+      } catch (e) { if (owner()) err(e); }
+      if (!owner()) return;
+      M.routingSwitches.delete(k);
       btns.forEach((x, n) => { x.disabled = false; x.setAttribute('aria-pressed', String(v.mine === opts[n][0])); });
+    };
+    if (M.routingSwitches.has(k)) followSwitch(M.routingSwitches.get(k));
+    btns.forEach((b, i) => { b.onclick = () => {
+      const val = opts[i][0];
+      if (v.mine === val || !owner() || M.routingSwitches.has(k)) return;
+      const request = api('routing', {switches: {[k]: val}}, memberOwner(false));
+      M.routingSwitches.set(k, request);
+      return followSwitch(request);
     }; });
     return h('div', {class: 'm-rt-row'}, h('span', null, t('rt_' + k)), seg);
   });
@@ -712,11 +725,11 @@ function routingPanel() {
   const savedText = k => (r.lists[k] || []).join('\n');
   const track = () => {
     if (r !== M.me?.routing) return;
-    const submitted = M.routingSave?.lists;
+    const submitted = M.routingSave?.changes;
     for (const k of Object.keys(ta)) {
       // Reverting to the old value is still an edit while a different value is being saved.
       // A refreshed panel compares that draft against the new server response.
-      if (ta[k].value === savedText(k) && (!submitted || ta[k].value === submitted[k])) delete draft[k];
+      if (ta[k].value === savedText(k) && (submitted?.[k] === undefined || ta[k].value === submitted[k])) delete draft[k];
       else draft[k] = ta[k].value;
     }
     const pending = Object.keys(draft).length > 0;
@@ -731,14 +744,17 @@ function routingPanel() {
   const save = h('button', {class: 'btn primary'}, icon('check'), t('rt_save'));
   // An invite refresh can read the old lists before the write reaches the server.
   // Each replacement panel watches the same request. Only the current one applies its reply.
-  const followSave = async ({lists, request}) => {
+  const followSave = async ({lists, changes, request}) => {
     save.disabled = true;
     try {
       const j = await request;
       if (!owner()) return;
       M.routingSave = null;
-      r.lists = j.routing.lists;
       for (const k of Object.keys(ta)) {
+        // A refresh may already have picked up another tab's newer value for a
+        // list this save never wrote. Keep that baseline and any local draft.
+        if (!(k in changes) && savedText(k) !== lists[k]) continue;
+        r.lists[k] = j.routing.lists[k] || [];
         if (ta[k].value === lists[k]) ta[k].value = savedText(k);
       }
       const pending = track();
@@ -755,7 +771,11 @@ function routingPanel() {
   save.onclick = () => {
     if (!owner() || M.routingSave) return;
     const lists = {block: ta.block.value, direct: ta.direct.value, proxy: ta.proxy.value};
-    M.routingSave = {lists, request: api('routing', {lists}, memberOwner(false))};
+    // Keep the full snapshot for edits made during the request, but only write changed
+    // lists: a second tab may have replaced one we never touched. An empty string clears it.
+    const changes = Object.fromEntries(Object.entries(lists).filter(([k, text]) => text !== savedText(k)));
+    if (!Object.keys(changes).length) return;
+    M.routingSave = {lists, changes, request: api('routing', {lists: changes}, memberOwner(false))};
     return followSave(M.routingSave);
   };
   return panel(t('rt'), null, null, h('div', {class: 'stack'},

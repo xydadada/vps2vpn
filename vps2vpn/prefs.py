@@ -17,7 +17,9 @@ SWITCHES = ('tcp_first', 'block_ads', 'ai_group', 'sub_compact', 'sub_flags', 'a
 # A member's lists, in rule order after the admin's block list (rules.route_plan): block, then direct, then proxy.
 LISTS = ('block', 'direct', 'proxy')
 LIST_MAX = 100              # entries per list: every one is written into the subscription itself
-STORED_MAX = 32 << 10       # the stored JSON: 3 x 100 entries of up to 253 characters fit with room to spare
+# A row can contain 300 quoted ASCII entries plus all switches. Even ENTRY_RE's optional
+# keyword prefix fits in this bound. The backup reader must accept these same rows.
+STORED_MAX = 80 << 10
 # What a cleaned entry looks like (web.clean_own_list): a domain, "keyword:word" or an address block. Checked
 # again on every read, since a backup can be edited: an entry is written into Clash, sing-box and Shadowrocket
 # rule lines, where a comma or a line break would start a rule of its own.
