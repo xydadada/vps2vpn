@@ -247,6 +247,82 @@ S.viewSeq+=2;confirm(true);await operation;assert.equal(calls,0);process.stdout.
 })().catch(e=>{console.error(e);process.exit(1);});
 ''')
 
+    def test_user_drawers_preserve_concurrent_changes_and_require_explicit_limits(self):
+        self.run_js(r"""
+const assert = require('node:assert/strict');
+const S = {view:'users', drawerSeq:0, data:{settings:{traffic_rate:1}, servers:[]}};
+const drawer={replaceChildren(){}}, $=id=>id==='drawer'?drawer:null;
+const L='en', KT={cancel:'Cancel'}, t=k=>k, icon=k=>k, check=()=>null;
+const openDrawer=()=>{}, closeDrawer=()=>{}, drawUsers=()=>{}, setTimeout=()=>{};
+const toast=()=>{}, err=e=>{throw e;}, load=async()=>{};
+const sent=[], api=async (path,body)=>{sent.push({path,body});return {ok:true,ids:[1]};};
+let form, fields, checks;
+const field=(label,input)=>{fields[label]=input;return {firstChild:{}};};
+function h(tag,attrs) {
+  const el={...attrs,value:String(attrs?.value??'')};
+  if (tag==='form') {
+    form=el;
+    el.reportValidity=()=>Object.values(fields).every(f=>f.disabled || !f.required || f.value!=='');
+  }
+  if (el.type==='checkbox') checks.push(el);
+  return el;
+}
+""" + section('function drawerCurrent(', 'function logoField(') +
+                    section('function serverChoices()', 'function requestActions(') +
+                    section('function batchAdd()', '// The drawer is one step') + r"""
+const u={id:7,name:'A',quota_gb:50,expire_at:0,expire_after_days:10,note:'',servers:['main'],
+         reset_day:1,max_ips:2,speed_mbps:0,throttle_mbps:0};
+function draw(user) {
+  fields={}; checks=[];
+  if (user==='batch') batchAdd(); else editUser(user);
+}
+const submit=()=>form.onsubmit({preventDefault(){}});
+const mode=v=>{fields.exp_mode.value=v;fields.exp_mode.onchange();};
+(async()=>{
+  draw(u);
+  fields.note.value='Updated';
+  await submit();
+  assert.deepEqual(sent.pop(),{path:'users/7/save',body:{note:'Updated'}},
+    'a note change must not undo a concurrent top-up, first use or main-only restriction');
+  S.data.servers=[{id:'b',name:'B',rate:1}];
+  draw(u);
+  checks[2].checked=true;
+  await submit();
+  assert.deepEqual(sent.pop().body,{servers:['main','b']});
+  draw(u);
+  checks[0].checked=true; checks[0].onchange();
+  await submit();
+  assert.deepEqual(sent.pop().body,{servers:''});
+  draw({...u,expire_at:100,expire_day:'2030-02-01',expire_after_days:0});
+  fields.expire.value='';
+  await submit();
+  assert.equal(sent.length,0);
+  mode('first'); fields.exp_first_days.value='5';
+  await submit();
+  assert.deepEqual(sent.pop().body,{expire_at:0,expire_after_days:5});
+  for (const user of [u,null,'batch']) {
+    draw(user);
+    if (!user) fields.name.value='New';
+    fields.quota.value='';
+    await submit();
+    assert.equal(sent.length,0);
+    fields.quota.value='0';
+    for (const m of user==='batch'?['first','days']:['first']) {
+      mode(m); fields.exp_first_days.value='';
+      await submit();
+      assert.equal(sent.length,0);
+    }
+    mode('never');
+    await submit();
+    const {body}=sent.pop();
+    assert.equal(body.quota_gb,0);
+    assert.equal(body.expire_after_days,0);
+    assert.equal(user==='batch'?body.expire_days:body.expire_at,0);
+  }
+  process.stdout.write('done');
+})().catch(e=>{console.error(e);process.exit(1);});
+""")
+
     def test_old_drawer_save_cannot_close_a_new_drawer(self):
         for name in ('batchAdd', 'editUser', 'openUser'):
             start = SOURCE.index(('async ' if name == 'openUser' else '') + 'function ' + name + '(')
@@ -266,9 +342,9 @@ S.viewSeq+=2;confirm(true);await operation;assert.equal(calls,0);process.stdout.
 const assert=require('node:assert/strict');
 const S={view:'users',viewSeq:1,pageSeq:0,sessionSeq:1,drawerSeq:0,sel:new Set()};
 const view={},drawer={},$=id=>id==='drawer'?drawer:view;
-let closed=0,drawings=0;const form={},save={},isNew=false,u={id:1,expire_day:''};
+let closed=0,drawings=0;const form={reportValidity:()=>true},save={},isNew=false,u={id:1,expire_day:''};
 const f=Object.fromEntries(['prefix','count','quota','reset','mode','days','ips','note','name','exp','first','speed','slow'].map(k=>[k,{value:k==='mode'?'never':'0'}]));
-const pick={value:()=>''},t=k=>k,toast=()=>{},err=e=>{throw e;};
+const pick={changed:()=>false},t=k=>k,toast=()=>{},err=e=>{throw e;};
 const pending=[],api=()=>new Promise(resolve=>pending.push(resolve)),load=()=>api();
 const closeDrawer=()=>{closed++;S.drawerSeq++;},drawUsers=()=>{drawings++;},go=drawUsers;
 const settle=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};

@@ -122,10 +122,10 @@ const load = async ()=>{}, renderShell = async ()=>{drawSettings();};
             with self.subTest(date=date):
                 script = r'''
 const input=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
-const u=input.user, isNew=false, form={}, save={}, S={view:'home'};
+const u=input.user, isNew=false, form={reportValidity:()=>true}, save={}, S={view:'home'};
 const f=Object.fromEntries(Object.entries({name:u.name,quota:0,reset:0,note:'Changed note',
   ips:0,mode:'date',exp:input.date,first:0,speed:0,slow:0}).map(([k,value])=>[k,{value:String(value)}]));
-const pick={value:()=>''}, load=async()=>{}, toast=()=>{}, t=k=>k, closeDrawer=()=>{};
+const pick={changed:()=>false}, load=async()=>{}, toast=()=>{}, t=k=>k, closeDrawer=()=>{};
 const err=e=>{throw e;}, api=async(path,body)=>{process.stdout.write(JSON.stringify(body));return {};};
 const view={},$=()=>view;
 '''

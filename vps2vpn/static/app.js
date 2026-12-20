@@ -1396,10 +1396,10 @@ function drawUsers() {
 function batchAdd() {
   const current = drawerCurrent(++S.drawerSeq), visit = S.viewSeq;
   if (!current()) return;
-  const f = {prefix: h('input', {type: 'text', maxlength: '24', value: L === 'zh' ? '用户' : 'user'}), count: h('input', {type: 'number', min: '1', max: '200', value: '10'}),
-    quota: h('input', {type: 'number', min: '0', value: '100'}), reset: h('input', {type: 'number', min: '0', max: '31', value: '0'}),
+  const f = {prefix: h('input', {type: 'text', maxlength: '24', required: true, value: L === 'zh' ? '用户' : 'user'}), count: h('input', {type: 'number', min: '1', max: '200', required: true, value: '10'}),
+    quota: h('input', {type: 'number', min: '0', max: '1000000', step: 'any', required: true, value: '100'}), reset: h('input', {type: 'number', min: '0', max: '31', value: '0'}),
     mode: h('select', null, h('option', {value: 'never'}, t('exp_never')), h('option', {value: 'days'}, t('exp_days')), h('option', {value: 'first'}, t('exp_first'))),
-    days: h('input', {type: 'number', min: '1', max: '3650', value: '30'}), ips: h('input', {type: 'number', min: '0', max: '100', value: '0'}),
+    days: h('input', {type: 'number', min: '1', max: '3650', required: true, value: '30'}), ips: h('input', {type: 'number', min: '0', max: '100', value: '0'}),
     note: h('input', {type: 'text', maxlength: '200'})};
   f.mode.value = 'first';
   const daysF = field(t('exp_first_days'), f.days);
@@ -1410,10 +1410,10 @@ function batchAdd() {
       field(t('quota'), f.quota), field(t('reset_day'), f.reset), field(t('exp_mode'), f.mode), daysF, field(t('max_ips'), f.ips)), field(t('note'), f.note),
     h('div', {style: 'display:flex;gap:8px;justify-content:flex-end'}, h('button', {class: 'btn ghost', type: 'button', onclick: closeDrawer}, t('cancel')), save));
   form.onsubmit = async e => {
-    e.preventDefault(); if (!current()) return; save.disabled = true;
-    const days = Number(f.days.value || 0);
+    e.preventDefault(); if (!current() || save.disabled || !form.reportValidity()) return; save.disabled = true;
+    const days = Number(f.days.value);
     try {
-      const r = await api('users-batch', {prefix: f.prefix.value.trim(), count: Number(f.count.value), quota_gb: Number(f.quota.value || 0), reset_day: Number(f.reset.value || 0),
+      const r = await api('users-batch', {prefix: f.prefix.value.trim(), count: Number(f.count.value), quota_gb: Number(f.quota.value), reset_day: Number(f.reset.value || 0),
         max_ips: Number(f.ips.value || 0), note: f.note.value, expire_days: f.mode.value === 'days' ? days : 0, expire_after_days: f.mode.value === 'first' ? days : 0});
       if (!current()) return;
       await load(); if (!current()) return;
@@ -1592,8 +1592,12 @@ function serverPicker(selected) {
     h('div', {style: 'display:flex;flex-wrap:wrap;gap:4px 14px'}, ...boxes.map(b => check(b.name, b.el))));
   // one server and no others: nothing to choose
   if (boxes.length < 2) el.hidden = true;
-  return {el, value() {
-    if (all.checked || boxes.length < 2) return '';
+  // An unchanged picker must not widen a restricted account when only the main server remains.
+  const initialAll = all.checked, initial = boxes.map(b => b.el.checked);
+  const changed = () => !el.hidden && (all.checked !== initialAll || boxes.some((b, i) => b.el.checked !== initial[i]));
+  return {el, changed, value() {
+    if (el.hidden) return selected || '';
+    if (all.checked) return '';
     const ids = boxes.filter(b => b.el.checked).map(b => b.id);
     if (!ids.length) throw new Error(t('srv_none'));
     return ids;
@@ -1609,11 +1613,11 @@ function editUser(u) {
   const current = drawerCurrent(++S.drawerSeq);
   if (!current()) return;
   const isNew = !u; u = u || {name: '', quota_gb: 0, expire_at: 0, reset_day: 0, note: '', max_ips: 0, expire_after_days: 0, speed_mbps: 0, throttle_mbps: 0, servers: null};
-  const f = {name: h('input', {type: 'text', value: u.name, maxlength: '32'}), quota: h('input', {type: 'number', min: '0', step: 'any', value: u.quota_gb || 0}),
-    exp: h('input', {type: 'date', value: u.expire_at ? (u.expire_day || dateStr(u.expire_at)) : ''}), reset: h('input', {type: 'number', min: '0', max: '31', value: u.reset_day || 0}),
+  const f = {name: h('input', {type: 'text', value: u.name, required: true, maxlength: '32'}), quota: h('input', {type: 'number', min: '0', max: '1000000', step: 'any', required: true, value: u.quota_gb || 0}),
+    exp: h('input', {type: 'date', required: true, value: u.expire_at ? (u.expire_day || dateStr(u.expire_at)) : ''}), reset: h('input', {type: 'number', min: '0', max: '31', value: u.reset_day || 0}),
     note: h('input', {type: 'text', value: u.note || '', maxlength: '200'}), ips: h('input', {type: 'number', min: '0', max: '100', value: u.max_ips || 0}),
     mode: h('select', null, h('option', {value: 'never'}, t('exp_never')), h('option', {value: 'date'}, t('exp_date')), h('option', {value: 'first'}, t('exp_first'))),
-    first: h('input', {type: 'number', min: '1', max: '3650', value: u.expire_after_days || 30}),
+    first: h('input', {type: 'number', min: '1', max: '3650', required: true, value: u.expire_after_days || 30}),
     speed: h('input', {type: 'number', min: '0', step: 'any', value: u.speed_mbps || 0}), slow: h('input', {type: 'number', min: '0', step: 'any', value: u.throttle_mbps || 0})};
   const pick = serverPicker(u.servers);
   f.mode.value = u.expire_at ? 'date' : u.expire_after_days ? 'first' : 'never';
@@ -1628,17 +1632,26 @@ function editUser(u) {
     field(t('note'), f.note), h('div', {class: 'acts', style: 'display:flex;gap:8px;justify-content:flex-end'},
       h('button', {class: 'btn ghost', type: 'button', onclick: closeDrawer}, t('cancel')), save));
   form.onsubmit = async e => {
-    e.preventDefault(); if (!current()) return;
-    let servers;
-    try { servers = pick.value(); } catch (er) { return err(er); }
+    e.preventDefault(); if (!current() || save.disabled || !form.reportValidity()) return;
+    // A drawer can outlive an approval, a first connection or an edit in another tab.
+    // Send only the fields the admin changed, preserving zero as an explicit unlimited plan.
+    const body = {name: f.name.value.trim(), quota_gb: Number(f.quota.value), reset_day: Number(f.reset.value),
+      note: f.note.value, max_ips: Number(f.ips.value), speed_mbps: Number(f.speed.value), throttle_mbps: Number(f.slow.value)};
+    if (!isNew) for (const key of Object.keys(body)) if (body[key] === u[key]) delete body[key];
+    if (isNew || pick.changed()) {
+      try { body.servers = pick.value(); } catch (er) { return err(er); }
+    }
+    // Mode and lifetime are one change. Preserve a precise expiry if the displayed day didn't change.
+    const mode = f.mode.value, originalMode = u.expire_at ? 'date' : u.expire_after_days ? 'first' : 'never';
+    const days = mode === 'first' ? Number(f.first.value) : 0;
+    if (isNew || mode !== originalMode || (mode === 'first' && days !== u.expire_after_days) ||
+        (mode === 'date' && f.exp.value !== (u.expire_day || dateStr(u.expire_at)))) {
+      if (mode === 'date') body.expire_date = f.exp.value;
+      else body.expire_at = 0;
+      body.expire_after_days = days;
+    }
+    if (!Object.keys(body).length) return closeDrawer();
     save.disabled = true;
-    const exp = f.mode.value === 'date' ? f.exp.value : '';
-    const body = {name: f.name.value.trim(), quota_gb: Number(f.quota.value || 0), reset_day: Number(f.reset.value || 0), note: f.note.value,
-      // the day, not a moment: the server ends it at 23:59:59 in the panel's time zone (Settings), whatever this
-      // browser's is. An unchanged day is not sent, so saving other fields never moves the expiry.
-      ...(exp ? (exp !== (u.expire_day || '') || isNew ? {expire_date: exp} : {}) : {expire_at: 0}), max_ips: Number(f.ips.value || 0),
-      expire_after_days: f.mode.value === 'first' ? Number(f.first.value || 0) : 0,
-      speed_mbps: Number(f.speed.value || 0), throttle_mbps: Number(f.slow.value || 0), servers};
     try {
       const r = isNew ? await api('users', body) : await api(`users/${u.id}/save`, body);
       if (!current()) return;
