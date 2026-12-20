@@ -1939,15 +1939,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json({'error': fields}, 400)
         width = max(2, len(str(count)))
         made, n = [], 1
-        while len(made) < count and n < count + 1000:
-            name = '%s-%0*d' % (prefix, width, n)
-            n += 1
-            if db.user_by_name(name):
-                continue
-            made.append(db.add_user(name, fields.get('quota_gb', 0), fields.get('expire_at', 0),
-                                    fields.get('reset_day', 0), fields.get('note', ''),
-                                    max_ips=fields.get('max_ips', 0),
-                                    expire_after_days=fields.get('expire_after_days', 0), **_limit_fields(fields)))
+        # Reserve names and commit the whole batch together. On retry after a failed insert
+        # no earlier accounts from that batch should be left behind. The NOCASE index also
+        # lets a long-running panel reuse a prefix without an arbitrary skipped-name limit.
+        with db.transaction() as conn:
+            while len(made) < count:
+                name = '%s-%0*d' % (prefix, width, n)
+                n += 1
+                if conn.execute('SELECT 1 FROM users WHERE name=? COLLATE NOCASE', (name,)).fetchone():
+                    continue
+                made.append(db.add_user(name, fields.get('quota_gb', 0), fields.get('expire_at', 0),
+                                        fields.get('reset_day', 0), fields.get('note', ''),
+                                        max_ips=fields.get('max_ips', 0),
+                                        expire_after_days=fields.get('expire_after_days', 0), **_limit_fields(fields)))
         apply_async()
         return self.json({'ok': True, 'ids': made})
 

@@ -570,6 +570,36 @@ class AdminWeb(tu.Base):
         self.assertEqual((row['throttle_mbps'], row['limit_mbps']), (2.0, 0.0))
         self.assertIn('active', json.loads(body)['shaper'])
 
+    def test_batch_rolls_back_a_partial_creation_before_retry(self):
+        self.login()
+        data = {'prefix': 'trial', 'count': 3, 'quota_gb': 10}
+        add_user = db.add_user
+
+        def fail_second(name, *args, **kwargs):
+            if name == 'trial-02':
+                raise sqlite3.OperationalError('interrupted batch')
+            return add_user(name, *args, **kwargs)
+
+        with mock.patch.object(db, 'add_user', fail_second), mock.patch.object(web, 'apply_async') as apply:
+            with mock.patch.object(jobs, 'log'):
+                self.assertEqual(self.req('POST', '/adm/api/users-batch', data)[0], 500)
+            apply.assert_not_called()
+        self.assertEqual(db.q('SELECT id FROM users WHERE name=?', ('trial-01',)), [])
+        status, body, _ = self.req('POST', '/adm/api/users-batch', data)
+        self.assertEqual(status, 200, body)
+        self.assertEqual([db.user(i)['name'] for i in json.loads(body)['ids']],
+                         ['trial-01', 'trial-02', 'trial-03'])
+
+    def test_batch_fills_gaps_and_continues_past_a_thousand_taken_names(self):
+        self.login()
+        with db.transaction():
+            for i in range(1, 1002):
+                if i != 42:
+                    db.add_user('Team-%02d' % i)
+        status, body, _ = self.req('POST', '/adm/api/users-batch', {'prefix': 'team', 'count': 2})
+        self.assertEqual(status, 200, body)
+        self.assertEqual([db.user(i)['name'] for i in json.loads(body)['ids']], ['team-42', 'team-1002'])
+
     def test_batch_bulk_and_export(self):
         self.login()
         st, body, _ = self.req('POST', '/adm/api/users-batch', {'prefix': 'team', 'count': 3, 'quota_gb': 10,
