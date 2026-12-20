@@ -210,7 +210,8 @@ const SORTS = {id: (a, b) => a.id - b.id};
 const AVA = ['#111'];
 const protoNames = () => [];
 const usageBar = () => ({}), userState = () => ({}), localNotice = () => null;
-const expText = () => 'never', noteText = () => '', openUser = () => {}, editUser = () => {};
+let editing;
+const expText = () => 'never', noteText = () => '', openUser = () => {}, editUser = row => {editing=row;};
 const fmt = {ago: () => '1m'};
 ''' + sec_users + r'''
 (async () => {
@@ -227,6 +228,13 @@ const fmt = {ago: () => '1m'};
   renderUsersList();
   renderUsersList();
   assert.equal(replaceCalls, 1, 'identical renderUsersList call skips DOM replacement');
+  // Limits not printed in the row can change without a redraw. Its edit button must read the new snapshot.
+  const edit = uBody.last.at(-1).kids[1].kids.at(-1).kids.at(-1);
+  S.data.users[0] = {...S.data.users[0], servers:['main'], throttle_mbps:2};
+  renderUsersList();
+  assert.equal(replaceCalls, 1);
+  edit.props.onclick();
+  assert.equal(editing, S.data.users[0]);
   S.data.users[0].used_down += 100;
   renderUsersList();
   assert.equal(replaceCalls, 2, 'traffic update invalidates user list signature');

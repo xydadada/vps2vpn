@@ -25,7 +25,7 @@ const api = async (path, body) => {requests.push(body); return {done:1};};
 const document = {querySelector: () => ({})}, updateReqBadges = () => {}, drawUsers = () => {draws++;};
 const confirmBox = () => new Promise(r => finish = r), load = async () => {S.data = {users:latest};};
 const toast = k => messages.push(k), err = e => {throw e;};
-""" + section('function pageCurrent(', 'function drawerCurrent(') + \
+""" + section('function pageCurrent(', 'function logoField(') + \
             section('async function refresh(', '/* ---------------- overview') + \
             section('const FILTERS =', 'function usageBar(') + """
 (async () => {
@@ -57,8 +57,12 @@ const requests = [], dialogs = [];
 let resolve, release;
 const api = async (path, body) => { requests.push(body); if (body.action === 'delete') await new Promise(r => release = r); return {done: body.ids.length}; };
 const confirmBox = (...args) => { dialogs.push(args); return new Promise(r => resolve = r); };
-const err = e => {throw e;}, toast = () => {}, load = async () => {}, drawUsers = () => {};
-""" + section('const T =', 'const PROTO =') + section('function pageCurrent(', 'function drawerCurrent(') + \
+const messages=[], modal=async()=>5;
+let failReload=false;
+const err = e => {throw e;}, toast = (...args) => messages.push(args), load = async () => {
+  if(failReload){S.sel.add(4);throw Error('offline');}
+}, drawUsers = () => {};
+""" + section('const T =', 'const PROTO =') + section('function pageCurrent(', 'function logoField(') + \
             section('const FILTERS =', 'function usageBar(') + """
 (async () => {
   for (L of ['zh', 'en']) {
@@ -86,6 +90,15 @@ const err = e => {throw e;}, toast = () => {}, load = async () => {}, drawUsers 
     S.sel.add(4); release(); await pending;
     assert.deepEqual(requests.pop().ids, [1, 3]);
     assert.deepEqual([...S.sel], [4], 'an old delete receipt must not clear newer selections');
+    for (const action of ['add_extra','extend','add_gb']) {
+      S.sel = new Set([1, 3]);failReload=true;
+      await bulk(action);
+      assert.deepEqual(requests.pop(),{ids:[1,3],action,value:5});
+      assert.deepEqual([...S.sel],[4],'do not leave a completed batch selected for a duplicate grant');
+      assert.ok(T[L].users_refresh_failed);
+      assert.deepEqual(messages.pop(),[t('users_refresh_failed'),'err']);
+    }
+    failReload=false;
   }
   process.stdout.write('done');
 })().catch(e => { console.error(e); process.exit(1); });

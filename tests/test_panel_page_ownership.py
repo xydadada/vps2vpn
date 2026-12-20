@@ -106,6 +106,34 @@ process.stdout.write('done');
                         before = '' if stage == 'mutation' else 'pending[0].resolve({ok:true});await settle();assert.equal(loads,1);'
                         self.run_js(self.callback_script(page, script.replace('BEFORE', before).replace('TRANSITION', transition)))
 
+    def test_bulk_grant_is_locked_through_reload_only_for_its_own_visit(self):
+        self.run_js(self.callback_script('users', '''
+const modal=async()=>5,t=k=>k.startsWith('q_')?()=>k:k;
+const grant=()=>bulk('add_extra');
+const first=grant();await settle();
+const duplicate=grant();await settle();
+assert.equal(pending.length,1,'duplicate while the write is pending');
+await duplicate;
+pending[0].resolve({done:1});await settle();
+assert.equal(pending.length,2);
+const duringRefresh=grant();await settle();
+assert.equal(pending.length,2,'duplicate before the new balance arrives');
+await duringRefresh;
+S.viewSeq++;
+const next=grant();await settle();
+assert.equal(pending.length,3,'a later visit can operate independently');
+pending[1].resolve({});await first;
+const late=grant();await settle();
+assert.equal(pending.length,3,'finishing the first visit cannot unlock the second');
+await late;
+pending[2].reject(Error('rejected'));await next;
+const retry=grant();await settle();
+assert.equal(pending.length,4,'a rejected write may be corrected and retried');
+pending[3].resolve({done:1});await settle();pending[4].resolve({});await retry;
+assert.equal(drawings,1);assert.equal(errors.length,1);
+process.stdout.write('done');
+'''))
+
     def test_reply_success_only_clears_its_own_unchanged_draft(self):
         self.run_js(self.callback_script('feedback', '''
 const row={id:1}, other={id:2};
@@ -345,7 +373,7 @@ const mode=v=>{fields.exp_mode.value=v;fields.exp_mode.onchange();};
 })().catch(e=>{console.error(e);process.exit(1);});
 """)
 
-    def test_old_drawer_save_cannot_close_a_new_drawer(self):
+    def test_drawer_reload_failure_cannot_repeat_a_saved_action_or_close_a_new_drawer(self):
         for name in ('batchAdd', 'editUser', 'openUser'):
             start = SOURCE.index(('async ' if name == 'openUser' else '') + 'function ' + name + '(')
             if name == 'openUser':
@@ -358,7 +386,7 @@ const mode=v=>{fields.exp_mode.value=v;fields.exp_mode.onchange();};
                 begin = SOURCE.index('  form.onsubmit = async e => {', start)
                 callback = SOURCE[begin:SOURCE.index("  $('drawer').replaceChildren", begin)]
                 invoke = 'form.onsubmit({preventDefault(){}})'
-            for phase in ('request', 'reload'):
+            for phase in ('request', 'reload', 'failed write', 'failed reload', 'stale failed reload'):
                 with self.subTest(drawer=name, phase=phase):
                     prelude = '''
 const assert=require('node:assert/strict');
@@ -366,18 +394,45 @@ const S={view:'users',viewSeq:1,pageSeq:0,sessionSeq:1,drawerSeq:0,sel:new Set()
 const view={},drawer={},$=id=>id==='drawer'?drawer:view;
 let closed=0,drawings=0;const form={reportValidity:()=>true},save={},isNew=false,u={id:1,expire_day:''};
 const f=Object.fromEntries(['prefix','count','quota','reset','mode','days','ips','note','name','exp','first','speed','slow'].map(k=>[k,{value:k==='mode'?'never':'0'}]));
-const pick={changed:()=>false},t=k=>k,toast=()=>{},err=e=>{throw e;};
-const pending=[],api=()=>new Promise(resolve=>pending.push(resolve)),load=()=>api();
+const pick={changed:()=>false},messages=[],t=k=>k,toast=(k,kind)=>messages.push([k,kind]),err=e=>messages.push([e.message,'err']);
+const pending=[],api=()=>new Promise((resolve,reject)=>pending.push(Object.assign(resolve,{reject}))),load=()=>api();
 const closeDrawer=()=>{closed++;S.drawerSeq++;},drawUsers=()=>{drawings++;},go=drawUsers;
 const settle=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
 '''
-                    scenario = '''
+                    if phase in ('request', 'reload'):
+                        scenario = '''
 const action=INVOKE;await settle();
 BEFORE
 S.drawerSeq++;
 pending.at(-1)({ids:[2],id:2});await action;
 assert.equal(closed,0);assert.equal(drawings,0);process.stdout.write('done');
 '''.replace('INVOKE', invoke).replace('BEFORE', '' if phase == 'request' else 'pending[0]({ids:[2],id:2});await settle();assert.equal(pending.length,2);')
+                    else:
+                        scenario = '''
+const run=()=>INVOKE, action=run();await settle();
+assert.equal(pending.length,1);
+if (PHASE==='failed write') {
+  pending[0].reject(Error('rejected'));await action;
+  assert.equal(closed,0);assert.equal(save.disabled,false);assert.deepEqual(messages,[['rejected','err']]);
+} else {
+  pending[0]({ids:[2],id:2});await settle();assert.equal(pending.length,2);
+  const stale=PHASE==='stale failed reload';
+  if (stale) S.drawerSeq++;
+  const count=messages.length;
+  pending[1].reject(Error('offline'));await action;
+  assert.equal(closed,stale?0:1);assert.equal(drawings,0);
+  if(stale) assert.equal(messages.length,count);
+  else {
+    assert.equal(messages[0][1],undefined,'first acknowledge the successful write');
+    assert.deepEqual(messages.at(-1),['users_refresh_failed','err']);
+    assert.equal(save.disabled,true);
+    await run();assert.equal(pending.length,2,'a retry must not repeat a committed operation');
+  }
+}
+process.stdout.write('done');
+'''.replace('INVOKE', invoke.replace('act({},', 'act(save,')).replace('PHASE', repr(phase))
+                        if name == 'editUser':
+                            prelude = prelude.replace('isNew=false', 'isNew=true').replace('changed:()=>false', "value:()=>''")
                     self.run_js(prelude + OWNER + '\n(async()=>{\n' + owner + callback + scenario + '\n})().catch(e=>{console.error(e);process.exit(1);});')
 
     def test_direct_and_bulk_additions_report_skips_in_both_languages(self):
