@@ -599,18 +599,36 @@ function drawerCurrent(sequence) {
   const drawer = $('drawer'), session = S.sessionSeq;
   return () => drawer && drawer === $('drawer') && sequence === S.drawerSeq && session === S.sessionSeq;
 }
-// The server has already confirmed the write. A failed read must not make a second grant or batch look safe.
+function warnUserRefresh() {
+  if (S.userRefreshWarning?.isConnected) return;
+  toast(t('users_refresh_failed'), 'err');
+  S.userRefreshWarning = $('toasts')?.lastElementChild;
+}
+// A drawer renders a snapshot. Do not open one with a balance that a pending
+// write is changing, or let it act on an unconfirmed balance after a read failure.
+function userSnapshotBlocked() {
+  if (S.userSaving?.()) toast(t('syncing'));
+  else if (S.usersNeedRefresh) warnUserRefresh();
+  else return false;
+  return true;
+}
+// The server has already confirmed the write. A superseded load can resolve
+// with the old state, so only a full snapshot from this read or later counts.
 async function reloadSavedUsers(current) {
-  try { await load(); return true; }
-  catch (e) {
-    if (current()) toast(t('users_refresh_failed'), 'err');
-    return false;
+  const read = load(), seq = S.loadSeq;
+  try { await read; if (seq === S.loadSeq) return true; }
+  catch (e) { /* A newer load may already have applied the balance. */ }
+  if (S.fullSeq >= seq) return true;
+  if (current()) {
+    S.usersNeedRefresh = true;
+    warnUserRefresh();
   }
+  return false;
 }
 // A confirmed account write belongs to the login, even if Back closed the
 // drawer or the admin left Users. Keep the lock through the balance refresh.
 async function saveUserChange(send, receipt) {
-  if (S.userSaving?.()) { toast(t('syncing')); return; }
+  if (userSnapshotBlocked()) return;
   const session = S.sessionSeq, view = $('view');
   const active = () => session === S.sessionSeq && view === $('view');
   S.userSaving = active;
@@ -618,6 +636,7 @@ async function saveUserChange(send, receipt) {
     let r;
     try { r = await send(); } catch (e) { if (active()) err(e); return; }
     if (!active()) return;
+    S.userRevision = (S.userRevision || 0) + 1;
     receipt(r);
     const loaded = await reloadSavedUsers(active);
     if (active()) return {r, loaded, active};
@@ -731,6 +750,9 @@ async function load() {
   for (const key of writes) data.settings[key] = S.data.settings[key];
   if (writes.has('member_enabled')) data.member_url = S.data.member_url;
   S.data = data; S.fullAt = Date.now(); setLang(S.data.settings.language);
+  S.fullSeq = seq; S.usersNeedRefresh = false;
+  // This warning is obsolete now. Leave unrelated errors visible.
+  S.userRefreshWarning?.remove(); S.userRefreshWarning = null;
   Clock.seen(S.data.health.time || Date.now() / 1000);
   return S.data;
 }
@@ -869,11 +891,12 @@ async function refresh(manual) {
   // A live poll cannot supply new accounts, and must not supersede a
   // full state request that is loading them after a save.
   if (!$('view') || (!manual && (S.refreshing || S.loadingSettings))) return;
+  if (manual && S.userSaving?.()) return toast(t('syncing'));
   S.refreshing = true;
   const seq = ++S.refreshSeq, startView = S.view, current = pageCurrent(S.view);
   try {
     const si = $('syncInfo'); if (si) si.textContent = t('syncing');
-    if (!manual && S.view === 'home' && S.data && S.fullAt && Date.now() - S.fullAt < FULL_EVERY) await loadLive();
+    if (!manual && !S.usersNeedRefresh && S.view === 'home' && S.data && S.fullAt && Date.now() - S.fullAt < FULL_EVERY) await loadLive();
     else await load();
     if (seq !== S.refreshSeq) return;
     if (manual || S.view === 'home') await loadDays(manual);
@@ -1299,7 +1322,7 @@ function matchesUserSearch(u, q) {
 async function bulk(action) {
   const current = pageCurrent('users');
   if (!current()) return;
-  if (S.userSaving?.()) return toast(t('syncing'));
+  if (userSnapshotBlocked()) return;
   const ids = [...S.sel]; if (!ids.length) return;
   // Search input can be ahead of its debounced results. Never use the old selection then.
   const selectionChanged = () => ($('uSearch')?.value ?? S.q) !== S.q ||
@@ -1543,11 +1566,15 @@ function closeDrawer(fromBack) {
 }
 
 async function openUser(id, first) {
-  const u = S.data.users.find(x => x.id === id); if (!u) return;
+  if (userSnapshotBlocked() || !S.data.users.some(x => x.id === id)) return;
+  const revision = S.userRevision, visit = S.viewSeq;
   const seq = ++S.drawerSeq, current = drawerCurrent(seq);
   let links;
   try { links = await api('user-links?id=' + id); } catch (e) { if (current()) err(e); return; }
-  if (!current() || !$('drawer')) return;
+  if (!current() || visit !== S.viewSeq || !$('drawer') || userSnapshotBlocked()) return;
+  // Even the link can have changed during a write (e.g. a rotation).
+  if (revision !== S.userRevision) return openUser(id, first);
+  const u = S.data.users.find(x => x.id === id); if (!u) return;
   const used = u.used_up + u.used_down, q = quotaBytes(u), fraction = quotaFraction(u, q);
   const histBox = h('div', {class: 'chart h160'});
   const devBox = h('div'), reqBox = h('div');
@@ -1672,6 +1699,7 @@ function shaperNote() {
 }
 
 function editUser(u) {
+  if (u && userSnapshotBlocked()) return;
   const current = drawerCurrent(++S.drawerSeq);
   if (!current()) return;
   const isNew = !u; u = u || {name: '', quota_gb: 0, expire_at: 0, reset_day: 0, note: '', max_ips: 0, expire_after_days: 0, speed_mbps: 0, throttle_mbps: 0, servers: null};

@@ -92,6 +92,50 @@ pending[0].reject(Error('old failure')); await old;
 assert.equal(S.days.length, 1);
 ''')
 
+    def test_manual_refresh_cannot_displace_the_post_grant_balance(self):
+        self.run_js('''
+S.view='users'; S.data=state('old');
+const saving=saveUserChange(()=>api('grant'),()=>{});
+pending[0].resolve({ok:true}); await settle();
+assert.equal(pending[1].path,'state');
+await refresh(true);
+assert.equal(pending.length,2,'the manual refresh must not retire the balance read');
+assert.equal(messages.at(-1),'syncing');
+pending[1].resolve(state('updated'));
+assert.equal((await saving).loaded,true);
+assert.equal(S.data.name,'updated');
+assert.equal(userSnapshotBlocked(),false);
+''')
+
+    def test_superseded_balance_needs_a_successful_full_read_before_another_grant(self):
+        self.run_js('''
+S.view='home'; S.data=state('old'); S.fullAt=Date.now();
+let warningsRemoved=0;
+elements.toasts={lastElementChild:{isConnected:true,remove(){warningsRemoved++;}}};
+const saving=saveUserChange(()=>api('grant'),()=>{});
+pending[0].resolve({ok:true}); await settle();
+const newer=load();
+pending[2].reject(Error('offline')); await newer.catch(()=>{});
+pending[1].resolve(state('superseded'));
+assert.equal((await saving).loaded,false);
+assert.equal(S.data.name,'old');
+await saveUserChange(()=>api('grant'),()=>{});
+assert.equal(pending.length,3);
+assert.equal(messages.at(-1),'users_refresh_failed');
+const poll=refresh(false);
+assert.equal(pending[3].path,'state','a live-only update cannot restore the account snapshot');
+pending[3].resolve(state('confirmed')); await settle();
+pending[4].resolve({days:[]}); await poll;
+assert.equal(S.data.name,'confirmed');
+assert.equal(userSnapshotBlocked(),false);
+assert.equal(warningsRemoved,1,'retire the refresh warning once the balance is current');
+const next=reloadSavedUsers(()=>true), newest=load();
+pending[6].resolve(state('newest')); await newest;
+pending[5].reject(Error('older failure'));
+assert.equal(await next,true,'a later full snapshot already contains the write');
+assert.equal(S.data.name,'newest');
+''')
+
     def test_old_refresh_error_cannot_mark_newer_success_stale(self):
         self.run_js('''
 const old = refresh(false), fresh = refresh(true);

@@ -151,6 +151,40 @@ pending[1].resolve({done:1});await settle();pending[2].resolve({});await second;
 assert.equal(drawings,1);assert.equal(loads,1);process.stdout.write('done');
 '''))
 
+    def test_account_details_cannot_offer_actions_on_a_pre_grant_balance(self):
+        # Stop when the real drawer would start rendering its user and links.
+        opening = section('async function openUser(', '  const used = u.used_up')
+        self.run_js('''
+const assert=require('node:assert/strict');
+const S={view:'users',sessionSeq:1,viewSeq:1,drawerSeq:0,data:{users:[{id:1,extra_gb:0}]}};
+const drawer={},view={},$=id=>id==='drawer'?drawer:view;
+const pending=[],shown=[],messages=[],t=k=>k,toast=k=>messages.push(k),err=e=>{throw e;};
+const api=path=>new Promise(resolve=>pending.push({path,resolve})),load=()=>api('state');
+const settle=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
+''' + OWNER + opening + '''
+  shown.push([u.extra_gb,links.sub]);
+}
+(async()=>{
+ const older=openUser(1), grant=saveUserChange(()=>api('grant'),()=>{});
+ await openUser(1);
+ assert.deepEqual(pending.map(x=>x.path),['user-links?id=1','grant']);
+ pending[1].resolve({ok:true});await settle();
+ await openUser(1);
+ assert.equal(pending.length,3,'no stale details during the balance read');
+ S.data.users=[{id:1,extra_gb:5}];
+ pending[2].resolve({});await grant;
+ pending[0].resolve({sub:'old'});await settle();
+ assert.deepEqual(shown,[]);
+ assert.equal(pending[3].path,'user-links?id=1');
+ pending[3].resolve({sub:'new'});await older;
+ assert.deepEqual(shown,[[5,'new']]);
+ const late=openUser(1);S.data.users=[];
+ pending[4].resolve({sub:'removed'});await late;
+ assert.equal(shown.length,1,'a removed account must not open');
+ process.stdout.write('done');
+})().catch(e=>{console.error(e);process.exit(1);});
+''')
+
     def test_reply_success_only_clears_its_own_unchanged_draft(self):
         self.run_js(self.callback_script('feedback', '''
 const row={id:1}, other={id:2};

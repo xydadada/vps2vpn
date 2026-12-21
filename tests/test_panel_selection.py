@@ -61,6 +61,7 @@ const messages=[], modal=async()=>5;
 let failReload=false;
 const err = e => {throw e;}, toast = (...args) => messages.push(args), load = async () => {
   if(failReload){S.sel.add(4);throw Error('offline');}
+  S.usersNeedRefresh=false;
 }, drawUsers = () => {};
 """ + section('const T =', 'const PROTO =') + section('function pageCurrent(', 'function logoField(') + \
             section('const FILTERS =', 'function usageBar(') + """
@@ -97,6 +98,9 @@ const err = e => {throw e;}, toast = (...args) => messages.push(args), load = as
       assert.deepEqual([...S.sel],[4],'do not leave a completed batch selected for a duplicate grant');
       assert.ok(T[L].users_refresh_failed);
       assert.deepEqual(messages.pop(),[t('users_refresh_failed'),'err']);
+      await bulk(action);
+      assert.equal(requests.length,0,'a selection change does not confirm the balance');
+      failReload=false; await load();
     }
     failReload=false;
   }
