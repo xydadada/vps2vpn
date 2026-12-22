@@ -50,6 +50,7 @@ py 'import time
 from vps2vpn import db
 from vps2vpn.__main__ import quick_setup
 quick_setup()
+db.set_settings(sub_flags=False)   # the flag in entry names is looked up minutes later: not the upgrade
 now = int(time.time())
 a = db.add_user("upgrade-a", quota_gb=100, expire_at=now + 90 * 86400, reset_day=1, extra_gb=5)
 b = db.add_user("upgrade-b", quota_gb=0)
