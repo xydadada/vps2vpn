@@ -23,6 +23,8 @@ get() { curl -fsSL --retry 5 --retry-all-errors --max-time 120 "$@"; }
 py() { (cd / && PYTHONPATH="$APP" python3 -c "$@"); }
 version() { sed -n "s/^VERSION = ['\"]\([^'\"]*\)['\"].*/\1/p" "$1/vps2vpn/__init__.py" | head -1; }
 
+cd /     # `python -m vps2vpn` looks in the current directory first: from the checkout, "vps2vpn" would run its code
+
 NEW=$(version "$HERE")
 get ${GH_TOKEN:+-H "Authorization: Bearer $GH_TOKEN"} "https://api.github.com/repos/$REPO/releases?per_page=20" > "$T/releases.json"
 OLD_TAG=$(python3 -I - "$T/releases.json" "$NEW" <<'PY'
@@ -58,7 +60,7 @@ vps2vpn apply --force >/dev/null
 sleep 5
 
 state() {  # -> one line per thing an upgrade must keep; secrets only as hashes
-  py 'import base64, hashlib, ssl, urllib.request
+  py 'import base64, hashlib, ssl, urllib.parse, urllib.request
 from vps2vpn import db
 h = lambda t: hashlib.sha256(str(t).encode()).hexdigest()[:16]
 s = db.settings()
@@ -75,25 +77,30 @@ for u in db.users():
     url = "https://127.0.0.1:%d/s/%s?format=links" % (s["panel_port"], u["sub_token"])
     with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "upgrade-test"}), timeout=20, context=ctx) as r:
         links = base64.b64decode(r.read()).decode().split()
-    print("links", u["name"], len(links), h(sorted(links)))
+    for link in sorted(links):      # part by part, so a difference says what changed
+        l = urllib.parse.urlsplit(link)
+        print("link", u["name"], l.scheme, "address", h(l.netloc), "name", h(l.fragment),
+              *("%s=%s" % (k, h(v)) for k, v in sorted(urllib.parse.parse_qsl(l.query, True))))
     assert links, "no share links"
 print("invites", [(i["code"], i["status"], i["uses"], i["max_uses"], i["quota_gb"]) for i in db.invites()])'
 }
 state > "$T/before.txt"
-echo "accounts and links on $OLD_TAG:"; grep -E '^(user|links)' "$T/before.txt"
+echo "accounts and links on $OLD_TAG:"; grep -E '^(user|link)' "$T/before.txt"
 UNITS="vps2vpn vps2vpn-xray vps2vpn-hysteria vps2vpn-tuic"
 for u in $UNITS; do chk "$u running on $OLD_TAG" systemctl is-active --quiet "$u"; done
 
 if [ "$MODE" = --published ]; then
   started=''
-  for i in 1 2 3 4 5; do    # GitHub's API is asked without a token, from an address shared with other runners
+  echo '{"upgrade": {}}' > "$T/status.json"
+  for i in 1 2 3 4; do    # GitHub's API is asked without a token, from an address shared with other runners
     if vps2vpn upgrade > "$T/up.txt" 2>&1; then
       if grep -q 'follow it with' "$T/up.txt"; then started=1; break; fi
     fi
-    tail -n 2 "$T/up.txt" | mask; sleep $((i * 20))
+    tail -n 2 "$T/up.txt" | mask; sleep $((i * 15))
   done
   [ -n "$started" ] && ok "vps2vpn upgrade starts (checksum and signature accepted)" || bad "vps2vpn upgrade starts"
   for _ in $(seq 60); do
+    [ -n "$started" ] || break
     sleep 5
     vps2vpn upgrade --status > "$T/status.json" 2>/dev/null || continue
     python3 -I -c 'import json, sys
@@ -104,7 +111,8 @@ sys.exit(0 if last.get("to") == sys.argv[2] else 1)' "$T/status.json" "$NEW" && 
 last = json.load(open(sys.argv[1]))["upgrade"].get("last") or {}
 print("last upgrade:", {k: last.get(k) for k in ("from", "to", "ok", "error", "rolled_back")})
 sys.exit(0 if last.get("ok") is True and last.get("to") == sys.argv[2] else 1)' "$T/status.json" "$NEW"
-  then ok "the panel reports the upgrade as done"; else bad "the panel reports the upgrade as done"; fi
+  then ok "the panel reports the upgrade as done"
+  else bad "the panel reports the upgrade as done"; tail -n 30 /var/lib/vps2vpn/upgrade.log 2>/dev/null | mask || true; fi
 else
   tar -czf "$T/new.tgz" -C "$HERE" --exclude=__pycache__ vps2vpn
   if V2V_SRC="$T/new.tgz" bash "$HERE/install.sh" install > "$T/new.log" 2>&1; then ok "install.sh upgrades"
