@@ -42,7 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Lint shell scripts
-        run: shellcheck -S warning install.sh deploy-mac.command tests/vps_acceptance.sh tests/container_install.sh tools/protocol-lab/net.sh
+        run: shellcheck -S warning install.sh deploy-mac.command tests/vps_acceptance.sh tests/container_install.sh tests/upgrade_from_release.sh tools/protocol-lab/net.sh
       - name: Lint Python (ruff.toml)
         run: pipx run ruff==0.16.9 check --output-format github .
       - name: Lint panel scripts
@@ -101,6 +101,18 @@ jobs:
       - name: Print installer service journal on failure
         if: failure()
         run: sudo journalctl -u vps2vpn -u vps2vpn-xray -u vps2vpn-hysteria -u vps2vpn-tuic -n 100 --no-pager
+
+  upgrade:
+    # a server on the previous published release, upgraded to this checkout: accounts, usage, links, cores
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the previous release, upgrade to this checkout
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sudo --preserve-env=GH_TOKEN bash tests/upgrade_from_release.sh
 
   installer-changed:
     # install-distros takes three runner slots for several minutes. A branch push runs it only when the

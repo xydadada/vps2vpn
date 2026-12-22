@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.63
 
 - Billing: when a new period has begun, usage and top-ups are credited to the new period instead of being wiped by the reset that follows (#505); a renewed account and invite shares take effect in the same pass (#512); deleting an inviter keeps charging shares still in use below a paused branch (#530); "last 30 days" is 30 panel days (#527); extending by days keeps the end of the day across a clock change (#542); a request on an account made unlimited meanwhile stays pending (#514).
   流量账：新一期开始后，先结清上一期，再记这次的流量或加量，不会被随后的重置清掉（#505）；续期和邀请额度当轮生效（#512）；删除中间邀请人后，暂停分支下仍在用的额度继续扣（#530）；「近 30 天」就是面板时区的 30 天（#527）；延期跨夏令时仍到当天结束（#542）；申请期间改成不限量的账号，申请保持待处理（#514）。
@@ -16,6 +16,8 @@
   面板和会员中心排版：短卡片不再被旁边的长卡片撑出大片空白（会员与邀请、多服务器、协议与设置、体检与维护、会员中心）；多服务器页把添加服务器收进一张卡片（先给一行命令，加入码折叠起来），倍率直接写在按钮上；协议与设置页顶部有一排常驻的分区按钮；手机顶栏只占一行；总览提示改成完整的句子，点击「查看」直接到对应页面；图表刻度取整（「10 GB」，不再是「9.31 GB」），写在柱子左边；灰色小字更清楚；「添加用户」只在总览和用户页显示。
 - Copy buttons (panel, member center) now also work where the browser gives no clipboard access: pages opened over plain HTTP and some in-app browsers. If the browser refuses that too, the dialog has a real Copy button instead of only an OK. Import buttons no longer stay silent when the app is not installed: the page says so and offers the subscription link, and says that Shadowrocket only runs on Apple devices.
   复制按钮（面板、会员中心）在浏览器不给剪贴板权限时也能用了，例如用 HTTP 打开的页面和部分 App 的内置浏览器；仍被拒绝时，弹窗里有真正的「复制」按钮，不再只有「确定」。点击导入按钮后，如果这台设备没有安装对应客户端，页面会说明原因并给出订阅链接，不再毫无反应；在安卓和 Windows 上点击「小火箭」会提示它只有苹果设备能用。
+- Tests: `tests/upgrade_from_release.sh` installs the previous published release on a clean machine and upgrades it to this version, checking accounts, usage, sign-in, links and cores; it runs on every push, and after a release once more through `vps2vpn upgrade` with the published, signed files.
+  测试：`tests/upgrade_from_release.sh` 在全新机器上先装上一个发布版再升级到这一版，核对账号、用量、登录、链接和内核；每次推送都跑，发布后再用 `vps2vpn upgrade` 对正式发布的签名文件跑一遍。
 
 ## 0.2.62
 
