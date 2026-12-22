@@ -383,7 +383,7 @@ for (const id of ['kDownS', 'kOnlineU', 'kOnlineS', 'kMonthU', 'kMonthS', 'kMemS
 const $ = id => dom[id] || null;
 const GB = 1073741824;
 let L = 'en';
-const t = k => (typeof k === 'string' ? k : String(k));
+const t = k => (/^al_(quota|req|fb)$/.test(k) ? n => k + n : String(k));
 const tn = k => k;
 const icon = () => ({}), chip = (k, x) => ({k, x}), dur = s => s + 's', last30 = () => ['2026-12-06'], loadSys = noop, go = noop;
 const S = {
@@ -413,6 +413,39 @@ assert.equal(dom.alerts.replaceCount, 2, 'service outage rebuilds alerts');
 '''
         res = subprocess.run(['node', '-'], input=script, capture_output=True, encoding='utf-8', timeout=15)
         self.assertEqual(res.returncode, 0, res.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'needs Node.js')
+    def test_chart_ticks_are_round_in_the_unit_they_show(self):
+        kit = _read('kit.js')
+        script = "const assert = require('node:assert/strict');\n" + \
+            kit[kit.index('function niceStep('):kit.index('function pointerX(')] + r"""
+const MB = 1048576, GB = 1024 * MB;
+assert.equal(niceBytesStep(28 * GB, 3), 10 * GB);      // was 9.31 GB: round in bytes only
+assert.equal(niceBytesStep(700 * MB, 3), 250 * MB);
+assert.equal(niceBytesStep(3 * 1024 * GB, 3), 1024 * GB);
+assert.ok(niceBytesStep(0, 3) >= 1, 'an empty chart still has a step');
+for (const [from, to] of [['10.0 GB', '10 GB'], ['2.50 Mbps', '2.5 Mbps'], ['20.05 GB', '20.05 GB'], ['100 GB', '100 GB'], ['50%', '50%']])
+  assert.equal(trimZeros(from), to);
+"""
+        res = subprocess.run(['node', '-'], input=script, capture_output=True, encoding='utf-8', timeout=15)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'needs Node.js')
+    def test_member_sections_fill_two_even_columns_and_keep_their_order(self):
+        mem = _read('member.js')
+        script = r"""
+const assert = require('node:assert/strict');
+const h = (tag, attrs) => ({...attrs, kids: [], append(x) { this.kids.push(x); }});
+""" + mem[mem.index('function twoColumns('):mem.index('function statusAlerts(')] + r"""
+const block = (name, size) => [{name, style: {}}, size];
+const blocks = [block('requests', 2), block('invites', 4), block('routing', 8), block('password', 3)];
+const names = twoColumns(blocks).map(c => c.kids.map(p => p.name));
+assert.deepEqual(names, [['requests', 'routing'], ['invites', 'password']]);
+assert.deepEqual(blocks.map(([p]) => p.style.order), [0, 1, 2, 3]);   // a phone shows one column in this order
+"""
+        res = subprocess.run(['node', '-'], input=script, capture_output=True, encoding='utf-8', timeout=15)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('.m-sections>.col{display:contents}', _read('style.css'))
 
 
 if __name__ == '__main__':

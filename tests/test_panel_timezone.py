@@ -25,7 +25,7 @@ const S = {view:'settings',data:{settings:JSON.parse(fs.readFileSync(0,'utf8')),
 let L = 'en', submitted;
 const nodes = [];
 function h(tag, attrs, ...children) {
-  const node = {tag, dataset:{}, style:{}, type:attrs?.type || '', onclick:attrs?.onclick,
+  const node = {tag, append(){}, dataset:{}, style:{}, type:attrs?.type || '', onclick:attrs?.onclick,
     checked:!!attrs?.checked, className:attrs?.class || '',
     children:children.flat(Infinity).filter(x=>x!=null && x!==false)};
   let value = String(attrs?.value ?? '');
@@ -40,7 +40,7 @@ const t = key=>key==='change_port_q' || key==='port_changed' ? ()=>key : key, ic
 const field = (...args)=>h('label',null,...args);
 const check = field, panel = field, tip = field, chip = field;
 const clientPanel = ()=>h('div'), certStatus = ()=>null, seal = ()=>h('span');
-const view={replaceChildren(){},querySelector:()=>null},$=()=>view;
+const view={replaceChildren(){},querySelector:()=>null,querySelectorAll:()=>[]},$=()=>view;
 const numOrNull = v=>v==='' ? null : Number(v);
 const toast = ()=>{}, err = error=>{throw error;};
 const document = {querySelector:()=>null}, confirmBox = async ()=>true;

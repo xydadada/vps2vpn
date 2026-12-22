@@ -12,6 +12,8 @@
   订阅：Clash 和小火箭的 AI 分组不会再自动切到高倍率或维护中的服务器（#544）；DNS 顺序和分流一致（#539）；改过的长列表换新缓存文件（#538）；同名服务器分开显示（#509）；生成更快、文件更小（#546）。
 - Network: joined servers and other requests share one time limit across addresses, and a dead first address no longer uses it all up (#504, #531). `GET api/me?part=client` is a short answer for the app (#488); syncs no longer rebuild unchanged subscription versions (#502).
   网络：连接子服务器和其他请求时，多个地址共用一个总时限，第一个地址不通也不会耗尽时间（#504、#531）。`GET api/me?part=client` 给客户端精简响应（#488）；同步不再重算没变的订阅版本（#502）。
+- Panel and member center layout: cards no longer stretch into blank blocks beside a longer one (Members, Servers, Settings, Health, member center); the Servers page has one card for adding a server (the one-line command first, the join code folded) and shows each server's rate on its button; Settings has a row of section buttons that stays at the top; phones get a one-line header; Overview notices are sentences and open the page they are about; chart values are round ("10 GB", not "9.31 GB") and stand beside the bars; grey text has more contrast; "Add user" shows only on Overview and Users.
+  面板和会员中心排版：短卡片不再被旁边的长卡片撑出大片空白（会员与邀请、多服务器、协议与设置、体检与维护、会员中心）；多服务器页把添加服务器收进一张卡片（先给一行命令，加入码折叠起来），倍率直接写在按钮上；协议与设置页顶部有一排常驻的分区按钮；手机顶栏只占一行；总览提示改成完整的句子，点击「查看」直接到对应页面；图表刻度取整（「10 GB」，不再是「9.31 GB」），写在柱子左边；灰色小字更清楚；「添加用户」只在总览和用户页显示。
 
 ## 0.2.62
 

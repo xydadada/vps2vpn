@@ -257,7 +257,7 @@ assert.equal(redraws, 1);
 ''')
 
     def test_settings_edits_during_post_or_reload_survive_and_can_be_saved(self):
-        save = section('  const formValue = el =>', "  $('view').replaceChildren(h('section', {class: 'page'},\n    panel(t('s_proto')")
+        save = section('  const formValue = el =>', "  const jump = h('nav'")
         self.run_js('''
 const current = pageCurrent('settings', true), renderedLang = L, saveBtn = {};
 const name = {dataset:{k:'node_name'},type:'text',value:'first'};
@@ -303,7 +303,7 @@ assert.equal(redraws, 1);
 ''')
 
     def test_reverting_to_the_original_value_during_save_survives_refresh(self):
-        save = section('  const formValue = el =>', "  $('view').replaceChildren(h('section', {class: 'page'},\n    panel(t('s_proto')")
+        save = section('  const formValue = el =>', "  const jump = h('nav'")
         baseline = section('  savedValues = inputs.map(', '\n}')
         self.run_js('''
 const current = pageCurrent('settings', true), renderedLang = L, saveBtn = {}, pick = {};
@@ -348,7 +348,7 @@ assert.deepEqual(errors, []);
 ''')
 
     def test_saving_the_form_does_not_retire_a_pending_switch(self):
-        save = section('  const formValue = el =>', "  $('view').replaceChildren(h('section', {class: 'page'},\n    panel(t('s_proto')")
+        save = section('  const formValue = el =>', "  const jump = h('nav'")
         self.run_js('''
 S.data = state('original');
 const current = pageCurrent('settings', true), renderedLang = L, saveBtn = {};
@@ -393,7 +393,7 @@ assert.equal(S.sys[0].t, 750);
 ''')
 
     def test_settings_button_preserves_the_page_selected_while_saving(self):
-        save = section('  const formValue = el =>', "  $('view').replaceChildren(h('section', {class: 'page'},\n    panel(t('s_proto')")
+        save = section('  const formValue = el =>', "  const jump = h('nav'")
         self.run_js('''
 const current = pageCurrent('settings', true), saveBtn = {}, inputs = [
   {dataset:{k:'reality_enabled'},type:'checkbox',checked:true}

@@ -389,12 +389,12 @@ async function renderHome() {
   const apps = mobile ? h('details', {class: 'panel m-help'}, h('summary', null, t('apps')), ...choices) :
     panel(t('apps'), null, null, ...choices);
   const blocks = [];
-  if (M.hello.requests && me.quota_gb) blocks.push(requestsPanel());   // unlimited: nothing to ask for
-  if (M.hello.invites) blocks.push(invitesPanel());
-  if (me.features && me.features.feedback) blocks.push(feedbackPanel());
-  if (me.features && me.features.devices) blocks.push(devicesPanel());
-  if (me.routing) blocks.push(routingPanel());       // null: the admin keeps routing to themselves
-  if (M.hello.member_url || M.hello.mode !== 'link') blocks.push(passwordPanel());   // no member centre: no login to use it on
+  if (M.hello.requests && me.quota_gb) blocks.push([requestsPanel(), 2]);   // unlimited: nothing to ask for
+  if (M.hello.invites) blocks.push([invitesPanel(), 4]);
+  if (me.features && me.features.feedback) blocks.push([feedbackPanel(), 3]);
+  if (me.features && me.features.devices) blocks.push([devicesPanel(), 3]);
+  if (me.routing) blocks.push([routingPanel(), 8]);       // null: the admin keeps routing to themselves
+  if (M.hello.member_url || M.hello.mode !== 'link') blocks.push([passwordPanel(), 3]);   // no member centre: no login to use it on
   const colon = L === 'zh' ? '：' : ': ';
   document.body.replaceChildren(h('div', {class: 'm-wrap'}, top,
     h('section', {class: 'page'},
@@ -405,10 +405,22 @@ async function renderHome() {
       hero,
       h('div', {class: mobile ? 'grid' : 'grid g-2-1'}, importP, apps),
       panel(t('history'), t('history_sub'), h('div', {class: 'legend'}, h('span', {style: '--c:var(--down)'}, t('down')), h('span', {style: '--c:var(--up)'}, t('up_'))), days),
-      h('div', {class: 'grid g-2 m-sections'}, ...blocks))));
+      h('div', {class: 'grid g-2 m-sections'}, ...twoColumns(blocks)))));
   Theme.mount();
   new Ring(ringBox.firstChild).set(frac, frac > .9 ? 'danger' : 'down');
   new DayBars(days).set(me.history.map(x => ({day: x.day, upload: x.up, download: x.down})), dayWindow(me.today, 30));
+}
+
+// Two columns that end at about the same height. `order` puts the sections back in reading order on a phone (one column).
+function twoColumns(blocks) {
+  const cols = [h('div', {class: 'col'}), h('div', {class: 'col'})], height = [0, 0];
+  blocks.forEach(([panel, size], i) => {
+    const c = height[1] < height[0] ? 1 : 0;
+    panel.style.order = i;
+    height[c] += size;
+    cols[c].append(panel);
+  });
+  return cols;
 }
 
 function statusAlerts(me, used, q) {
@@ -626,6 +638,8 @@ function invitesPanel() {
   const summary = h('p', {role: 'status', 'aria-live': 'polite'});
   // Keep normal balances short. Near a boundary, show enough digits to explain a refusal.
   const amount = (n, exact = false) => exact ? String(+n.toPrecision(12)) : String(+n.toFixed(4));
+  // What is still left to give: two digits are plenty, rounded down so that the number shown can really be given.
+  const spare = n => n < 1 ? amount(n) : String(Math.floor(n * 100 + 1e-6) / 100);
   let saving = false;
   const preview = () => {
     const gb = numOrNull(f.gb.value), uses = numOrNull(f.uses.value), days = numOrNull(f.days.value);
@@ -634,7 +648,7 @@ function invitesPanel() {
     const total = gb * uses, left = me.capacity - total;
     const over = left < -Math.max(1e-12, total * 1e-15);
     summary.textContent = !valid ? t('share_invalid') : t(over ? 'share_over' : 'share_total')
-      .replace('{total}', amount(total, over)).replace('{limit}', amount(me.capacity, over)).replace('{left}', amount(Math.max(0, left)));
+      .replace('{total}', amount(total, over)).replace('{limit}', amount(me.capacity, over)).replace('{left}', spare(Math.max(0, left)));
     summary.className = !valid || over ? 'alert warn' : 'muted m-tip';
     b.disabled = saving || !valid || over;
     return !b.disabled;
@@ -654,7 +668,7 @@ function invitesPanel() {
       await renderHome();
     } catch (e) { err(e); saving = false; preview(); }
   };
-  return panel(t('invites'), null, chip('info plain', t('can_share') + ' ' + amount(me.capacity) + ' GB'), h('div', {class: 'stack'},
+  return panel(t('invites'), null, chip('info plain', t('can_share') + ' ' + spare(me.capacity) + ' GB'), h('div', {class: 'stack'},
     h('p', {class: 'muted m-tip'}, t('invites_tip')),
     me.reserved_gb ? h('p', {class: 'muted m-tip'}, t('reserved_tip').replace('{gb}', fmt.bytes(me.reserved_gb * GB))) : null,
     h('form', {class: 'stack', onsubmit: e => e.preventDefault()},

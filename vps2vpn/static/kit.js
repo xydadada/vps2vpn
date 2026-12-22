@@ -122,7 +122,7 @@ const ERR_ZH=[
  [/^certificate does not match/,'这台服务器的证书和添加时不一致。请移除它，再用新的加入码重新添加。'],
  [/^cannot resolve node|^node has no DNS answers/,'解析不了这台服务器的域名，请检查域名解析'],
  [/^node DNS (returned an invalid|resolved to a non-public) address/,'这台服务器的域名解析到了无效地址或内网地址'],
- [/^node has no reachable public address/,'连不上这台服务器的公网地址'],
+ [/^node has no reachable public address/,'无法连接这台服务器的公网地址'],
  [/^node sync refused: (.*)$/,(m,a)=>'这台服务器拒绝了同步：'+errText(a)],
  [/^node sync response is too large/,'这台服务器返回的数据太大（超过 8 MiB），已停止同步。请把两台都升级到最新版；仍然这样请检查那台服务器'],
  [/^node sync response (is not an object|is not valid JSON|has (invalid|unsafe) )/,'这台服务器返回的数据格式不对，可能两边版本不一致：请把两台都升级到最新版'],
@@ -132,8 +132,8 @@ const ERR_ZH=[
  [/^ConnectionRefusedError/,'这台服务器拒绝连接：面板可能没在运行，或端口被防火墙挡住'],
  [/^(ConnectionResetError|ConnectionAbortedError|RemoteDisconnected|IncompleteRead)/,'连接中途断开了'],
  [/^(SSLError|SSLCertVerificationError|SSLEOFError)/,'和这台服务器的加密连接没有建立起来'],
- [/^(URLError|OSError|gaierror|HTTPException)/,'连不上这台服务器'],
- [/^cannot reach that server: (.*)$/,(m,a)=>'连不上这台服务器：'+errText(a)],
+ [/^(URLError|OSError|gaierror|HTTPException)/,'无法连接这台服务器'],
+ [/^cannot reach that server: (.*)$/,(m,a)=>'无法连接这台服务器：'+errText(a)],
  [/^that server is already added/,'这台服务器已经添加过了'],[/^that server was removed meanwhile/,'那台服务器刚被移除了，请再试一次'],
  [/^not a vps2vpn join code/,'这不是 vps2vpn 的加入码'],[/^the join code is damaged/,'加入码不完整，请重新复制'],
  [/^server address must be a public IP or domain/,'服务器地址必须是公网 IP 或域名'],
@@ -206,6 +206,9 @@ function measureCanvas(cv,rect){const r=rect||cv.getBoundingClientRect(),sz={w:r
 function setupCanvas(cv){const r=(cv._sz&&cv._sz.w>0&&cv._sz.h>0)?cv._sz:measureCanvas(cv),dpr=Math.min(2,window.devicePixelRatio||1);const w=Math.max(1,Math.round(r.w*dpr)),hh=Math.max(1,Math.round(r.h*dpr));if(cv.width!==w||cv.height!==hh){cv.width=w;cv.height=hh;}const ctx=cv.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);return {ctx,w:r.w,h:r.h};}
 if(typeof window!=='undefined')window.addEventListener('resize',()=>{for(const c of document.querySelectorAll('canvas'))c._sz=null;Ticker.dirtyAll();});
 function niceStep(max,count){const raw=max/count,mag=Math.pow(10,Math.floor(Math.log10(raw||1))),n=raw/mag;return (n<=1?1:n<=2?2:n<=2.5?2.5:n<=5?5:10)*mag;}
+/* Sizes are binary (1 GB = 1024^3 B): a step that is round in bytes reads "9.31 GB". Round it in the unit shown. */
+function niceBytesStep(max,count){let u=1;while(max/u>=1024&&u<1099511627776)u*=1024;return Math.max(1,niceStep(max/u,count)*u);}
+const trimZeros=s=>s.replace(/(\.\d*?)0+(?=\D|$)/,'$1').replace(/\.(?=\D|$)/,'');
 function pointerX(cv,e){if(e&&e.clientX!=null&&cv&&cv.getBoundingClientRect){const r=cv.getBoundingClientRect();if(r&&r.left!=null)return e.clientX-r.left;}return e&&e.offsetX!=null?e.offsetX:0;}
 /* Monotone cubic through points in screen space: smooth, never overshoots. */
 function monotoneSlopes(p){const n=p.length,m=new Array(n).fill(0);if(n<2)return m;
@@ -259,7 +262,7 @@ class LiveChart{
   this.ymax=this.ymax==null?target:this.ymax+(target-this.ymax)*Math.min(1,dt*(target>this.ymax?8:2.5));
   const Y=v=>pt+plotH*(1-Math.max(0,v)/this.ymax),VofY=y=>Math.max(0,(1-(y-pt)/plotH)*this.ymax);
   const yl=[];if(this.o.axis){const step=niceStep(this.ymax,3);ctx.font='10.5px '+Palette.mono;ctx.textBaseline='bottom';
-   for(let v=step;v<this.ymax*.98;v+=step){const y=Math.round(Y(v))+.5;ctx.strokeStyle=alpha(P.line||'#888',.75);ctx.setLineDash([3,5]);ctx.beginPath();ctx.moveTo(pl,y);ctx.lineTo(w-pr,y);ctx.stroke();ctx.setLineDash([]);yl.push([fmt.mbps(v)+' Mbps',pl+2,y-3]);}
+   for(let v=step;v<this.ymax*.98;v+=step){const y=Math.round(Y(v))+.5;ctx.strokeStyle=alpha(P.line||'#888',.75);ctx.setLineDash([3,5]);ctx.beginPath();ctx.moveTo(pl,y);ctx.lineTo(w-pr,y);ctx.stroke();ctx.setLineDash([]);yl.push([trimZeros(fmt.mbps(v))+' Mbps',pl+2,y-3]);}
    ctx.strokeStyle=alpha(P.line||'#888',.95);ctx.beginPath();ctx.moveTo(pl,h-pb+.5);ctx.lineTo(w-pr,h-pb+.5);ctx.stroke();
    ctx.fillStyle=P.muted;ctx.textBaseline='top';const mins=Math.round(this.o.span/60),ticks=mins>=3&&mins%3===0?3:2;
    for(let i=0;i<=ticks;i++){const px=pl+plotW*i/ticks,ago=Math.round(this.o.span*(1-i/ticks)/60*10)/10;
@@ -336,11 +339,14 @@ class DayBars{
  destroy(){if(this.ro){this.ro.disconnect();this.ro=null;}Ticker.remove(this);}
  set(rows,days){const r=rows||[],d=days||null,sig=JSON.stringify([r,d]);if(sig===this._sig)return;this._sig=sig;this.data=r;this.days=d;this.t0=performance.now();this.dirty=true;Ticker.start();}
  tick(t){const k=this.t0?Math.min(1,(t-this.t0)/700):1;if(!this.dirty&&k>=1)return false;this.dirty=false;this.draw(1-Math.pow(1-k,3));return k<1;}
- draw(k){const P=Palette.v,{ctx,w,h}=setupCanvas(this.cv),[pt,pr,pb,pl]=this.o.pad;ctx.clearRect(0,0,w,h);let rows=this.data;if(this.days){const byDay=new Map();for(const r of this.data)byDay.set(r.day,r);rows=this.days.map(d=>byDay.get(d)||{day:d,upload:0,download:0});}
+ draw(k){const P=Palette.v,{ctx,w,h}=setupCanvas(this.cv),[pt,pr,pb,pad]=this.o.pad;ctx.clearRect(0,0,w,h);let rows=this.data;if(this.days){const byDay=new Map();for(const r of this.data)byDay.set(r.day,r);rows=this.days.map(d=>byDay.get(d)||{day:d,upload:0,download:0});}
   if(!rows.length){ctx.fillStyle=P.muted;ctx.font='12px sans-serif';ctx.textAlign='center';ctx.fillText(KT.no_usage,w/2,h/2);ctx.textAlign='left';return;}
-  const max=Math.max(1,...rows.map(r=>r.upload+r.download))*1.1,n=rows.length,slot=(w-pl-pr)/n,bw=Math.max(2,Math.min(26,slot*.62));
-  const step=niceStep(max,3),yl=[];ctx.font='10px '+Palette.mono;ctx.textBaseline='bottom';ctx.textAlign='left';
-  for(let v=step;v<max*.96;v+=step){const gy=Math.round(h-pb-(h-pt-pb)*v/max)+.5;ctx.strokeStyle=alpha(P.line||'#888',.8);ctx.setLineDash([3,5]);ctx.beginPath();ctx.moveTo(pl,gy);ctx.lineTo(w-pr,gy);ctx.stroke();ctx.setLineDash([]);yl.push([fmt.bytes(v),pl+2,gy-2]);}
+  const max=Math.max(1,...rows.map(r=>r.upload+r.download))*1.1,n=rows.length,step=niceBytesStep(max,3),marks=[];
+  for(let v=step;v<max*.96;v+=step)marks.push([v,trimZeros(fmt.bytes(v))]);
+  // the values stand in their own column, left of the first bar
+  ctx.font='10px '+Palette.mono;const pl=pad+(marks.length?Math.ceil(Math.max(...marks.map(m=>ctx.measureText(m[1]).width)))+8:0);
+  const slot=(w-pl-pr)/n,bw=Math.max(2,Math.min(26,slot*.62));ctx.textBaseline='middle';ctx.textAlign='left';
+  for(const [v,label] of marks){const gy=Math.round(h-pb-(h-pt-pb)*v/max)+.5;ctx.strokeStyle=alpha(P.line||'#888',.8);ctx.setLineDash([3,5]);ctx.beginPath();ctx.moveTo(pl,gy);ctx.lineTo(w-pr,gy);ctx.stroke();ctx.setLineDash([]);ctx.fillStyle=P.muted;ctx.fillText(label,pad,gy);}
   ctx.strokeStyle=P.line;ctx.beginPath();ctx.moveTo(pl,h-pb+.5);ctx.lineTo(w-pr,h-pb+.5);ctx.stroke();
   let hi=-1;if(this.hover!=null)hi=Math.max(0,Math.min(n-1,Math.floor((this.hover-pl)/slot)));
   if(hi>=0){ctx.fillStyle=alpha(P.text||'#888',.055);rr(ctx,pl+slot*hi+1,pt,Math.max(2,slot-2),h-pt-pb,6);}
@@ -348,8 +354,7 @@ class DayBars{
   const gu=ctx.createLinearGradient(0,pt,0,h-pb);gu.addColorStop(0,P.up);gu.addColorStop(1,alpha(P.up,.76));
   rows.forEach((r,i)=>{const x=pl+slot*i+(slot-bw)/2,H=h-pt-pb,dh=H*r.download/max*k,uh=H*r.upload/max*k,y0=h-pb;const dim=hi>=0&&hi!==i;
    ctx.globalAlpha=dim?.35:1;ctx.fillStyle=gd;rr(ctx,x,y0-dh,bw,dh,uh>1?0:3);ctx.fillStyle=gu;rr(ctx,x,y0-dh-uh,bw,uh,3);ctx.globalAlpha=1;});
-  axisLabels(ctx,P,yl);
-  ctx.fillStyle=P.muted;ctx.font='10.5px '+Palette.mono;ctx.textBaseline='top';const every=Math.ceil(n/(w/52));rows.forEach((r,i)=>{if(i!==n-1&&(i%every||n-1-i<every))return;ctx.textAlign='center';const lb=r.day.slice(5).replace('-','/'),tw=ctx.measureText(lb).width/2;ctx.fillText(lb,Math.min(w-tw,Math.max(tw,pl+slot*(i+.5))),h-pb+5);});ctx.textAlign='left';
+  ctx.fillStyle=P.muted;ctx.font='10.5px '+Palette.mono;ctx.textBaseline='top';const every=Math.ceil(n/((w-pl)/52));rows.forEach((r,i)=>{if(i!==n-1&&(i%every||n-1-i<every))return;ctx.textAlign='center';const lb=r.day.slice(5).replace('-','/'),tw=ctx.measureText(lb).width/2;ctx.fillText(lb,Math.min(w-tw,Math.max(tw,pl+slot*(i+.5))),h-pb+5);});ctx.textAlign='left';
   if(hi>=0){const r=rows[hi],cx=pl+slot*(hi+.5),topY=Math.max(pt+24,h-pb-(h-pt-pb)*(r.upload+r.download)/max);
    if(typeof setTipRows==='function'&&this.tip.replaceChildren){setTipRows(this.tip,r.day+' · '+KT.total+' '+fmt.bytes(r.upload+r.download),[
      {c:P.down||'#0b9e86',l:KT===KT_ZH?'下行':'Down',v:fmt.bytes(r.download)},

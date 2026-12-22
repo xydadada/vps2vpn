@@ -385,7 +385,7 @@ class Pages(unittest.TestCase):
     def test_member_page_has_the_panel_and_the_admin_the_switch(self):
         js = tm.member_js()
         self.assertIn("api('routing'", js)
-        self.assertIn('if (me.routing) blocks.push(routingPanel());', js)
+        self.assertIn('if (me.routing) blocks.push([routingPanel(), ', js)
         with open(tm.os.path.join(tm.ROOT, 'vps2vpn', 'static', 'app.js'), encoding='utf-8') as f:
             app = f.read()
         self.assertEqual(app.count("member_routing: '"), 2)
