@@ -86,3 +86,15 @@ jobs:
             # created by hand meanwhile: just add the files
             gh release upload "$TAG" "$name" "$name.sha256" "$name.sig" --clobber
           fi
+
+  published:
+    # after publishing: a server on the previous release upgrades itself to the files people now download
+    needs: source
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Upgrade the previous release with vps2vpn upgrade
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sudo --preserve-env=GH_TOKEN bash tests/upgrade_from_release.sh --published
