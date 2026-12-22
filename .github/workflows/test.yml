@@ -112,7 +112,7 @@ jobs:
       - name: Install the previous release, upgrade to this checkout
         env:
           GH_TOKEN: ${{ github.token }}
-        run: sudo --preserve-env=GH_TOKEN bash tests/upgrade_from_release.sh
+        run: sudo --preserve-env=GH_TOKEN bash tests/upgrade_from_release.sh --published
 
   installer-changed:
     # install-distros takes three runner slots for several minutes. A branch push runs it only when the
