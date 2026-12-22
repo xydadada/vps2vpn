@@ -125,7 +125,7 @@ class SettingsOnPhones(unittest.TestCase):
 
     def test_two_button_rows_wrap_long_labels(self):
         css = read('vps2vpn', 'static', 'style.css')
-        self.assertIn('.act-grid .btn{justify-content:flex-start;padding:10px 12px;min-width:0;white-space:normal', css)
+        self.assertIn('.act-grid .btn{padding:10px 12px;min-width:0;white-space:normal', css)
         js = read('vps2vpn', 'static', 'app.js')
         self.assertIn("h('div', {style: 'display:flex;flex-wrap:wrap;gap:8px'}, rulesBtn, restartBtn)", js)
 

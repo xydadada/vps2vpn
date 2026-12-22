@@ -679,7 +679,7 @@ class FeedbackPages(unittest.TestCase):
         self.assertIn("api(`feedback/${x.id}/${a}`", js)
         self.assertIn('S.data.open_feedback', js)
         m = _static('member.js')
-        self.assertIn("me.features.feedback) blocks.push(feedbackPanel())", m)
+        self.assertIn("me.features.feedback) blocks.push([feedbackPanel(), ", m)
         self.assertIn("client: {platform: 'web', version: 'web'}", m)
 
 
@@ -856,7 +856,7 @@ class DevicePages(unittest.TestCase):
         self.assertEqual(js.count("client_devices: '"), 2)
         self.assertIn("api('users/' + u.id + '/devices')", js)
         m = _static('member.js')
-        self.assertIn("me.features.devices) blocks.push(devicesPanel())", m)
+        self.assertIn("me.features.devices) blocks.push([devicesPanel(), ", m)
         self.assertEqual(m.count("dv_tip: '"), 2)
 
 

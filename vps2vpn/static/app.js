@@ -13,6 +13,8 @@ const T = {
     login: '登录', login_intro: '输入安装时设置的管理员账号。连续输错 8 次会锁定 10 分钟。', logout: '退出登录', wrong: '用户名或密码错误',
     nav_main: '运营', nav_infra: '服务器', nav_home: '总览', nav_users: '用户', nav_settings: '协议与设置', nav_system: '体检与维护',
     k_home: '管理面板', k_users: '管理面板', k_settings: '管理面板', k_system: '管理面板',
+    al_go: '查看', al_quota: n => n + ' 个用户的流量已用完', al_req: n => n + ' 条流量申请待处理', al_fb: n => n + ' 条用户反馈待处理', cap_since: d => d + '起', jump: '跳到',
+    srv_add: '添加服务器', srv_code_alt: '已经装好了？用加入码添加',
     live: '实时吞吐', down: '下行', up_: '上行', online: '在线连接', users_n: '个用户', active_n: '正常', paused_n: '停用',
     month: '近 30 天额度用量', today: '今日', avg7: '近 7 日均', server: '服务器', mem: '内存', load: '负载', uptime: '已运行',
     live_chart: '实时流量', live_sub: '服务器网卡 · 3 分钟', days_chart: '每日流量', days_sub: '近 30 天，全部用户',
@@ -101,7 +103,7 @@ const T = {
     inv_none: '还没有邀请码。', inv_by: '生成者', inv_admin: '管理员', revoke: '撤销', copy_code: '复制邀请码', copy_link: '复制注册链接',
     st_unused: '可用', st_used: '已用完', st_revoked: '已撤销', st_expired: '已过期', st_void: '暂不可用', used_by: '注册了',
     member_centre: '会员中心', member_url: '会员中心地址（发给会员，或附在邀请码后面）', member_enabled: '开启会员中心', member_invites: '允许会员用自己的额度邀请朋友', member_requests: '允许会员申请增加流量', member_routing: '允许会员自己设置分流：「分流」里除 BT 以外的开关，和自己的直连 / 走代理 / 屏蔽列表（每类最多 100 条，只影响他自己的订阅；禁止 BT 和你的屏蔽列表他改不了）', own_routing: '分流', own_routing_on: '会员自己改过', member_notice: '给会员的公告（显示在会员中心顶部，留空则不显示）', save_notice: '保存公告',
-    servers: '已加入的服务器', servers_tip: '只有一台服务器时，不需要设置这一页。有第二台（例如新加坡 + 美国）时：在另一台的面板复制它的「加入码」，粘贴到下面，点击「添加服务器」。之后每个人的订阅里会同时包含两台服务器的节点，流量计入同一个额度，用户只在这台服务器上管理。',
+    servers: '已加入的服务器', servers_tip: '只有一台服务器时，不需要设置这一页。有第二台（例如新加坡 + 美国）时在下面添加：之后每个人的订阅里会同时包含两台服务器的节点，流量计入同一个额度，用户只在这台服务器上管理。', code_tip: '在那台服务器的面板打开「多服务器」页，复制它的「加入码」，粘贴到这里。',
     join_code: '本机加入码', join_tip: '只在反过来、要让这台服务器被另一台管理时使用：把这串字符复制到另一台面板的「多服务器」页面。它相当于这台服务器的钥匙，请勿发给他人。', reset_key: '更换加入码',
     reset_key_tip: '旧加入码立即失效。主服务器需要先移除本机，再用新的加入码重新添加。', add_server: '添加服务器', paste_code: '粘贴子服务器的加入码', server_name: '显示名字（如「东京」）',
     no_servers: '还没有加入其他服务器。', sync_failed: '同步失败', sync_failed_why: '同步失败，点击查看原因', last_sync: '同步于', sync_now: '立即同步', remove: '移除', remove_tip: '移除后，订阅里不再有这台服务器的节点。面板会立即通知那台服务器删除从这里同步过去的账号，并记上它们最后用的流量。', remove_unreached: '已移除。那台服务器目前无法连接，面板会每隔几分钟再通知它，它一上线就会删除从这里同步过去的账号（最多等待 30 天）。', leaving: '等它上线', leaving_wait: '已移除，无法连接：等它上线后通知它删除从这里同步过去的账号（最多再等 {d} 天）', leaving_forget: '直接删除', leaving_forget_tip: '面板不再通知那台服务器。从这里同步过去的账号在那边会一直可用，流量也不再计入这里，除非在那台服务器面板的「多服务器」页点击「更换加入码」。',
@@ -195,6 +197,8 @@ const T = {
     login: 'Sign in', login_intro: 'Use the admin account you created during setup. 8 wrong tries lock sign-in for 10 minutes.', logout: 'Sign out', wrong: 'Wrong username or password',
     nav_main: 'Operate', nav_infra: 'Server', nav_home: 'Overview', nav_users: 'Users', nav_settings: 'Protocols & settings', nav_system: 'Health & upkeep',
     k_home: 'OVERVIEW', k_users: 'USERS', k_settings: 'SETTINGS', k_system: 'SYSTEM',
+    al_go: 'View', al_quota: n => n + (n === 1 ? ' user is' : ' users are') + ' out of data', al_req: n => n + (n === 1 ? ' quota request' : ' quota requests') + ' waiting', al_fb: n => n + (n === 1 ? ' feedback message' : ' feedback messages') + ' waiting', cap_since: d => 'since ' + d, jump: 'Jump to',
+    srv_add: 'Add a server', srv_code_alt: 'Already installed? Add it with its join code',
     live: 'Live throughput', down: 'down', up_: 'up', online: 'Online', users_n: 'users', users_n_1: 'user', active_n: 'active', paused_n: 'paused',
     month: '30-day quota use', today: 'Today', avg7: '7-day avg', server: 'Server', mem: 'Memory', load: 'Load', uptime: 'Uptime',
     live_chart: 'Live traffic', live_sub: 'Server network · 3 minutes', days_chart: 'Daily traffic', days_sub: 'Last 30 days, all users',
@@ -283,7 +287,7 @@ const T = {
     inv_none: 'No invite codes yet.', inv_by: 'By', inv_admin: 'admin', revoke: 'Revoke', copy_code: 'Copy code', copy_link: 'Copy sign-up link',
     st_unused: 'usable', st_used: 'used up', st_revoked: 'revoked', st_expired: 'expired', st_void: 'Unavailable', used_by: 'registered',
     member_centre: 'Member center', member_url: 'Member center address (send it to members or with an invite code)', member_enabled: 'Member center on', member_invites: 'Members may invite friends from their own quota', member_requests: 'Members may ask for more quota', member_routing: 'Members may set their own routing: the Routing switches except BitTorrent, and their own direct / proxy / block lists (up to 100 each, only their own subscription; your BitTorrent block and block list still apply)', own_routing: 'Routing', own_routing_on: 'changed by the member', member_notice: 'Notice for members (shown at the top of the member center; empty = none)', save_notice: 'Save notice',
-    servers: 'Joined servers', servers_tip: 'Only one server? You can ignore this page. With a second one (say Singapore + US): copy the other server\'s join code from its panel, paste it below and click "Add server". Every subscription then lists both servers, traffic counts against the same quota, and users are managed here only.',
+    servers: 'Joined servers', servers_tip: 'Only one server? You can ignore this page. With a second one (say Singapore + US), add it below: every subscription then lists both servers, traffic counts against the same quota, and users are managed here only.', code_tip: 'Open the Servers page in that server\'s panel, copy its join code and paste it here.',
     join_code: 'Join code of this server', join_tip: 'Only for the other way round, when another server should manage this one: paste this code into that server\'s Servers page. It is a key to this server: keep it private.', reset_key: 'New join code',
     reset_key_tip: 'The old code stops working at once; remove and re-add this server on the main server.', add_server: 'Add server', paste_code: 'Paste the other server\'s join code', server_name: 'Display name (e.g. "Tokyo")',
     no_servers: 'No other servers yet.', sync_failed: 'sync failed', sync_failed_why: 'Sync failed; click for the reason', last_sync: 'synced', sync_now: 'Sync now', remove: 'Remove', remove_tip: 'Its entries disappear from subscriptions. The panel tells that server at once to delete the accounts it got from here, and bills their last traffic.', remove_unreached: 'Removed. That server cannot be reached right now: the panel tells it again every few minutes and it deletes the accounts it got from here as soon as it answers (waiting up to 30 days).', leaving: 'Waiting for it', leaving_wait: 'Removed, unreachable: it is told to delete the accounts it got from here once it answers (up to {d} more days)', leaving_forget: 'Stop waiting', leaving_forget_tip: 'The panel stops telling that server. The accounts it got from here keep working there, unbilled, until "New join code" is clicked on its own panel (Servers page).',
@@ -814,7 +818,7 @@ async function renderShell() {
     h('div', {class: 'top-actions'}, h('span', {id: 'livePill', class: 'live-pill'}, t('live_pill')), h('span', {class: 'sync', id: 'syncInfo'}, t('synced')),
       topGh, mobTheme, mobLogout,
       h('button', {class: 'btn top-refresh', 'aria-label': t('refresh'), title: t('refresh'), onclick: () => refresh(true)}, icon('refresh'), h('span', null, t('refresh'))),
-      h('button', {class: 'btn primary', id: 'newBtn', onclick: () => editUser(null)}, icon('plus'), t('add_user'))));
+      h('button', {class: 'btn primary', id: 'newBtn', 'aria-label': t('add_user'), title: t('add_user'), onclick: () => editUser(null)}, icon('plus'), h('span', null, t('add_user')))));
   const tabbar = h('nav', {class: 'tabbar'}, VIEWS.map(v => h('button', {'data-view': v[0], onclick: () => go(v[0])}, icon(v[1]), t('tab_' + v[0]), badge(v[0]))));
   const drawer = h('aside', {class: 'drawer', id: 'drawer', inert: true, 'aria-hidden': 'true', role: 'dialog', 'aria-modal': 'true'});
   const scrim = h('div', {class: 'scrim', id: 'scrim', onclick: closeDrawer});
@@ -881,6 +885,7 @@ function go(v, how) {
   if (typeof LiquidPill !== 'undefined') LiquidPill.syncAll();
   const vv = VIEWS.find(x => x[0] === v);
   $('viewTitle').textContent = t(vv[2]); $('viewKicker').textContent = t('k_' + v);
+  const nb = $('newBtn'); if (nb) nb.hidden = v !== 'home' && v !== 'users';     // other pages have their own main button
   S.charts = {};
   S.fresh = true; setTimeout(() => { S.fresh = false; }, 400);     // only a page change fades in, not a refresh
   if (S.data) schedulePoll();
@@ -990,7 +995,7 @@ class HistChart {
     const step = niceStep(max, 3), yl = [];
     for (let v = step; v < max * .999; v += step) {
       const y = Math.round(Y(v)) + .5; ctx.strokeStyle = alpha(P.line || '#888', .75); ctx.setLineDash([3, 5]); ctx.beginPath(); ctx.moveTo(pl, y); ctx.lineTo(w - pr, y); ctx.stroke(); ctx.setLineDash([]);
-      yl.push([this.o.unit(v), pl + 2, y - 3]);
+      yl.push([trimZeros(this.o.unit(v)), pl + 2, y - 3]);
     }
     ctx.strokeStyle = alpha(P.line || '#888', .95); ctx.beginPath(); ctx.moveTo(pl, H - pb + .5); ctx.lineTo(w - pr, H - pb + .5); ctx.stroke();
     ctx.fillStyle = P.muted; ctx.textBaseline = 'top'; ctx.textAlign = 'center';
@@ -1248,9 +1253,9 @@ function updateHome() {
     const al = [];
     for (const [k, on, a] of [['VLESS + REALITY', s.reality_enabled, d.services.xray], ['Hysteria 2', s.hy2_enabled, d.services.hysteria], ['TUIC v5', s.tuic_enabled, d.services.tuic]])
       if (on && a === false) al.push(h('div', {class: 'alert bad'}, icon('pulse'), k + ' · ' + t('stopped'), h('button', {class: 'btn sm', onclick: () => go('system')}, t('doctor'))));
-    if (quotaPaused) al.push(h('div', {class: 'alert'}, icon('gauge'), quotaPaused + ' · ' + t('r_quota'), h('button', {class: 'btn sm', onclick: () => go('users')}, t('users'))));
-    if (d.pending_requests) al.push(h('div', {class: 'alert'}, icon('inbox'), d.pending_requests + ' · ' + t('requests'), h('button', {class: 'btn sm', onclick: () => go('members')}, t('nav_members'))));
-    if (d.open_feedback) al.push(h('div', {class: 'alert'}, icon('inbox'), d.open_feedback + ' · ' + t('fb'), h('button', {class: 'btn sm', onclick: () => go('feedback')}, t('nav_feedback'))));
+    if (quotaPaused) al.push(h('div', {class: 'alert'}, icon('gauge'), t('al_quota')(quotaPaused), h('button', {class: 'btn sm', onclick: () => { S.f = 'paused'; S.q = ''; go('users'); }}, t('al_go'))));
+    if (d.pending_requests) al.push(h('div', {class: 'alert'}, icon('inbox'), t('al_req')(d.pending_requests), h('button', {class: 'btn sm', onclick: () => go('members')}, t('al_go'))));
+    if (d.open_feedback) al.push(h('div', {class: 'alert'}, icon('inbox'), t('al_fb')(d.open_feedback), h('button', {class: 'btn sm', onclick: () => go('feedback')}, t('al_go'))));
     if (cap && smu >= cap * .8) al.push(h('div', {class: 'alert' + (smu >= cap ? ' bad' : '')}, icon('gauge'), t('server_month') + ' ' + fmt.bytes(smu) + ' / ' + fmt.bytes(cap), h('button', {class: 'btn sm', onclick: () => go('servers')}, t('nav_servers'))));
     for (const r of d.line_trouble || [])
       al.push(h('div', {class: 'alert bad'}, icon('alert'), t('line_down')(r.users, r.name) + (r.here ? '' : t('line_far')),
@@ -1593,9 +1598,9 @@ async function openUser(id, first) {
       h('div', null, h('b', null, first ? t('done_title') : u.name), h('small', null, first ? t('done_sub') : (noteText(u.note) || ('#' + u.id)))),
       h('button', {class: 'btn ghost icon', onclick: closeDrawer, title: KT.cancel}, icon('x'))),
     h('div', {class: 'dr-b'},
-      h('div', {class: 'dr-sec'}, h('h4', null, t('share')), h('img', {class: 'qr', alt: 'QR', src: 'api/qr?text=' + encodeURIComponent(links.sub)}),
-        h('p', {class: 'muted', style: 'font-size:12.5px;margin:0 0 10px'}, t('share_tip')),
-        h('div', {class: 'creds'}, links.sub),
+      h('div', {class: 'dr-sec'}, h('h4', null, t('share')), h('div', {class: 'share-top'}, h('img', {class: 'qr', alt: 'QR', src: 'api/qr?text=' + encodeURIComponent(links.sub)}),
+          h('div', null, h('p', {class: 'muted', style: 'font-size:12.5px;margin:0 0 10px'}, t('share_tip')),
+            h('div', {class: 'creds'}, links.sub))),
         h('div', {class: 'act-grid'}, h('button', {class: 'btn primary', onclick: () => copyText(links.sub, t('share'))}, icon('copy'), t('copy')),
           h('a', {class: 'btn', href: links.sub, target: '_blank', rel: 'noopener'}, icon('globe'), t('open_page'))),
         // on Windows our own app takes the subscription in one click (vps2vpn://install-config), like the member page
@@ -1675,10 +1680,10 @@ function serverChoices() {
 function serverPicker(selected) {
   const all = h('input', {type: 'checkbox', checked: !selected || !selected.length});
   const boxes = serverChoices().map(x => ({id: x.id, el: h('input', {type: 'checkbox', checked: !selected || !selected.length || selected.includes(x.id)}), name: x.name}));
-  const sync = () => boxes.forEach(b => { b.el.disabled = all.checked; if (all.checked) b.el.checked = true; });
+  const each = h('div', {style: 'display:flex;flex-wrap:wrap;gap:4px 14px'}, ...boxes.map(b => check(b.name, b.el)));
+  const sync = () => { each.hidden = all.checked; boxes.forEach(b => { b.el.disabled = all.checked; if (all.checked) b.el.checked = true; }); };
   all.onchange = sync; sync();
-  const el = h('div', {class: 'full stack', style: 'gap:6px'}, h('small', {class: 'muted'}, t('srv_pick')), check(t('srv_all'), all),
-    h('div', {style: 'display:flex;flex-wrap:wrap;gap:4px 14px'}, ...boxes.map(b => check(b.name, b.el))));
+  const el = h('div', {class: 'full stack', style: 'gap:6px'}, h('small', {class: 'muted'}, t('srv_pick')), check(t('srv_all'), all), each);
   // one server and no others: nothing to choose
   if (boxes.length < 2) el.hidden = true;
   // An unchanged picker must not widen a restricted account when only the main server remains.
@@ -1849,20 +1854,21 @@ async function drawMembers() {
       h('button', {class: 'btn sm', style: 'margin-top:8px', onclick: () => copyText(url, t('member_centre'))}, icon('copy'), t('copy_btn')));
   }
   showAddress(s.member_enabled);
+  const invitePanel = panel(t('invites'), null, null, tip(t('inv_tip')), h('div', {class: 'stack'},
+    h('div', {class: 'form-grid'}, field(t('inv_quota'), f.quota), field(t('inv_life'), f.life), field(t('inv_uses'), f.uses), field(t('inv_valid'), f.valid),
+      field(t('speed_mbps'), f.speed), field(t('throttle_mbps'), f.slow), field(t('inv_reset'), f.reset), field(t('note'), f.note), shaperNote(), pick.el),
+    h('div', null, mk),
+    h('div', {class: 'tl'}, ...(invRows.length ? invRows : [h('div', {class: 'empty', style: 'padding:18px'}, t('inv_none'))]))));
   view.replaceChildren(h('section', {class: 'page'},
-    h('div', {class: 'grid g-2-1'},
+    h('div', {class: 'grid g-2-1 cols'}, h('div', {class: 'col'},
       panel(t('requests'), null, pend.length ? chip('warn', pend.length + ' ' + t('pending')) : null,
         h('div', {class: 'tl'}, ...(reqRows.length ? reqRows : [h('div', {class: 'empty', style: 'padding:18px'}, t('req_none'))])),
         histRows.length ? h('div', {class: 'tl', style: 'margin-top:14px;opacity:.8'}, ...histRows) : null),
+      invitePanel),
       panel(t('member_centre'), null, null, h('div', {class: 'stack'}, h('small', {class: 'dim'}, t('quick_tip')), cb('member_enabled'), cb('member_invites'), cb('member_requests'), cb('member_routing'),
         (() => { const ta = h('textarea', {rows: '3', maxlength: '500', style: 'width:100%;resize:vertical'}, s.member_notice || '');
           return h('div', null, field(t('member_notice'), ta), h('button', {class: 'btn sm', style: 'margin-top:8px', onclick: () => saveSettings({member_notice: ta.value})}, t('save_notice'))); })(),
-        address))),
-    panel(t('invites'), null, null, tip(t('inv_tip')), h('div', {class: 'stack'},
-      h('div', {class: 'form-grid g3'}, field(t('inv_quota'), f.quota), field(t('inv_life'), f.life), field(t('inv_uses'), f.uses), field(t('inv_valid'), f.valid),
-        field(t('inv_reset'), f.reset), field(t('note'), f.note), field(t('speed_mbps'), f.speed), field(t('throttle_mbps'), f.slow), shaperNote(), pick.el),
-      h('div', null, mk),
-      h('div', {class: 'tl'}, ...(invRows.length ? invRows : [h('div', {class: 'empty', style: 'padding:18px'}, t('inv_none'))]))))));
+        address)))));
 }
 
 /* ---------------- feedback: what members send from the app or the member center ---------------- */
@@ -1999,22 +2005,22 @@ async function drawServers() {
   const add = h('button', {class: 'btn primary'}, icon('plus'), t('add_server'));
   add.onclick = async () => { if (!current()) return; add.disabled = true; try { await api('servers', {code: code.value.trim(), name: name.value.trim()}); if (!current()) return; toast(t('saved')); await load(); if (!current()) return; redraw(); } catch (e) { if (current()) err(e); add.disabled = false; } };
   const act = async (btn, id, a, body) => { if (!current()) return; if (btn) btn.disabled = true; try { const r = await api(`servers/${id}/${a}`, body || {}); if (!current()) return; if (r && r.released === false) toast(t('remove_unreached')); await load(); if (!current()) return; redraw(); } catch (e) { if (current()) err(e); if (btn) btn.disabled = false; } };
-  const rows = sv.servers.map(x => h('div', {class: 'tl-row'},
+  const rows = sv.servers.map(x => h('div', {class: 'tl-row srv-row'},
     h('b', null, x.name), h('span', {class: 'muted'}, x.host + ' · ' + protoNames(x.protocols).join(' / ') + ' · ' + x.users + ' ' + tn('users_n', x.users) +
       (x.health && x.health.mem_total ? ' · ' + t('mem') + ' ' + Math.round(x.health.mem_used * 100 / x.health.mem_total) + '%' : '') +
-      (x.last_ok ? ' · ' + t('last_sync') + ' ' + fmt.ago(x.last_ok) : '') + (x.version ? ' · v' + x.version : '') + ' · ' + t('rate') + ' ×' + x.rate),
+      (x.last_ok ? ' · ' + t('last_sync') + ' ' + fmt.ago(x.last_ok) : '') + (x.version ? ' · v' + x.version : '')),
     h('span', {class: 'tl-acts'}, x.error ? chip('bad', t('sync_failed')) : x.enabled ? chip('ok', t('running')) : chip('off', t('off')),
       srvUpgrade(x, act),
       h('button', {class: 'btn sm', title: t('rate_set'), onclick: async e => { const b = e.currentTarget;
         const v = await modal({title: t('rate_set') + ' · ' + x.name, text: t('rate_tip'), input: true, type: 'number', min: 0, max: 100, value: String(x.rate), confirm: t('save')});
-        if (v != null) act(b, x.id, 'save', {rate: Number(v)}); }}, '×' + x.rate),
+        if (v != null) act(b, x.id, 'save', {rate: Number(v)}); }}, t('rate') + ' ×' + x.rate),
       h('button', {class: 'btn sm', title: t('sync_now'), 'aria-label': t('sync_now'), onclick: e => act(e.currentTarget, x.id, 'sync')}, icon('refresh')),
       h('button', {class: 'btn sm', title: t(x.enabled ? 'srv_pause' : 'srv_resume'), 'aria-label': t(x.enabled ? 'srv_pause' : 'srv_resume'), onclick: e => act(e.currentTarget, x.id, 'save', {enabled: !x.enabled})}, icon(x.enabled ? 'pause' : 'play')),
-      h('button', {class: 'btn sm danger', onclick: async e => { const b = e.currentTarget; if (await confirmBox(t('q_remove')(x.name), t('remove_tip'), {danger: true, confirm: t('remove')})) act(b, x.id, 'remove'); }}, icon('x'))),
+      h('button', {class: 'btn sm danger', title: t('remove'), 'aria-label': t('remove'), onclick: async e => { const b = e.currentTarget; if (await confirmBox(t('q_remove')(x.name), t('remove_tip'), {danger: true, confirm: t('remove')})) act(b, x.id, 'remove'); }}, icon('x'))),
     x.error ? srvErr(x.error) : null,
     x.upgrade && x.upgrade.error && !x.upgrade_to ? xdetail(t('srv_upg_failed'), x.upgrade.error, 'srv-err warn') : null,
     srvOld(x) && !(x.upgrade && x.upgrade.can) ? h('div', {class: 'muted', style: 'font-size:12px'}, t('srv_upg_old')(x.version)) : null));
-  rows.push(...(sv.leaving || []).map(x => h('div', {class: 'tl-row'},
+  rows.push(...(sv.leaving || []).map(x => h('div', {class: 'tl-row srv-row'},
     h('b', null, x.name), h('span', {class: 'muted'}, x.host + ' · ' + t('leaving_wait').replace('{d}', x.days_left)),
     h('span', {class: 'tl-acts'}, chip('warn', t('leaving')),
       h('button', {class: 'btn sm danger', onclick: async e => { const b = e.currentTarget; if (await confirmBox(t('q_forget')(x.name), t('leaving_forget_tip'), {danger: true, confirm: t('leaving_forget')})) act(b, x.id, 'forget'); }}, t('leaving_forget'))),
@@ -2039,7 +2045,7 @@ async function drawServers() {
     quickSetting('client_node_status', ns.on, on => { statusRows.hidden = !on; }), statusRows)) : null;
   const sm = S.data.server_month || {}, used = (sm.rx || 0) + (sm.tx || 0), cap = s.server_cap_gb * GB;
   const capIn = h('input', {type: 'number', min: '0', value: s.server_cap_gb || 0}), dayIn = h('input', {type: 'number', min: '1', max: '31', value: s.server_reset_day || 1});
-  const ring = h('div', {class: 'ring-box'}, h('div', {class: 'chart'}), h('div', {class: 'lbl'}, h('b', null, cap ? fmt.pct(used / cap) : '∞'), h('small', null, sm.period || '')));
+  const ring = h('div', {class: 'ring-box'}, h('div', {class: 'chart'}), h('div', {class: 'lbl'}, h('b', null, cap ? fmt.pct(used / cap) : '∞'), h('small', null, sm.period ? t('cap_since')(dayLabel(sm.period)) : '')));
   const resetKeyBtn = h('button', {class: 'btn'}, icon('key'), t('reset_key'));
   resetKeyBtn.onclick = async () => {
     if (!await confirmBox(t('q_reset_key'), t('reset_key_tip'), {danger: true, confirm: t('reset_key')})) return;
@@ -2063,48 +2069,51 @@ async function drawServers() {
       } catch (e) { if (current()) err(e); }
       make.disabled = false;
     };
-    return h('div', {class: 'stack', style: 'gap:8px'}, h('b', null, t('srv_invite')),
+    return h('div', {class: 'stack'}, h('b', null, t('srv_invite')),
       h('p', {class: 'muted', style: 'margin:0;font-size:12.5px;line-height:1.8'}, t('srv_invite_tip')),
       h('div', {class: 'form-grid'}, field(t('srv_invite_name'), nm), h('div', {style: 'display:flex;align-items:flex-end'}, make)), out);
   };
+  const joinPanel = (() => {
+    const codeBox = h('div', {class: 'creds masked', style: 'max-height:90px;overflow:auto'}, sv.join_code);
+    const toggleBtn = h('button', {class: 'btn sm ghost', 'aria-pressed': 'false'}, t('reveal'));
+    toggleBtn.onclick = () => {
+      const masked = codeBox.classList.toggle('masked');
+      toggleBtn.textContent = t(masked ? 'reveal' : 'hide_secret');
+      toggleBtn.setAttribute('aria-pressed', String(!masked));
+    };
+    return panel(t('join_code'), null, toggleBtn, tip(t('join_tip')), h('div', {class: 'stack'}, codeBox,
+      h('div', {class: 'act-grid'}, h('button', {class: 'btn primary', onclick: () => copyText(sv.join_code, t('join_code'))}, icon('copy'), t('copy_btn')), resetKeyBtn)));
+  })();
+  const renewIn = h('input', {type: 'date', value: s.vps_renew_at || ''}), noteIn = h('input', {type: 'text', maxlength: '40', value: s.vps_renew_note || ''});
+  const left = S.data.renew_days;
+  const renewPanel = panel(t('renew'), left != null ? t('renew_left')(left) : null, null, tip(t('renew_tip')), h('div', {class: 'stack'},
+    h('div', {class: 'form-grid'}, field(t('renew_at'), renewIn), field(t('renew_note'), noteIn)),
+    h('div', {style: 'display:flex;gap:8px;flex-wrap:wrap'},
+      h('button', {class: 'btn', onclick: () => saveSettings({vps_renew_at: renewIn.value, vps_renew_note: noteIn.value}, redraw)}, icon('check'), t('save')),
+      s.vps_renew_at ? h('button', {class: 'btn', onclick: () => saveSettings({vps_renew_at: '', vps_renew_note: ''}, redraw)}, t('renew_clear')) : null)));
   const upA = (S.data.upgrade || {}).all || {}, upRun = upA.run && !upA.run.ended;
   view.replaceChildren(h('section', {class: 'page'},
     sv.node_master ? h('div', {class: 'alert'}, icon('server'), t('managed_by') + sv.node_master) : null,
     !sv.node_master && (upA.nodes_can || upRun) ? h('div', {class: 'alert'}, icon('arrowUp'),
       upRun ? t('upg_all_run') : t('upg_nodes_behind')(upA.nodes_can),
       h('button', {class: 'btn sm', onclick: () => go('system')}, upRun ? t('upg') : t('upg_all_go')(S.data.upgrade.latest))) : null,
-    panel(t('servers'), null, null, tip(t('servers_tip')), h('div', {class: 'stack'},
-      h('div', {class: 'tl'}, ...(rows.length ? rows : [h('div', {class: 'empty', style: 'padding:18px'}, t('no_servers'))])),
-      inviteBox(),
-      h('div', {class: 'form-grid'}, field(t('paste_code'), code), field(t('server_name'), name)), h('div', null, add),
-      (() => { const r = h('input', {type: 'number', min: '0', max: '100', step: '0.1', value: s.traffic_rate ?? 1});
-        return h('div', {class: 'form-grid'}, field(t('rate_this'), r), h('div', {style: 'display:flex;align-items:flex-end;gap:8px'},
-          h('button', {class: 'btn', onclick: () => saveSettings({traffic_rate: numOrNull(r.value)}, redraw)}, icon('check'), t('save')),
-          h('small', {class: 'muted'}, t('rate_tip')))); })())),
-    statusPanel,
-    h('div', {class: 'grid g-2'},
+    panel(t('servers'), null, rows.length ? chip('info plain', rows.length) : null, rows.length ? null : tip(t('servers_tip')),
+      h('div', {class: 'tl'}, ...(rows.length ? rows : [h('div', {class: 'empty', style: 'padding:18px'}, t('no_servers'))]))),
+    h('div', {class: 'grid g-2 cols'}, h('div', {class: 'col'},
+      // the one-line command is the easy way; the join code is for a server that already runs vps2vpn
+      panel(t('srv_add'), null, null, h('div', {class: 'stack'}, inviteBox(), (() => {
+        const byCode = h('div', {class: 'stack'}, tip(t('code_tip')),
+          h('div', {class: 'form-grid'}, field(t('paste_code'), code), field(t('server_name'), name)), h('div', null, add));
+        return sv.node_master ? byCode : h('details', {class: 'more by-code'}, h('summary', null, t('srv_code_alt')), byCode);
+      })())),
+      joinPanel), h('div', {class: 'col'},
       panel(t('server_month'), null, null, tip(t('cap_tip')), h('div', {class: 'usage-hero'}, ring, h('div', {class: 'stack'},
         h('div', {class: 'mini-stats'}, h('div', null, h('small', null, '↓ ' + t('down')), h('b', null, fmt.bytes(sm.tx || 0))), h('div', null, h('small', null, '↑ ' + t('up_')), h('b', null, fmt.bytes(sm.rx || 0)))),
         h('div', {class: 'form-grid'}, field(t('cap'), capIn), field(t('cap_day'), dayIn)),
         h('div', null, h('button', {class: 'btn', onclick: () => saveSettings({server_cap_gb: numOrNull(capIn.value), server_reset_day: numOrNull(dayIn.value)}, redraw)}, icon('check'), t('save')))))),
-      (() => {
-        const codeBox = h('div', {class: 'creds masked', style: 'max-height:90px;overflow:auto'}, sv.join_code);
-        const toggleBtn = h('button', {class: 'btn sm ghost', 'aria-pressed': 'false'}, t('reveal'));
-        toggleBtn.onclick = () => {
-          const masked = codeBox.classList.toggle('masked');
-          toggleBtn.textContent = t(masked ? 'reveal' : 'hide_secret');
-          toggleBtn.setAttribute('aria-pressed', String(!masked));
-        };
-        return panel(t('join_code'), null, toggleBtn, tip(t('join_tip')), h('div', {class: 'stack'}, codeBox,
-          h('div', {class: 'act-grid'}, h('button', {class: 'btn primary', onclick: () => copyText(sv.join_code, t('join_code'))}, icon('copy'), t('copy_btn')), resetKeyBtn)));
-      })())));
-  const renewIn = h('input', {type: 'date', value: s.vps_renew_at || ''}), noteIn = h('input', {type: 'text', maxlength: '40', value: s.vps_renew_note || ''});
-  const left = S.data.renew_days;
-  view.firstChild.append(panel(t('renew'), left != null ? t('renew_left')(left) : null, null, tip(t('renew_tip')), h('div', {class: 'stack'},
-    h('div', {class: 'form-grid'}, field(t('renew_at'), renewIn), field(t('renew_note'), noteIn)),
-    h('div', {style: 'display:flex;gap:8px;flex-wrap:wrap'},
-      h('button', {class: 'btn', onclick: () => saveSettings({vps_renew_at: renewIn.value, vps_renew_note: noteIn.value}, redraw)}, icon('check'), t('save')),
-      s.vps_renew_at ? h('button', {class: 'btn', onclick: () => saveSettings({vps_renew_at: '', vps_renew_note: ''}, redraw)}, t('renew_clear')) : null))));
+      panel(t('rate_this'), null, null, tip(t('rate_tip')), (() => { const r = h('input', {type: 'number', min: '0', max: '100', step: '0.1', value: s.traffic_rate ?? 1, 'aria-label': t('rate_this')});
+        return h('div', {class: 'inline-form'}, r, h('button', {class: 'btn', onclick: () => saveSettings({traffic_rate: numOrNull(r.value)}, redraw)}, icon('check'), t('save'))); })()),
+      renewPanel)), statusPanel));
   new Ring(ring.firstChild).set(cap ? used / cap : 0, cap && used / cap > .9 ? 'danger' : 'down');
 }
 
@@ -2230,7 +2239,7 @@ function drawSettings() {
     } finally { saveBtn.disabled = false; }
   };
   const portBtn = (line, name) => s[line + '_enabled'] ?
-    h('div', {class: 'full'}, h('button', {class: 'btn sm', type: 'button', title: t('change_port_tip'), onclick: () => rotatePort(line, name)}, icon('refresh'), t('change_port'))) : null;
+    h('div', {class: 'full port-btn'}, h('button', {class: 'btn sm', type: 'button', title: t('change_port_tip'), onclick: () => rotatePort(line, name)}, icon('refresh'), t('change_port'))) : null;
   const certBtn = h('button', {class: 'btn sm', type: 'button'}, icon('lock'), t('cert_now'));
   certBtn.onclick = async () => { if (!current()) return; certBtn.disabled = true; try { await api('cert', {}); if (current()) toast('…'); } catch (e) { if (current()) err(e); } finally { certBtn.disabled = false; } };
   const saveBtn = h('button', {class: 'btn primary'}, icon('check'), t('save'));
@@ -2259,34 +2268,38 @@ function drawSettings() {
     } catch (e) { if (current() && e.message !== 'login') settingsNotice(errText(e.message), 'failed'); }
     finally { saveBtn.disabled = false; }
   };
-  $('view').replaceChildren(h('section', {class: 'page'},
+  const jump = h('nav', {class: 'chips jump', 'aria-label': t('jump')});
+  $('view').replaceChildren(h('section', {class: 'page'}, jump,
     panel(t('s_proto'), null, null, h('div', null,
       proto('reality_enabled', t('reality'), t('reality_d'), field(t('reality_target'), target), field(t('reality_port'), inp('reality_port', 'number')),
-        h('div', {class: 'full'}, pick, pickRes), portBtn('reality', 'VLESS + REALITY')),
+        h('div', {class: 'full btn-row'}, pick, portBtn('reality', 'VLESS + REALITY')), h('div', {class: 'full'}, pickRes)),
       proto('hy2_enabled', t('hy2'), t('hy2_d'), field(t('hy2_port'), inp('hy2_port', 'number')), field(t('hy2_hop_range'), inp('hy2_hop_range')),
         h('div', {class: 'full'}, check(t('hy2_hop'), cb('hy2_hop'))), h('div', {class: 'full'}, field(t('hy2_obfs'), inp('hy2_obfs'))), portBtn('hy2', 'Hysteria 2')),
       proto('tuic_enabled', t('tuic'), t('tuic_d'), field(t('tuic_port'), inp('tuic_port', 'number')), portBtn('tuic', 'TUIC v5')))),
-    h('div', {class: 'grid g-2'},
+    h('div', {class: 'grid g-2 cols'},
       panel(t('s_basic'), null, null, h('div', {class: 'stack'},
         field(t('lang'), sel('language', [['zh', '中文'], ['en', 'English']])),
         field(t('time_zone'), sel('time_zone', timeZones)), field(t('node_name'), inp('node_name')), field(t('seal_char'), inp('brand_seal'), t('seal_char_hint')), logoField(), field(t('server_addr'), inp('public_host')),
         field(t('support_url'), inp('support_url', 'url')), field(t('sub_update_hours'), inp('sub_update_hours', 'number')),
         check(t('tune'), cb('tune_network')), s.public_ipv6 ? check(t('ipv6_nodes') + ' · ' + s.public_ipv6, cb('ipv6_nodes')) : null,
         check(t('ip_limit_pause'), cb('ip_limit_pause')))),
-      panel(t('s_route'), null, null, h('div', {class: 'stack'}, check(t('tcp_first'), cb('tcp_first')), check(t('sub_flags'), cb('sub_flags')), check(t('sub_compact'), cb('sub_compact')), check(t('auto_all_rates'), cb('auto_all_rates')), check(t('block_ads'), cb('block_ads')), check(t('ai_group'), cb('ai_group')), check(t('block_quic'), cb('block_quic')), check(t('block_bt'), cb('block_bt'))))),
+      h('div', {class: 'col'}, panel(t('s_route'), null, null, h('div', {class: 'stack'}, check(t('tcp_first'), cb('tcp_first')), check(t('sub_flags'), cb('sub_flags')), check(t('sub_compact'), cb('sub_compact')), check(t('auto_all_rates'), cb('auto_all_rates')), check(t('block_ads'), cb('block_ads')), check(t('ai_group'), cb('ai_group')), check(t('block_quic'), cb('block_quic')), check(t('block_bt'), cb('block_bt')))),
+      panel(t('s_cert'), null, S.data.cert.trusted ? chip('ok', t('cert_ok')) : chip('warn', t('cert_self_s')), h('div', {class: 'stack'},
+        h('div', {class: 'form-grid'}, field(t('cert_mode'), sel('cert_mode', [['auto', t('cert_auto')], ['self', t('cert_self')]])), field(t('domain'), inp('domain')),
+          field(t('email'), inp('acme_email', 'email'))),
+        S.data.cert.trusted ? null : h('div', {class: 'muted', style: 'font-size:12.5px'}, t('cert_self_tip')),
+        certStatus(S.data.cert.status), h('div', null, certBtn))))),
     panel(t('routing_custom'), null, null, tip(t('routing_tip')), h('div', {class: 'grid g-3'},
       ...[['custom_direct', 'c_direct', 'ok'], ['custom_proxy', 'c_proxy', 'info'], ['custom_block', 'c_block', 'bad']].map(([k, lk, c]) => {
         const ta = bind(k, h('textarea', {rows: '6', spellcheck: 'false', class: 'mono', placeholder: k === 'custom_direct' ? 'example.cn\nmy-nas.com' : k === 'custom_proxy' ? 'example.com' : 'ads.example.com'}));
         ta.value = (s[k] || []).join('\n');
         return h('label', {class: 'field'}, h('span', null, chip(c, t(lk)), h('small', {class: 'muted', style: 'margin-left:6px'}, (s[k] || []).length || '')), ta);
       }))),
-    panel(t('s_cert'), null, S.data.cert.trusted ? chip('ok', t('cert_ok')) : chip('warn', t('cert_self_s')), h('div', {class: 'stack'},
-      h('div', {class: 'form-grid'}, field(t('cert_mode'), sel('cert_mode', [['auto', t('cert_auto')], ['self', t('cert_self')]])), field(t('domain'), inp('domain')),
-        field(t('email'), inp('acme_email', 'email'))),
-      S.data.cert.trusted ? null : h('div', {class: 'muted', style: 'font-size:12.5px'}, t('cert_self_tip')),
-      certStatus(S.data.cert.status), h('div', null, certBtn))),
     clientPanel(s, inp),
     h('div', {class: 'save-bar'}, h('span', {id: 'settingsNotice', class: 'setting-note', role: 'status'}), saveBtn)));
+  // the page is long: one button per section, always in reach
+  jump.append(...[...$('view').querySelectorAll('.panel')].map(p => h('button', {class: 'filter-chip', type: 'button',
+    onclick: () => p.scrollIntoView({behavior: isReducedMotion() ? 'auto' : 'smooth', block: 'start'})}, p.querySelector('h3').textContent.split(/[（(]/)[0].trim())));
   savedValues = inputs.map(formValue);
   for (const el of inputs) el.oninput = () => settingsNotice(dirty() ? t('unsaved') : '', 'pending');
   S.settingsEdited = () => saveBtn.disabled || pick.disabled || document.querySelector('.quick-settings input:disabled') || dirty();
@@ -2442,7 +2455,7 @@ function securityPanel() {
       r.devices.length ? h('div', {class: 'tl'}, r.devices.slice(0, 8).map(e => h('div', {class: 'tl-row'}, h('span', {class: 'num muted', style: 'flex:none'}, fmt.time(e.at)), h('span', null, e.detail)))) : null].filter(Boolean));
   };
   fill();
-  return h('div', {class: 'grid g-2'}, panel(t('sec'), null, null, h('div', {class: 'stack'}, totpBox, sessBox)), panel(t('logins'), null, null, histBox));
+  return h('div', {class: 'grid g-2 cols'}, panel(t('sec'), null, null, h('div', {class: 'stack'}, totpBox, sessBox)), panel(t('logins'), null, null, histBox));
 }
 
 /* ---------------- version + upgrades ---------------- */
@@ -2675,22 +2688,20 @@ function drawSystem() {
     try { await api('restart', {}); if (current()) toast(t('saved')); } catch (e) { if (current()) err(e); } finally { restartBtn.disabled = false; }
   };
   $('view').replaceChildren(h('section', {class: 'page'},
-    h('div', {class: 'grid g-2-1'},
-      panel(t('doctor'), null, docBtn, docBox),
-      h('div', {class: 'stack'},
+    h('div', {class: 'grid g-2-1 cols'},
+      h('div', {class: 'col'}, panel(t('doctor'), null, docBtn, docBox), upgradePanel(), aiPanel()),
+      h('div', {class: 'col'},
         panel(t('ports'), null, null, h('p', {class: 'muted', style: 'margin:0 0 10px;font-size:12.5px'}, t('ports_tip')),
           h('div', {class: 'port-list'}, d.ports.map(([p, n]) => chip('info plain', p.toUpperCase() + ' ' + n))), cloudFwBox(current)),
         panel(t('tg'), null, null, tgBody))),
-    upgradePanel(),
-    aiPanel(),
     securityPanel(),
-    h('div', {class: 'grid g-2'},
+    h('div', {class: 'grid g-2 cols'},
       panel(t('change_pw'), null, null, h('div', {class: 'stack'}, field(t('username'), pw.user), field(t('old_pw'), pw.old), field(t('new_pw'), pw.nw),
         h('div', null, pwBtn))),
-      panel(t('backup'), null, null, h('p', {class: 'muted', style: 'margin:0 0 12px;font-size:12.5px;line-height:1.8'}, t('backup_tip')),
+      h('div', {class: 'col'}, panel(t('backup'), null, null, h('p', {class: 'muted', style: 'margin:0 0 12px;font-size:12.5px;line-height:1.8'}, t('backup_tip')),
         h('div', {class: 'act-grid'}, backupBtn,
-          h('label', {class: 'btn'}, icon('arrowUp'), t('restore'), restore)))),
-    d.settings.node_master ? null : movePanel(current, redraw),
+          h('label', {class: 'btn'}, icon('arrowUp'), t('restore'), restore))),
+        d.settings.node_master ? null : movePanel(current, redraw))),
     panel(t('logs'), [t('rules_age') + ' ' + (d.rules_age == null ? '—' : dur(d.rules_age) + (L === 'zh' ? '' : ' ') + t('ago')), t('version') + ' ' + d.version, d.os].filter(Boolean).join(' · '),
       h('div', {style: 'display:flex;flex-wrap:wrap;gap:8px'}, rulesBtn, restartBtn),   // the English labels need two rows on a phone
       h('div', {class: 'log'}, d.log.join('\n') || '—'))));

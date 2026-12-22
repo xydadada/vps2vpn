@@ -67,7 +67,7 @@ def _hdr(h, name):
 def check_claude(cc):
     st, h, body, final = _req('https://claude.ai/')
     if st == 0:
-        return {'status': 'unreachable', 'note': '连不上 claude.ai'}
+        return {'status': 'unreachable', 'note': '无法连接 claude.ai'}
     if 'unavailable-in-region' in final or b'unavailable-in-region' in body:
         return {'status': 'blocked', 'note': 'Claude 说这个地区用不了'}
     if cc in UNSUPPORTED:
@@ -89,7 +89,7 @@ def check_claude_api():
     if st == 403 and ('not allowed' in text or 'forbidden' in text or 'region' in text):
         return {'status': 'blocked', 'note': 'API 拒绝了这个地区'}
     if st == 0:
-        return {'status': 'unreachable', 'note': '连不上 api.anthropic.com'}
+        return {'status': 'unreachable', 'note': '无法连接 api.anthropic.com'}
     return {'status': 'unknown', 'note': 'API 返回 %d' % st}
 
 
@@ -97,7 +97,7 @@ def check_chatgpt(cc):
     st, _, body, _ = _req('https://api.openai.com/compliance/cookie_requirements',
                           headers={'authorization': 'Bearer null'})
     if st == 0:
-        return {'status': 'unreachable', 'note': '连不上 OpenAI'}
+        return {'status': 'unreachable', 'note': '无法连接 OpenAI'}
     if b'unsupported_country' in body:
         return {'status': 'blocked', 'note': 'ChatGPT 说这个地区用不了'}
     if cc in UNSUPPORTED:
@@ -110,7 +110,7 @@ def check_chatgpt(cc):
 def check_gemini(cc):
     st, _, _, _ = _req('https://gemini.google.com/')
     if st == 0:
-        return {'status': 'unreachable', 'note': '连不上 gemini.google.com'}
+        return {'status': 'unreachable', 'note': '无法连接 gemini.google.com'}
     if cc in UNSUPPORTED:
         return {'status': 'blocked', 'note': '这个地区 Gemini 不提供服务'}
     if st == 200:

@@ -26,7 +26,7 @@ let KT = {net:'network failed',failed:'failed',copied:'Copied · ',manual:'Copy 
 const navigator = {language:'en',userAgent:'',clipboard:{writeText(text) {copied.push(text);return clipboardWait ? clipboardWait.promise : Promise.resolve();}}};
 const textOf = n => n == null ? '' : typeof n !== 'object' ? String(n) : (n.textContent || '') + (n.children || []).map(textOf).join('');
 const h = (tag, attrs, ...children) => {
-  const node = {tag,attrs:attrs || {},children:children.flat().filter(x=>x!=null && x!==false),
+  const node = {tag,style:{},attrs:attrs || {},children:children.flat().filter(x=>x!=null && x!==false),
     value:attrs?.value ?? (tag==='textarea' ? children.join('') : ''),
     focus() {},setAttribute(k,v) {this.attrs[k]=v;},replaceChildren(...kids) {this.children=kids.flat();},append(...kids) {this.children.push(...kids);}};
   for (const [key,value] of Object.entries(attrs || {})) if (key.startsWith('on')) node[key]=value;

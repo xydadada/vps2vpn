@@ -466,7 +466,7 @@ def cmd_join_main(a):
         sys.exit('could not join / 没能加入: %s' % (st['joined'] or {}).get('error', ''))
     ports = '  '.join('%s/%s' % (p, t) for t, p in system.needed_ports(s))
     print('The main server cannot reach this one yet (%s).' % ((st['pending'] or {}).get('error') or 'no answer'))
-    print('主服务器暂时连不上这台。请在云服务商的防火墙 / 安全组放行这些端口：')
+    print('主服务器暂时无法连接这台。请在云服务商的防火墙 / 安全组放行这些端口：')
     print('  ' + ports)
     print('Once they are open this server joins by itself (it keeps trying for 24 hours); nothing else to run.')
     print('放行后这台会自己加入（24 小时内每分钟试一次），不用再运行任何命令。')
