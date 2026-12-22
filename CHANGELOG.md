@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Billing: when a new period has begun, usage and top-ups are credited to the new period instead of being wiped by the reset that follows (#505); a renewed account and invite shares take effect in the same pass (#512); deleting an inviter keeps charging shares still in use below a paused branch (#530); "last 30 days" is 30 panel days (#527); extending by days keeps the end of the day across a clock change (#542); a request on an account made unlimited meanwhile stays pending (#514).
+  流量账：新一期开始后，先结清上一期，再记这次的流量或加量，不会被随后的重置清掉（#505）；续期和邀请额度当轮生效（#512）；删除中间邀请人后，暂停分支下仍在用的额度继续扣（#530）；「近 30 天」就是面板时区的 30 天（#527）；延期跨夏令时仍到当天结束（#542）；申请期间改成不限量的账号，申请保持待处理（#514）。
+- Panel: creating accounts, adding data and extending can be retried safely after a lost answer (no second grant), and say who was skipped (#523, #551, #555, #557); two windows can no longer create names that differ only in case, which made a backup unrestorable (#552); saving a note no longer overwrites a newer quota or widens server access, and an empty quota is refused instead of meaning unlimited (#550); bulk actions only touch visible users (#532); switches show the saved state and forms keep new edits (#503).
+  面板：开通、加量、延期在回执丢失后可以放心重试，不会重复入账，并说明跳过了谁（#523、#551、#555、#557）；两个窗口不能再创建只差大小写的重名账号（以前会让备份无法恢复，#552）；改备注不再覆盖新额度或放宽服务器范围，额度留空会被拒绝，不再当成不限量（#550）；批量操作只作用于看得见的用户（#532）；开关显示实际保存的状态，表单保留新输入（#503）。
+- Members: full routing lists survive saving and backups (#553); invite codes show what registration really gives, and exact room to share (#493, #526); feedback keeps drafts and marks a reply read only once seen (#498, #500); phone imports (#508) and phone layouts (#492, #554, #556).
+  会员：分流列表写满后也能保存和恢复备份（#553）；邀请码显示注册时实际得到的设置和准确的可分额度（#493、#526）；反馈保留草稿，看到回复才算已读（#498、#500）；手机导入（#508）和手机排版（#492、#554、#556）。
+- Subscriptions: the AI group no longer moves by itself to dear or maintenance servers in Clash and Shadowrocket (#544); DNS follows the same order as routing (#539); an edited long list gets a new cache file (#538); servers with the same name stay apart (#509); smaller, faster files (#546).
+  订阅：Clash 和小火箭的 AI 分组不会再自动切到高倍率或维护中的服务器（#544）；DNS 顺序和分流一致（#539）；改过的长列表换新缓存文件（#538）；同名服务器分开显示（#509）；生成更快、文件更小（#546）。
+- Network: joined servers and other requests share one time limit across addresses, and a dead first address no longer uses it all up (#504, #531). `GET api/me?part=client` is a short answer for the app (#488); syncs no longer rebuild unchanged subscription versions (#502).
+  网络：连接子服务器和其他请求时，多个地址共用一个总时限，第一个地址不通也不会耗尽时间（#504、#531）。`GET api/me?part=client` 给客户端精简响应（#488）；同步不再重算没变的订阅版本（#502）。
+
 ## 0.2.62
 
 - Panel Overview: the 5-second poll now asks only for what changes that often (speeds, who is online, health, log, waiting requests) instead of every account's whole row; the whole state still loads every 30 seconds, on Refresh, after every change and on other pages (#442). With 2000 accounts one poll took about 40 ms and 59 KB (gzip); now about 3 ms and under 1 KB.
