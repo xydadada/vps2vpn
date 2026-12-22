@@ -176,6 +176,10 @@ def _owner_button(cq, chat_id):
             and str(sender.get('id')) == str(chat_id) and not sender.get('is_bot', False))
 
 
+class PendingReply(str):
+    """A notice about a pending request. Keep its buttons available."""
+
+
 def _answer_button(s, cq, result):
     """Tell the owner what the press did: a short notice, and the message keeps the outcome instead of its
     buttons (so the same request is not offered twice)."""
@@ -184,6 +188,8 @@ def _answer_button(s, cq, result):
         _call(token, 'answerCallbackQuery', {'callback_query_id': cq['id'], 'text': str(result)[:190]})
     except (OSError, ValueError):
         pass
+    if isinstance(result, PendingReply):
+        return
     msg = cq.get('message') or {}
     if not isinstance(msg.get('message_id'), int):
         return

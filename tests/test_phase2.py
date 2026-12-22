@@ -18,7 +18,7 @@ import unittest
 from unittest import mock
 
 from tests import test_unit as tu          # sets VPS2VPN_ROOT / dev mode first
-from vps2vpn import certs, clock, cluster, db, devices, feedback, jobs, nodestatus, notify, secure, subscription, web
+from vps2vpn import certs, clock, cluster, db, devices, feedback, jobs, members, nodestatus, notify, secure, subscription, web
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SID = 'a1b2c3d4'
@@ -171,8 +171,16 @@ class NodesForTheApp(tu.Base):
         self.assertTrue([t for t in sb_auto if t.startswith('Tokyo')])
         self.assertNotIn('Osaka', sr_auto)
         self.assertEqual(names2, names)                                   # names never change: the app matches them
-        # AI group: the one in maintenance last, behind "Proxy": the group never moves there by itself
-        self.assertEqual(ai, ['Tokyo', subscription.names(db.settings())['proxy'], 'Osaka'])
+        # The manual selector can still pick Osaka, but the automatic fallback cannot (#544).
+        s, u = db.settings(), db.user(self.uid)
+        g = subscription.names(s)
+        self.assertEqual(ai, ['Tokyo', g['proxy'], 'Osaka'])
+        clash, sb, _ = self._formats()
+        groups = {x['name']: x for x in clash['proxy-groups']}
+        self.assertEqual(groups[g['ai']]['type'], 'select')
+        self.assertEqual(next(o for o in sb['outbounds'] if o['tag'] == g['ai'])['outbounds'], ['Tokyo', g['proxy']])
+        sr = subscription.shadowrocket(s, u, 'https://192.0.2.1:1')
+        self.assertIn('%s = select, Tokyo, %s, Osaka\n' % (g['ai'], g['proxy']), sr)
         # until it is over
         st = db.settings()['servers']
         st[0]['status']['until'] = int(time.time()) - 1
@@ -249,6 +257,84 @@ class OverHttps(tu.Base):
         return st, json.loads(body or b'{}')
 
 
+class MemberPoll(OverHttps):
+    def test_old_live_invite_stays_visible_and_revocable(self):
+        db.set_settings(member_invites=True)
+        live = members.create_invite('member', 0.75, 7, 2, inviter=self.uid, by_member=True)
+        for i in range(105):
+            db.add_invite(code='PAST%d' % i, kind='member', inviter=self.uid, quota_gb=1, max_uses=1,
+                          uses=1, status='used', valid_until=int(time.time()) + 86400)
+        st, full = self.j('GET', self.me)
+        self.assertEqual(st, 200)
+        self.assertEqual(full['reserved_gb'], 1.5)
+        self.assertFalse(full['invite_limit_reached'])
+        self.assertEqual(len(full['invites']), 20)
+        self.assertEqual(full['invites'][0]['id'], live['id'])
+        self.assertEqual(full['invites'][0]['status'], 'unused')
+        self.assertEqual(self.j('POST', self.me.rsplit('/', 1)[0] + '/invite-revoke', {'id': live['id']})[0], 200)
+        updated = self.j('GET', self.me)[1]
+        self.assertEqual(updated['reserved_gb'], 0)
+        self.assertEqual(updated['capacity'], full['capacity'] + 1.5)
+
+    def test_member_limit_is_released_when_a_code_is_revoked(self):
+        db.set_settings(member_invites=True)
+        codes = [members.create_invite('member', 0.1, 7, inviter=self.uid, by_member=True)
+                 for _ in range(members.MEMBER_PENDING_MAX)]
+        self.assertTrue(self.j('GET', self.me)[1]['invite_limit_reached'])
+        with self.assertRaises(members.Refused):
+            members.create_invite('member', 0.1, 7, inviter=self.uid, by_member=True)
+        members.revoke_invite(codes[0]['id'], by_member=self.uid)
+        self.assertFalse(self.j('GET', self.me)[1]['invite_limit_reached'])
+
+    def test_client_fields_match_the_full_view_without_page_queries(self):
+        db.set_settings(client_node_status=True, client_feedback=True, member_invites=True, member_requests=True)
+        db.add_user('guest', 5, invited_by=self.uid, invite_deduct=5)
+        db.update_user(self.uid, extra_gb=2, used_up=123, used_down=456)
+        for grant in (1, 2):
+            members.create_invite('member', grant, 7, 1, inviter=self.uid, by_member=True)
+        with mock.patch.object(db, 'invite_tree', wraps=db.invite_tree) as tree, \
+                mock.patch.object(db, 'member_live_invites', wraps=db.member_live_invites) as live:
+            st, full = self.j('GET', self.me)
+        self.assertEqual(st, 200)
+        self.assertEqual((tree.call_count, live.call_count), (1, 1))
+        self.assertEqual((full['shared_gb'], full['quota_eff'], full['reserved_gb'], full['capacity']), (5, 17, 3, 11))
+        self.assertEqual([i['void'] for i in full['invites']], [False, False])
+        with mock.patch.object(web, 'online_all') as online, mock.patch.object(db, 'invites') as codes, \
+                mock.patch.object(db, 'requests') as requests, mock.patch.object(db, 'user_traffic') as history, \
+                mock.patch.object(db, 'member_live_invites') as live, mock.patch.object(db, 'user_names_for') as names, \
+                mock.patch.object(subscription, 'import_links') as links, mock.patch.object(web.prefs, 'view') as routing:
+            st, poll = self.j('GET', self.me + '?part=client')
+        self.assertEqual(st, 200)
+        for query in (online, codes, requests, history, live, names, links, routing):
+            query.assert_not_called()
+        keys = ('name enabled disabled_reason used_up used_down quota_gb quota_eff expire_at expire_day '
+                'expire_after_days next_reset_day throttled limit_mbps ai client features nodes config_version '
+                'feedback_unread feedback_replies').split()
+        self.assertEqual(poll, {k: full[k] for k in keys})
+        self.assertTrue({'history', 'online', 'invites', 'import', 'routing', 'sub_url'}.issubset(full))
+        self.assertEqual(set(self.j('GET', self.me + '?part=unknown')[1]), set(full))
+        db.update_user(self.uid, quota_gb=6)
+        after = self.j('GET', self.me)[1]
+        self.assertEqual({i['quota_gb']: i['void'] for i in after['invites']}, {1: False, 2: True})
+
+    def test_client_poll_keeps_zero_quota_distinct_from_unlimited_and_omits_disabled_features(self):
+        db.add_user('guest', 20, invited_by=self.uid, invite_deduct=20)
+        db.update_user(self.uid, enabled=0, disabled_reason='quota')
+        path = self.me + '?part=client'
+        st, poll = self.j('GET', path)
+        self.assertEqual(st, 200)
+        self.assertEqual((poll['enabled'], poll['disabled_reason'], poll['quota_gb'], poll['quota_eff']),
+                         (False, 'quota', 20, 0))
+        self.assertTrue({'nodes', 'feedback_unread', 'feedback_replies'}.isdisjoint(poll))
+        db.update_user(self.uid, quota_gb=0)
+        db.set_settings(client_node_status=True)
+        with mock.patch.object(db, 'invite_tree') as tree:
+            st, poll = self.j('GET', path)
+        tree.assert_not_called()
+        self.assertEqual((st, poll['nodes'], poll['quota_gb'], poll['quota_eff']), (200, [], 0, 0))
+        self.assertIs(poll['features']['requests'], False)
+
+
 class NodesOverHttps(OverHttps):
     """OverHttps holds no tests itself, so the classes built on it don't run these again."""
 
@@ -307,7 +393,8 @@ class Pages(unittest.TestCase):
         self.assertEqual(js.count("client_node_status: '"), 2)
         self.assertEqual(js.count("node_status_tip: '"), 2)
         self.assertIn("api('node-status', {id: x.id", js)
-        self.assertIn("saveSettings({client_node_status: e.checked}", js)
+        self.assertIn("quickSetting('client_node_status', ns.on, on =>", js)
+        self.assertIn("quickSetting('client_node_status', s.client_node_status)", js)
         m = _static('member.js')
         self.assertIn('me.nodes ||', m)
         self.assertEqual(m.count("node_maint: '"), 2)
@@ -544,6 +631,7 @@ class FeedbackOverHttps(OverHttps):
         fid = d['id']
         st, d = self.j('POST', self.fb, {'text': 'one', 'client': APP, 'request_id': rid})   # the answer was lost
         self.assertEqual((st, d['id']), (200, fid))                    # not 429, not a second row
+        self.assertEqual(len(self.sent), 1, 'a retry must not notify the admin twice')
         st, d = self.j('POST', self.fb, {'text': 'x', 'client': APP, 'request_id': 'NOT-A-UUID'})
         self.assertEqual((st, d['code']), (400, 'bad_request'))
         st, d = self.j('GET', self.me)

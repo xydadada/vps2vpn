@@ -183,7 +183,7 @@ def nodes(s, u, _tls=None):
             n['server_id'] = x['id']
             n['maintenance'] = down
         out += _ordered(s, more)
-    out = legacycompat.old_nodes(out, s, db.MAIN_SERVER)     # a panel moved over: its names and groups
+    out = legacycompat.old_nodes(out, s, db.MAIN_SERVER, normalize=_sr_label)
     if s.get('ipv4_only'):            # the old panel's ".ipv4.yaml" link
         out = [n for n in out if ':' not in n['server']]
     return _free_groups(s, out)
@@ -325,11 +325,31 @@ def ai_servers(ns, per):
 def ai_failover(ns, per, s=None):
     """(servers the AI group may move to by itself, the others): the best server for AI first, as before, then
     the next best among those "Auto" may use. It moves only when the server it is on stops answering, and never
-    by itself to one costing more or in maintenance; those stay behind "Proxy", to pick by hand."""
+    to any other server outside that pool. The rest must only appear in a manual selector."""
     order = ai_servers(ns, per)
     allowed = set(auto_servers(ns, per, s))
     auto = order[:1] + [label for label in order[1:] if label in allowed]
     return auto, [label for label in order if label not in auto]
+
+
+def _ai_groups(ns, per, s):
+    """Clash and Shadowrocket try every fallback member, even those after Proxy (#544).
+    Wrap the fallback in a selector only when there are manual-only choices to preserve."""
+    g = names(s)
+    auto, manual = ai_failover(ns, per, s)
+    candidates = auto + [g['proxy']]
+    if not manual:
+        return [(g['ai'], 'fallback', candidates)]
+    # Proxy may default to an app-generated smart line whose standby pool includes manual servers.
+    # Keep Proxy selectable, but out of the automatic path. One eligible server needs no wrapper.
+    if len(auto) == 1:
+        return [(g['ai'], 'select', candidates + manual)]
+    # Avoid renaming existing servers (including names normalized by Shadowrocket).
+    label = 'AI Auto' if s.get('language') == 'en' else 'AI 自动选择'
+    taken = {_sr_label(n[key]) for n in ns for key in ('group', 'name')}
+    while label in taken:
+        label += '_'
+    return [(g['ai'], 'select', [label] + candidates + manual), (label, 'fallback', auto)]
 
 
 def userinfo_header(u, quota_gb=None):
@@ -385,7 +405,7 @@ def warning_text(u, quota_gb=None, now=None):
         parts.append(('%d 天后到期（%s）' % (days, date), 'expires in %d day(s) on %s' % (days, date)))
     quota = u.get('quota_gb') if quota_gb is None else quota_gb
     if u.get('throttled') and u.get('throttle_mbps'):
-        mbps = u['throttle_mbps']
+        mbps = db.limit_mbps(u) if u.get('speed_mbps') else u['throttle_mbps']
         parts.append(('流量已用完，已降速到 %g Mbps' % mbps, 'quota used up, slowed down to %g Mbps' % mbps))
     elif quota and quota > 0:
         total = quota * (1 << 30)
@@ -601,10 +621,11 @@ def clash(s, u, base_url, _tls=None):
                    for label, members in per]
     if s.get('ai_group', True):
         if many:
-            # stays on the best server for AI; moves to the next only when that one is down (see ai_failover)
-            auto_ai, rest = ai_failover(ns, per, s)
-            groups.append({'name': g['ai'], 'type': 'fallback', 'proxies': auto_ai + [g['proxy']] + rest,
-                           'url': 'https://www.gstatic.com/generate_204', 'interval': 300, 'lazy': True})
+            for label, kind, members in _ai_groups(ns, per, s):
+                group = {'name': label, 'type': kind, 'proxies': members}
+                if kind == 'fallback':
+                    group.update(url='https://www.gstatic.com/generate_204', interval=300, lazy=True)
+                groups.append(group)
         else:
             groups.append({'name': g['ai'], 'type': 'select', 'proxies': [g['proxy']] + pn})
     groups += [{'name': g['cn'], 'type': 'select', 'proxies': ['DIRECT', g['proxy']]},
@@ -643,18 +664,15 @@ def clash(s, u, base_url, _tls=None):
             rule_lines.append(line)
         elif kind == 'suffix':
             rule_lines.append('DOMAIN-SUFFIX,%s,%s' % (value, t))
-        elif kind == 'custom':           # one of the owner's long lists, as a rule file (rules.CUSTOM_INLINE_MAX)
-            name = rules.custom_name(value)
-            providers[name] = {'type': 'http', 'behavior': 'domain', 'format': 'text',
-                               'url': base_url + rules.custom_path(s, value, 'clash'),
-                               'path': './vps2vpn/%s.txt' % name, 'interval': 86400, 'proxy': 'DIRECT'}
-            rule_lines.append('RULE-SET,%s,%s' % (name, t))
-        elif kind == 'custom-ip':        # the same for its address blocks
-            name = rules.custom_name(value, ip=True)
-            providers[name] = {'type': 'http', 'behavior': 'ipcidr', 'format': 'text',
-                               'url': base_url + rules.custom_path(s, value, 'clash', ip=True),
-                               'path': './vps2vpn/%s.txt' % name, 'interval': 86400, 'proxy': 'DIRECT'}
-            rule_lines.append('RULE-SET,%s,%s,no-resolve' % (name, t))
+        elif kind in ('custom', 'custom-ip'):
+            ip = kind == 'custom-ip'
+            name = rules.custom_name(value, ip=ip)
+            path = rules.custom_path(s, value, 'clash', ip=ip)
+            # Mihomo reads an existing cache file before checking the URL. Keep the content digest in both.
+            providers[name] = {'type': 'http', 'behavior': 'ipcidr' if ip else 'domain', 'format': 'text',
+                               'url': base_url + path, 'path': './vps2vpn/' + path.rsplit('/', 1)[1],
+                               'interval': 86400, 'proxy': 'DIRECT'}
+            rule_lines.append('RULE-SET,%s,%s%s' % (name, t, ',no-resolve' if ip else ''))
         elif kind == 'keyword':
             rule_lines.append('DOMAIN-KEYWORD,%s,%s' % (value, t))
         elif kind == 'cidr':             # only connections made to an address: no lookup for every name here
@@ -678,8 +696,8 @@ def clash(s, u, base_url, _tls=None):
     cn_dns = ['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']
     remote_dns = ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query']
     # in route_plan's order (first match wins): the named domains, then the Chinese lists
-    ns_policy = {'rule-set:' + name: cn_dns if where == 'local' else remote_dns for name, where in rules.dns_files(s)}
-    ns_policy.update(('+.' + d, cn_dns if where == 'local' else remote_dns) for d, where in rules.dns_plan(s))
+    ns_policy = {('rule-set:' if kind == 'custom' else '+.') + value: cn_dns if where == 'local' else remote_dns
+                 for kind, value, where in rules.dns_entries(s)}
     ns_policy['rule-set:cn,cn-download,steam-cn,apple-cn,microsoft-cn,private'] = cn_dns
     return {
         'mixed-port': 7890, 'allow-lan': False, 'mode': 'rule', 'log-level': 'warning', 'ipv6': True,
@@ -763,15 +781,21 @@ def _freeze(v):
     return (t, v)
 
 
+_SYNC_RECORDS = frozenset(('idmap', 'seen', 'settled', 'billed', 'health', 'last_ok', 'error', 'fail_count',
+                           'upgrade', 'upgrade_to', 'upgrade_at', 'version'))
+
+
 def _freeze_server_shared(x):
-    """Freeze a joined server entry without its full idmap (other accounts' ids never affect this account)."""
+    """Ignore sync bookkeeping, especially all users' traffic baselines. The caller keys this user's id separately."""
     if not isinstance(x, dict):
         return _freeze(x)
-    return (dict, tuple((k, _freeze(val)) for k, val in sorted(x.items(), key=lambda kv: str(kv[0])) if k != 'idmap'))
+    return (dict, tuple((k, _freeze(val)) for k, val in sorted(x.items(), key=lambda kv: str(kv[0]))
+                        if k not in _SYNC_RECORDS))
 
 
 _last_settings = [None]
-_SKIP_SETTINGS = frozenset(('line_reports', 'brand_logo', 'brand_seal'))
+# Removed servers only affect the refresh interval header, not the Clash form.
+_SKIP_SETTINGS = frozenset(('line_reports', 'brand_logo', 'brand_seal', 'servers_leaving'))
 
 
 def _shared_settings(sa):
@@ -843,7 +867,13 @@ def config_version(s, u, base_url):
                 return cached
     except TypeError:
         key = None
-    body = json.dumps(clash(sa, u, base_url, _tls=tls), sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+    config = clash(sa, u, base_url, _tls=tls)
+    # Moving a rule file behind an inline exception changes DNS selection even if all key/value pairs are
+    # identical. Preserve their order in the version hash without forcing a refresh on profiles without files.
+    policy = config['dns'].get('nameserver-policy', {})
+    if any(k.startswith('rule-set:custom-') for k in policy):
+        config['dns']['nameserver-policy'] = list(policy.items())
+    body = json.dumps(config, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
     ver = hashlib.sha256(body.encode()).hexdigest()[:16]
     if key is not None:
         with _cfg_ver_lock:
@@ -857,12 +887,17 @@ def config_version(s, u, base_url):
     return ver
 
 
+def _profile_json(profile):
+    # Retain line breaks for large profiles without indenting every level of the tree.
+    return json.dumps(profile, ensure_ascii=False, separators=(',\n ', ': '))
+
+
 def clash_yaml(s, u, base_url):
     """JSON is valid YAML 1.2, and every Clash/mihomo build reads it as a YAML profile."""
     # a comment line: a line break in the name (older panels let a rename through) would end it and add YAML
     name = _UNSAFE_LINE_RE.sub(' ', str(u['name']))
     return '# vps2vpn %s - %s\n' % (name, time.strftime('%Y-%m-%d %H:%M')) + \
-        json.dumps(clash(s, u, base_url), ensure_ascii=False, indent=1)
+        _profile_json(clash(s, u, base_url))
 
 
 # --- sing-box (1.12+ format) -----------------------------------------------------
@@ -981,20 +1016,17 @@ def singbox(s, u, base_url):
     # round trip to the VPS (150-300 ms from China) for each new foreign name. Only addresses (A/AAAA) are
     # faked; other record types of those names are asked through the proxy, as before.
     runs = []
-    for d, where in rules.dns_plan(s):
-        if runs and runs[-1][1] == where:
-            runs[-1][0].append(d)
+    for kind, value, where in rules.dns_entries(s):
+        field = 'rule_set' if kind == 'custom' else 'domain_suffix'
+        if field == 'domain_suffix' and runs and runs[-1][:2] == (field, where):
+            runs[-1][2].append(value)
         else:
-            runs.append(([d], where))
+            runs.append((field, where, [value]))
     dns_rules = []
-    for name, where in rules.dns_files(s):       # the owner's long lists come first, as in route_plan
+    for field, where, values in runs:
         if where == 'remote':
-            dns_rules.append({'rule_set': [name], 'query_type': ['A', 'AAAA'], 'server': 'fakeip'})
-        dns_rules.append({'rule_set': [name], 'server': where})
-    for names_, where in runs:
-        if where == 'remote':
-            dns_rules.append({'domain_suffix': names_, 'query_type': ['A', 'AAAA'], 'server': 'fakeip'})
-        dns_rules.append({'domain_suffix': list(names_), 'server': where})
+            dns_rules.append({field: values, 'query_type': ['A', 'AAAA'], 'server': 'fakeip'})
+        dns_rules.append({field: list(values), 'server': where})
     dns_rules.append({'rule_set': cn_sets, 'server': 'local'})
     # names that need a real address: the local network, and Windows' connectivity check (with a fake one it
     # reports "no internet")
@@ -1166,9 +1198,9 @@ def shadowrocket(s, u, base_url, sub_url=''):
         groups.append(_sr_line_group(s, g['auto'], pn, test))
     if s.get('ai_group', True):
         if many:
-            auto_ai, rest = ai_failover(ok, raw_per, s)
-            groups.append('%s = fallback, %s, %s' % (g['ai'], ', '.join([_sr_label(l) for l in auto_ai] + [g['proxy']] +
-                                                                        [_sr_label(l) for l in rest]), test))
+            for label, kind, members in _ai_groups(ok, raw_per, s):
+                choices = ', '.join(_sr_label(m) for m in members)
+                groups.append('%s = %s, %s%s' % (label, kind, choices, ', ' + test if kind == 'fallback' else ''))
         else:
             groups.append('%s = select, %s' % (g['ai'], ', '.join([g['proxy']] + pn)))
     groups += ['%s = select, DIRECT, %s' % (g['cn'], g['proxy']), '%s = select, %s, DIRECT' % (g['final'], g['proxy'])]
@@ -1294,7 +1326,7 @@ def render(fmt, s, u, base_url, quota_gb=None):
     if fmt == 'clash':
         return 'text/yaml; charset=utf-8', clash_yaml(s, u, base_url), headers
     if fmt == 'singbox':
-        return 'application/json; charset=utf-8', json.dumps(singbox(s, u, base_url), ensure_ascii=False, indent=1), headers
+        return 'application/json; charset=utf-8', _profile_json(singbox(s, u, base_url)), headers
     if fmt == 'shadowrocket':
         headers['Content-Disposition'] = "attachment; filename*=UTF-8''%s.conf" % qname
         return 'text/plain; charset=utf-8', shadowrocket(s, u, base_url, '%s/s/%s' % (base_url, u['sub_token'])), headers

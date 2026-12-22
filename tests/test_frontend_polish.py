@@ -14,6 +14,63 @@ def _read(name):
 
 class FrontendPolishTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'needs Node.js')
+    def test_request_confirmation_is_scoped_and_blocks_duplicate_decisions(self):
+        app = _read('app.js')
+        actions = app[app.index('function requestActions('):app.index('async function drawMembers()')]
+        script = r'''
+const assert = require('node:assert/strict');
+const h = (tag, attrs, ...kids) => ({tag, ...attrs, kids});
+const L = 'en', t = key => key === 'asked' ? ' (asked for {n} GB)' : key;
+const icon = x => x, errors = [], err = e => errors.push(e);
+const numOrNull = v => v === '' ? null : Number(v);
+let options, answer, finish, current = true;
+const modal = o => { options = o; return new Promise(resolve => { answer = resolve; }); };
+const calls = [], submit = (url, body) => {
+  calls.push([url, body]);
+  return new Promise((resolve, reject) => { finish = {resolve, reject}; });
+};
+''' + actions + r'''
+(async () => {
+  const r = {id:7, name:'Example', reason:'Travel', add_gb:30};
+  const [yes, no] = requestActions(r, () => current, submit).kids;
+  const cancel = yes.onclick();
+  assert.equal(options.value, '30');
+  assert.equal(options.min, 0.1);
+  assert.equal(options.max, 100000);
+  assert.match(options.title, /30 GB/);
+  assert.match(options.text, /Travel/);
+  assert.equal(options.label, 'approve_gb');
+  assert.equal(options.hint, 'approve_tip');
+  answer(null); await cancel;
+  const stale = yes.onclick(); current = false; answer('20'); await stale;
+  assert.deepEqual(calls, []);
+  current = true;
+  const saving = yes.onclick(); answer('1.5'); await Promise.resolve();
+  assert.ok(yes.disabled && no.disabled);
+  await no.onclick();
+  assert.deepEqual(calls, [['requests/7/approve', {add_gb:1.5}]]);
+  finish.reject(Error('failed')); await saving;
+  assert.equal(errors.length, 1);
+  assert.ok(!yes.disabled && !no.disabled);
+  const decline = no.onclick();
+  assert.equal(options.maxlength, 200);
+  answer('Later'); await Promise.resolve();
+  assert.deepEqual(calls[1], ['requests/7/reject', {answer:'Later'}]);
+  finish.resolve(); await decline;
+  const original = yes.onclick();
+  assert.equal(options.required, false);
+  assert.equal(options.placeholder, '30');
+  answer(''); await Promise.resolve();
+  assert.deepEqual(calls[2], ['requests/7/approve', {add_gb:null}]);
+  finish.resolve(); await original;
+  process.stdout.write('done');
+})().catch(e => {console.error(e); process.exit(1);});
+'''
+        result = subprocess.run(['node'], input=script, encoding='utf-8', capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'done')
+
+    @unittest.skipUnless(shutil.which('node'), 'needs Node.js')
     def test_js_files_parse_cleanly(self):
         for name in ('kit.js', 'app.js', 'member.js'):
             res = subprocess.run(['node', '--check', str(STATIC / name)],
@@ -111,7 +168,7 @@ dbars.draw(1);
 assert.ok(lineDashCalls.some(d => d.length === 2), 'DayBars draws dashed Y-axis gridlines');
 assert.ok(fillTexts.some(t => t.endsWith(' B')), 'DayBars labels Y-axis gridlines');
 '''
-        res = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=15)
+        res = subprocess.run(['node', '-'], input=script, capture_output=True, encoding='utf-8', timeout=15)
         self.assertEqual(res.returncode, 0, res.stderr)
 
     @unittest.skipUnless(shutil.which('node'), 'needs Node.js')
@@ -125,7 +182,8 @@ assert.ok(fillTexts.some(t => t.endsWith(' B')), 'DayBars labels Y-axis gridline
         self.assertIn("toggleBtn.setAttribute('aria-pressed'", app)
 
         sec_days = app[app.index('async function loadDays('):app.index('async function renderShell(')]
-        sec_users = app[app.index('function renderUsersList('):app.index('// A server managed by')]
+        sec_users = app[app.index('function matchesUserSearch('):app.index('async function bulk(')]
+        sec_users += app[app.index('function renderUsersList('):app.index('// A server managed by')]
         script = r'''
 const assert = require('node:assert/strict');
 let apiCalls = 0, intervals = [], clears = [], nowMs = 600000;
@@ -149,10 +207,11 @@ const h = (tag, props, ...kids) => ({tag, props: props || {}, kids});
 const t = k => k, tn = k => k, icon = () => ({}), chip = (k, x) => ({k, x});
 const FILTERS = {all: () => true, active: u => !!u.enabled, soon: u => !!u.is_soon};
 const SORTS = {id: (a, b) => a.id - b.id};
-const AVA = ['#111'];
+const AVA = ['#111'], sealText = s => Array.from(s)[0];
 const protoNames = () => [];
 const usageBar = () => ({}), userState = () => ({}), localNotice = () => null;
-const expText = () => 'never', noteText = () => '', openUser = () => {}, editUser = () => {};
+let editing;
+const expText = () => 'never', noteText = () => '', openUser = () => {}, editUser = row => {editing=row;};
 const fmt = {ago: () => '1m'};
 ''' + sec_users + r'''
 (async () => {
@@ -169,6 +228,16 @@ const fmt = {ago: () => '1m'};
   renderUsersList();
   renderUsersList();
   assert.equal(replaceCalls, 1, 'identical renderUsersList call skips DOM replacement');
+  const selectAll = () => uBody.last.at(-1).kids[0].kids[0].kids[0];
+  assert.equal(selectAll().indeterminate, false);
+  assert.equal(selectAll().props['aria-label'], 'sel_all (2)');
+  // Limits not printed in the row can change without a redraw. Its edit button must read the new snapshot.
+  const edit = uBody.last.at(-1).kids[1].kids.at(-1).kids.at(-1);
+  S.data.users[0] = {...S.data.users[0], servers:['main'], throttle_mbps:2};
+  renderUsersList();
+  assert.equal(replaceCalls, 1);
+  edit.props.onclick();
+  assert.equal(editing, S.data.users[0]);
   S.data.users[0].used_down += 100;
   renderUsersList();
   assert.equal(replaceCalls, 2, 'traffic update invalidates user list signature');
@@ -188,9 +257,36 @@ const fmt = {ago: () => '1m'};
   nowMs += 60000;
   renderUsersList();
   assert.equal(replaceCalls, 5, 'minute rollover refreshes relative times');
+
+  S.f = 'all'; S.sel = new Set([1, 2]); S.q = 'ali';
+  renderUsersList();
+  assert.deepEqual([...S.sel], [1], 'keep matches, remove users hidden by search');
+  S.q = '';
+  renderUsersList();
+  assert.deepEqual([...S.sel], [1], 'clearing the search must not restore a hidden selection');
+  assert.equal(selectAll().indeterminate, true);
+  selectAll().checked = true; selectAll().onchange();
+  assert.equal(selectAll().props.checked, true);
+  assert.equal(selectAll().indeterminate, false);
+  assert.deepEqual([...S.sel], [1, 2]);
+  S.sel.add(2); S.f = 'active';
+  renderUsersList();
+  assert.deepEqual([...S.sel], [1], 'filters must also narrow the action scope');
+  S.data.users[0].enabled = false;
+  renderUsersList();
+  assert.equal(S.sel.size, 0, 'a poll can move a selected account out of the active list');
+  assert.equal(selectAll().props.disabled, true);
+  assert.equal(selectAll().indeterminate, false);
+  S.data.users[1].enabled = true; renderUsersList();
+  assert.equal(selectAll().props['aria-label'], 'sel_all (1)');
+  selectAll().checked = true; selectAll().onchange();
+  assert.deepEqual([...S.sel], [2], 'select all applies only to the filtered list');
+  selectAll().checked = false; selectAll().onchange();
+  assert.equal(S.sel.size, 0);
+  assert.ok(!uBody.last.some(c => c.props?.class === 'bulk-bar'), 'no bulk bar for zero visible matches');
 })().catch(e => { console.error(e); process.exit(1); });
 '''
-        res = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=15)
+        res = subprocess.run(['node', '-'], input=script, capture_output=True, encoding='utf-8', timeout=15)
         self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_html_skeletons_and_css_polish_rules(self):
@@ -315,7 +411,7 @@ updateHome();
 assert.equal(dom.svcList.replaceCount, 2, 'service change rebuilds svcList');
 assert.equal(dom.alerts.replaceCount, 2, 'service outage rebuilds alerts');
 '''
-        res = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=15)
+        res = subprocess.run(['node', '-'], input=script, capture_output=True, encoding='utf-8', timeout=15)
         self.assertEqual(res.returncode, 0, res.stderr)
 
 

@@ -85,6 +85,7 @@ const ERR_ZH=[
  [/^download link must start with/,'下载链接必须以 http:// 或 https:// 开头'],[/^masquerade must be/,'伪装地址必须是公开的 https:// 链接'],
  [/^cannot reach api\.telegram\.org/,'无法连接 api.telegram.org，请检查服务器网络'],
  [/^you already have a request waiting/,'你已经有一个申请在等批准了，请等管理员处理'],[/^no pending request/,'这条申请已经处理过了'],
+ [/^This account now has unlimited data/,'这个账号已改为不限量。可拒绝申请，或设置流量上限后重试。'],
  [/^the account no longer exists/,'这个账号已经不存在'],[/^current password is wrong/,'当前密码不对'],
  [/^wrong (user)?name or password/,'用户名或密码错误'],[/^too many attempts/,'尝试太多次了，请 10 分钟后再试'],
  [/^not a vps2vpn join code/,'这不是 vps2vpn 的加入码'],[/^the join code is damaged/,'加入码不完整，请重新复制'],
@@ -146,13 +147,44 @@ function errText(m){if(typeof KT==='undefined'||KT!==KT_ZH||!m)return m;for(cons
 function xdetail(text,orig,cls){orig=orig&&orig!==text?String(orig):'';const el=h('div',{class:'xdetail'+(cls?' '+cls:''),tabindex:'0',role:'button','aria-expanded':'false',title:orig||String(text)},h('span',null,text),orig?h('span',{class:'orig'},orig):null);
  const flip=()=>{el.classList.toggle('open');el.setAttribute('aria-expanded',String(el.classList.contains('open')));};el.onclick=flip;el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();flip();}};return el;}
 function toast(text,kind){if(kind==='err')text=errText(text);let box=$('toasts');if(!box){box=h('div',{id:'toasts','aria-live':'polite'});document.body.append(box);}const t=h('div',{class:'toast'+(kind==='err'?' err':''),role:'status'},text);let tm=0,closed=false;const ms=kind==='err'?8000:4500;const close=()=>{if(closed)return;closed=true;clearTimeout(tm);t.classList.add('out');setTimeout(()=>t.remove(),200);};const arm=d=>{clearTimeout(tm);tm=setTimeout(close,d);};t.onclick=close;t.addEventListener('pointerenter',()=>clearTimeout(tm));t.addEventListener('pointerleave',()=>{if(!closed)arm(1800);});box.append(t);arm(ms);while(box.children.length>4)box.firstChild.remove();}
-function modal({title,text,input,value,type,confirm,danger,cancel,placeholder,multiline,maxlength}){return new Promise(res=>{const d=h('dialog',{class:'modal'});const f=h('form',{method:'dialog'});let field=null;if(input){const a={placeholder:placeholder||''};if(maxlength>0)a.maxlength=String(maxlength);field=multiline?h('textarea',a):h('input',Object.assign({type:type||'text',autocomplete:'off'},a));field.value=value??'';if(type==='number'){field.step='any';field.min='0.001';}}
+function modal({title,text,input,value,type,confirm,danger,cancel,placeholder,multiline,maxlength,label,hint,min,max,required=true}){return new Promise(res=>{
+ const d=h('dialog',{class:'modal'}),f=h('form',{method:'dialog'});
+ let field=null;
+ if(input){
+  const a={placeholder:placeholder||''};
+  if(!label)a['aria-label']=placeholder||title||KT.confirm;
+  if(maxlength>0)a.maxlength=String(maxlength);
+  if(type==='number')Object.assign(a,{step:'any',min:min??0.001,max,required});
+  field=multiline?h('textarea',a):h('input',Object.assign({type:type||'text',autocomplete:'off'},a));
+  field.value=value??'';
+ }
  const ok=h('button',{class:'btn '+(danger?'danger':'primary'),type:'submit'},confirm||KT.ok);const no=h('button',{class:'btn ghost',type:'button'},cancel||KT.cancel);
- f.append(...[h('h3',{text:title||KT.confirm}),text?h('p',{text}):null,field,h('div',{class:'acts'},no,ok)].filter(Boolean));d.append(f);document.body.append(d);
+ const control=field&&label?h('label',{class:'field'},h('span',null,label),field,hint?h('em',null,hint):null):field;
+ f.append(...[h('h3',{text:title||KT.confirm}),text?h('p',{text}):null,control,h('div',{class:'acts'},no,ok)].filter(Boolean));d.append(f);document.body.append(d);
  let done=false;const finish=v=>{if(done)return;done=true;d.close();d.remove();res(v);};
  no.onclick=()=>finish(null);d.addEventListener('cancel',e=>{e.preventDefault();finish(null)});f.onsubmit=e=>{e.preventDefault();finish(field?field.value:true)};d.showModal();(field||ok).focus();if(field&&field.select)field.select();});}
 const confirmBox=(title,text,o)=>modal(Object.assign({title,text},o||{})).then(v=>v===true);
 async function copyText(text,label){const s=String(text??'');try{await navigator.clipboard.writeText(s);toast(KT.copied.replace(/ · $/,'')+(label?' · '+label:''));}catch{await modal({title:KT.manual,text:KT.manual_tip,input:true,value:s,multiline:s.includes('\n'),confirm:KT.ok});}}
+
+// The feedback API counts Unicode code points. Native maxlength silently cuts pasted
+// text at a UTF-16 boundary, so keep the full draft and gate the action instead.
+function feedbackLimit(area, send, max, edited) {
+  const count = h('small', {class: 'muted', style: 'display:block;text-align:end;font-variant-numeric:tabular-nums'});
+  let busy = false;
+  const update = () => {
+    const len = Array.from(area.value.trim()).length, extra = len - max;
+    const hint = extra > 0 ? (L === 'zh' ? '请删减 ' + extra + ' 个字' : 'Remove ' + extra + (extra === 1 ? ' character' : ' characters')) : '';
+    count.textContent = (hint ? hint + ' · ' : '') + len + ' / ' + max;
+    count.className = extra > 0 ? 'alert bad' : 'muted';
+    area.ariaInvalid = String(extra > 0);
+    area.ariaDescription = count.textContent;
+    send.disabled = busy || !len || extra > 0;
+    return !send.disabled;
+  };
+  area.oninput = () => { update(); if (edited) edited(area.value); };
+  update();
+  return {count, update, setBusy(value) { busy = value; update(); }};
+}
 
 /* ---------- animation loop ---------- */
 const Ticker={items:new Set(),running:false,
@@ -402,7 +434,7 @@ const LiquidPill=(()=>{
 /* Liquid Glass specular sheen: one passive delegated pointermove listener, rAF-coalesced, skipped on touch / reduced motion. */
 if(typeof document!=='undefined'&&typeof window!=='undefined'){let sheenEl=null,sheenX=0,sheenY=0,sheenRaf=0;
  document.addEventListener('pointermove',e=>{if(e.pointerType==='touch'||isReducedMotion())return;
-  const el=e.target&&e.target.closest?e.target.closest('.kpi,.node-card,.site,.btn.primary,.m-hero,.m-stats>div'):null;
+  const el=e.target&&e.target.closest?e.target.closest('.kpi,.node-card,.site,.btn.primary,.m-hero'):null;
   if(!el){if(sheenEl){sheenEl.style.removeProperty('--mx');sheenEl.style.removeProperty('--my');sheenEl=null;}return;}
   if(sheenEl&&sheenEl!==el){sheenEl.style.removeProperty('--mx');sheenEl.style.removeProperty('--my');}
   sheenEl=el;sheenX=e.clientX;sheenY=e.clientY;

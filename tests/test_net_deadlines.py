@@ -56,6 +56,92 @@ def trickle(prefix, every=0.02):
     return serve
 
 
+class AddressFallback(unittest.TestCase):
+    v6 = (socket.AF_INET6, socket.SOCK_STREAM, 6, '', ('2001:db8::1', 443, 0, 0))
+    v4 = (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('192.0.2.1', 443))
+
+    def setUp(self):
+        self.now = 0
+        clock = mock.Mock(wraps=time)
+        clock.monotonic.side_effect = lambda: self.now
+        self.start_patch(mock.patch.object(netio, 'time', clock))
+        self.deadline = netio.Deadline(12)
+        self.addCleanup(self.deadline.close)
+        self.resolve = self.start_patch(mock.patch.object(self.deadline, 'resolve', return_value=[self.v6, self.v4]))
+        self.open = self.start_patch(mock.patch.object(netio.socket, 'socket'))
+
+    def start_patch(self, patcher):
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def peer(self, result):
+        sock = mock.Mock()
+
+        def connect(address):
+            wait = sock.settimeout.call_args.args[0]
+            if result == 'timeout':
+                self.now += wait
+                raise socket.timeout('connect timeout')
+            if result == 'refused':
+                raise ConnectionRefusedError()
+            self.now += result
+        sock.connect.side_effect = connect
+        return sock
+
+    def test_slow_first_address_leaves_time_for_the_next_and_for_tls(self):
+        self.now = 2  # DNS used two seconds
+        self.resolve.return_value = [self.v6, self.v6, self.v4]
+        first, second = self.peer('timeout'), self.peer(1)
+        self.open.side_effect = [first, second]
+        self.assertIs(self.deadline.connect(('example.invalid', 443), 12), second)
+        first.settimeout.assert_called_once_with(5)
+        first.close.assert_called_once()
+        first.dup.assert_not_called()
+        second.connect.assert_called_once_with(self.v4[-1])
+        self.assertEqual(second.settimeout.call_args.args, (4,))
+        self.assertEqual(self.deadline._watched, [second.dup.return_value])
+
+    def test_unsupported_family_does_not_skip_the_working_address(self):
+        good = self.peer(1)
+        self.open.side_effect = [OSError('IPv6 unavailable'), good]
+        self.assertIs(self.deadline.connect(('example.invalid', 443)), good)
+        good.connect.assert_called_once_with(self.v4[-1])
+
+    def test_short_idle_timeout_and_source_binding_survive_fast_failure(self):
+        first, second = self.peer('refused'), self.peer(1)
+        self.open.side_effect = [first, second]
+        self.deadline.connect(('example.invalid', 443), 2, ('', 0))
+        first.settimeout.assert_called_once_with(2)
+        second.bind.assert_called_once_with(('', 0))
+        self.assertEqual(second.settimeout.call_args.args, (2,))
+
+    def test_first_success_restores_the_read_budget(self):
+        good = self.peer(1)
+        self.open.side_effect = [good]
+        self.assertIs(self.deadline.connect(('example.invalid', 443)), good)
+        self.assertEqual(good.settimeout.call_args_list, [mock.call(6), mock.call(11)])
+        self.open.assert_called_once()
+
+    def test_no_socket_leaks_if_deadline_passes_during_connect(self):
+        slow = self.peer(13)
+        self.open.side_effect = [slow]
+        with self.assertRaises(socket.timeout):
+            self.deadline.connect(('example.invalid', 443))
+        slow.close.assert_called_once()
+        slow.dup.return_value.close.assert_called_once()
+        self.assertEqual(self.deadline._watched, [])
+
+    def test_all_candidates_share_a_single_deadline(self):
+        a, b = self.peer('timeout'), self.peer('timeout')
+        self.open.side_effect = [a, b]
+        with self.assertRaises(socket.timeout):
+            self.deadline.connect(('example.invalid', 443))
+        self.assertEqual(self.now, 12)
+        for sock in (a, b):
+            sock.close.assert_called_once()
+        self.assertEqual(self.deadline._watched, [])
+
+
 class TotalDeadline(unittest.TestCase):
     def run_server(self, serve):
         srv = Server(serve)
@@ -187,7 +273,9 @@ class XrayOnlineBudget(unittest.TestCase):
             value, reality_ok = cores._online_probe(s)
             self.assertLess(time.monotonic() - t0, 1)
         self.assertLess(len(calls), 8)
-        self.assertTrue(all(t <= 0.2 for t in calls))
+        # Adding a fractional budget to a coarse monotonic tick and subtracting
+        # the same tick can round a few picoseconds above the original budget.
+        self.assertLessEqual(max(calls), 0.2 + 1e-9)
         self.assertFalse(reality_ok)
         self.assertEqual(len(value), 20)           # every online account is still counted
 

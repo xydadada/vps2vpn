@@ -26,9 +26,11 @@ let KT = {net:'network failed',failed:'failed',copied:'Copied · ',manual:'Copy 
 const navigator = {language:'en',userAgent:'',clipboard:{writeText(text) {copied.push(text);return clipboardWait ? clipboardWait.promise : Promise.resolve();}}};
 const textOf = n => n == null ? '' : typeof n !== 'object' ? String(n) : (n.textContent || '') + (n.children || []).map(textOf).join('');
 const h = (tag, attrs, ...children) => {
-  const node = {tag,attrs:attrs || {},children:children.flat().filter(x=>x!=null && x!==false),value:attrs?.value || '',
-    focus() {},replaceChildren(...kids) {this.children=kids.flat();},append(...kids) {this.children.push(...kids);}};
+  const node = {tag,attrs:attrs || {},children:children.flat().filter(x=>x!=null && x!==false),
+    value:attrs?.value ?? (tag==='textarea' ? children.join('') : ''),
+    focus() {},setAttribute(k,v) {this.attrs[k]=v;},replaceChildren(...kids) {this.children=kids.flat();},append(...kids) {this.children.push(...kids);}};
   for (const [key,value] of Object.entries(attrs || {})) if (key.startsWith('on')) node[key]=value;
+  node.reportValidity = () => true;
   node.firstChild=node.children[0]; nodes.push(node); return node;
 };
 const document = {documentElement:{lang:''},body:{replaceChildren(node) {frames.push(node);}}};
@@ -53,11 +55,82 @@ const startRotation = async () => {const p=findButton(t('rotate')).onclick();con
 (async()=>{
 '''
         result = subprocess.run(
-            ['node', '-e', prelude + clipboard + source + helpers + code +
-             '\n})().then(()=>process.stdout.write("done")).catch(e=>{console.error(e);process.exit(1);});'],
-            text=True, capture_output=True, timeout=10)
+            ['node', '-'], input=prelude + clipboard + source + helpers + code +
+            '\n})().then(()=>process.stdout.write("done")).catch(e=>{console.error(e);process.exit(1);});',
+            encoding='utf-8', capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'done', 'the async scenario must complete')
+
+    def test_balance_distinguishes_unlimited_from_fully_shared_and_used_up(self):
+        self.run_js(r'''
+const show=async (quota,effective,used)=>{
+  const ready=renderHome();
+  answer(pending.length-1,{...member('name'),quota_gb:quota,quota_eff:effective,used_down:used});
+  await ready;
+  const byClass=cls=>[...nodes].reverse().find(n=>n.attrs.class===cls);
+  return [textOf(byClass('lbl')),byClass('m-totals').children.map(textOf)];
+};
+assert.deepEqual(await show(0,0,123),['∞Quota',['Used123','Quotaunlimited']]);
+assert.deepEqual(await show(1,0,0),['1Used',['Left0','Used0','Quota0']]);
+assert.deepEqual(await show(1,1,2*GB),['2Used',['Left0','Used'+2*GB,'Quota'+GB]]);
+assert.deepEqual(await show(1,1,11*GB),['999%+Used',['Left0','Used'+11*GB,'Quota'+GB]]);
+assert.deepEqual(await show(1,1,GB/2),['0.5Used',['Left'+GB/2,'Used'+GB/2,'Quota'+GB]]);
+''')
+
+    def test_android_only_offers_a_matching_download_and_waits_for_a_tap(self):
+        self.run_js(r'''
+const render = async (ua, files) => {
+  navigator.userAgent = ua;
+  nodes.length = 0;
+  const i = pending.length, ready = renderHome();
+  answer(i, {...member('a'),import:{vps2vpn:'app-link',clash:'clash-link'},client:{files,url:'installer.exe'}});
+  await ready;
+  assert.equal(autoOpenTried, false);
+  assert.ok(nodes.some(n => n.attrs.href === 'clash-link'));
+  return nodes.filter(n => n.tag === 'a').map(n => n.attrs.href).filter(Boolean);
+};
+const android = 'Linux Android 14 Mobile';
+let links = await render(android, {windows:'installer.exe'});
+assert.ok(links.includes('app-link'));
+assert.ok(!links.includes('installer.exe'));
+assert.ok(!nodes.some(n => n.tag === 'a' && textOf(n) === t('get_app')));
+assert.ok(nodes.some(n => n.tag === 'details' && !n.attrs.open && textOf(n).includes(t('other_device'))));
+links = await render(android, {android:'archive.zip'});
+assert.ok(!links.includes('archive.zip'));
+links = await render(android, {android:'app.apk',windows:'installer.exe'});
+assert.ok(links.includes('app.apk') && !links.includes('installer.exe'));
+for (const ua of [android+' MicroMessenger', android+' QQ/9', 'iPhone']) {
+  links = await render(ua, {android:'app.apk'});
+  assert.ok(!links.includes('app-link') && !links.includes('app.apk'));
+  assert.ok(findButton(t('copy')));
+}
+''')
+
+    def test_android_downloads_prefer_universal_and_label_split_apks(self):
+        self.run_js(r'''
+const render = async (apks, ua='Android') => {
+  navigator.userAgent=ua;nodes.length=0;
+  const ready=renderHome();
+  answer(pending.length-1,{...member('a'),import:{vps2vpn:'app-link'},
+    client:{files:{android:'a.apk',windows:'installer.exe'},android_apks:apks}});
+  await ready;
+  return nodes.filter(n=>n.tag==='a' && n.attrs.class==='muted m-download');
+};
+const split={armv7:'b.apk',arm64:'a.apk',amd64:'c.apk'};
+let links=await render({...split,universal:'all.apk'});
+assert.deepEqual(links.map(n=>n.attrs.href),['all.apk']);
+assert.match(textOf(links[0]),/universal/i);
+links=await render(split);
+assert.deepEqual(links.map(n=>n.attrs.href),['a.apk','b.apk','c.apk']);
+assert.match(textOf(links[0]),/64-bit ARM/);assert.match(textOf(links[1]),/32-bit ARM/);
+assert.match(textOf(links[2]),/x86-64/);
+L='zh';links=await render({armv7:'b.apk'});
+assert.deepEqual(links.map(n=>n.attrs.href),['b.apk']);assert.match(textOf(links[0]),/32 位 ARM/);
+assert.deepEqual(await render(split,'Android MicroMessenger'),[]);
+assert.deepEqual(await render(split,'iPhone'),[]);
+autoOpenTried=true;
+assert.deepEqual((await render(split,'Windows')).map(n=>n.attrs.href),['installer.exe']);
+''')
 
     def test_late_rotation_cannot_reveal_a_link_to_the_next_account(self):
         self.run_js(r'''
@@ -72,6 +145,85 @@ assert.equal(dialogs.length,0);
 assert.deepEqual(copied,[]); assert.deepEqual(navigations,[]);
 assert.equal(M.me.name,'account-b');
 await rotation.done;
+''')
+
+    def test_follow_admin_label_tracks_the_confirmed_routing_switch(self):
+        for language in ('zh', 'en'):
+            with self.subTest(language=language):
+                self.run_js(f"L='{language}';" + r'''
+await showHome('member');
+M.me.routing={switches:{tcp_first:{mine:true,admin:false}},lists:{},max:100};
+routingPanel();
+const group=nodes.find(n=>n.attrs.role==='group' && n.attrs['aria-label']===t('rt_tcp_first'));
+const [follow,on,off]=group.children;
+for (const b of group.children) b.setAttribute=(k,v)=>{b.attrs[k]=v;};
+const draft=nodes.filter(n=>n.tag==='textarea').at(-1);
+draft.value='unfinished';
+const labels=L==='zh' ? ['跟随管理员（关）','跟随管理员（开）'] : ['Admin’s choice (Off)','Admin’s choice (On)'];
+assert.equal(textOf(follow),labels[0]);
+const save=follow.onclick();
+answer(pending.length-1,{routing:{switches:{tcp_first:{mine:null,admin:true}}}});
+await save;
+assert.equal(textOf(follow),labels[1]);
+assert.equal(follow.attrs['aria-pressed'],'true');
+const failed=off.onclick();
+pending.at(-1).reject(Error('offline')); await failed;
+assert.equal(textOf(follow),labels[1]);
+assert.equal(follow.attrs['aria-pressed'],'true');
+const retry=on.onclick();
+answer(pending.length-1,{routing:{switches:{tcp_first:{mine:true,admin:false}}}});
+await retry;
+assert.equal(textOf(follow),labels[0]);
+assert.equal(on.attrs['aria-pressed'],'true');
+assert.equal(draft.value,'unfinished');
+''')
+
+    def test_routing_switches_follow_an_invite_refresh_independently(self):
+        self.run_js(r'''
+M.hello.invites=true;
+const data=(tcp,ads)=>({...member('member'),routing:{max:100,lists:{},switches:{
+  tcp_first:{mine:tcp,admin:false},block_ads:{mine:ads,admin:false}}}});
+const row=k=>[...nodes].reverse().find(n=>n.attrs['aria-label']===t('rt_'+k)).children;
+const ready=renderHome();answer(0,data(false,false));await ready;
+const tcp=row('tcp_first')[1].onclick(), first=pending.length-1;
+const ads=row('block_ads')[1].onclick(), second=pending.length-1;
+const invite=findButton(t('make')).onclick();
+answer(pending.length-1,{code:'EXAMPLE'});await flush();
+assert.equal(pending.at(-1).url,'api/me');answer(pending.length-1,data(false,false));await invite;
+assert.ok(row('tcp_first').every(b=>b.disabled));assert.ok(row('block_ads').every(b=>b.disabled));
+const count=pending.length;await row('tcp_first')[1].onclick();assert.equal(pending.length,count);
+answer(second,{routing:data(false,true).routing});await ads;await flush();
+assert.equal(row('block_ads')[1].attrs['aria-pressed'],'true');
+assert.ok(row('tcp_first').every(b=>b.disabled));assert.ok(row('block_ads').every(b=>!b.disabled));
+answer(first,{routing:data(true,false).routing});await tcp;await flush();
+assert.equal(row('tcp_first')[1].attrs['aria-pressed'],'true');
+assert.equal(row('block_ads')[1].attrs['aria-pressed'],'true');
+const retry=row('tcp_first')[2].onclick();assert.equal(pending.length,count+1);
+answer(pending.length-1,{routing:data(false,true).routing});await retry;
+assert.equal(row('tcp_first')[2].attrs['aria-pressed'],'true');
+''')
+
+    def test_switch_failure_on_a_refreshed_page_and_late_replies_after_account_changes(self):
+        self.run_js(r'''
+const data=suffix=>({...member('member'),sub_url:'https://example.com/s/'+suffix,
+  routing:{max:100,lists:{},switches:{tcp_first:{mine:false,admin:false}}}});
+const row=()=>[...nodes].reverse().find(n=>n.attrs['aria-label']===t('rt_tcp_first')).children;
+const show=async suffix=>{const p=renderHome();answer(pending.length-1,data(suffix));await p;};
+await show('a');
+const failed=row()[1].onclick(), first=pending.length-1;
+await show('a');pending[first].reject(Error('offline'));await failed;await flush();
+assert.equal(row()[2].attrs['aria-pressed'],'true');assert.ok(row().every(b=>!b.disabled));
+assert.deepEqual(notices,[['network failed','err']]);
+const retry=row()[1].onclick(), second=pending.length-1;
+await show('b');assert.ok(row().every(b=>!b.disabled));
+const changed={routing:{switches:{tcp_first:{mine:true,admin:true}}}};
+answer(second,changed);await retry;await flush();
+assert.equal(row()[2].attrs['aria-pressed'],'true');assert.equal(notices.length,1);
+const leaving=row()[1].onclick(), third=pending.length-1;
+const out=findButton(t('logout')).onclick();answer(pending.length-1,{});await out;
+await show('b');answer(third,changed);await leaving;await flush();
+assert.equal(row()[2].attrs['aria-pressed'],'true');assert.ok(row().every(b=>!b.disabled));
+assert.equal(notices.length,1);
 ''')
 
     def test_rotation_is_rejected_as_soon_as_sign_out_starts(self):
@@ -145,6 +297,203 @@ answer(pending.length-1,member('account-a')); await rotation.done;
 assert.equal(M.me.name,'account-a'); assert.deepEqual(navigations,[]);
 ''')
 
+    def test_void_codes_remain_revocable_but_cannot_be_shared(self):
+        self.run_js(r'''
+await showHome('member');
+const invite={id:1,status:'unused',quota_gb:1,uses:0,max_uses:1,used_by:[],register_url:'/register'};
+M.me.invites=[{...invite,void:true}];
+const list=invList();
+assert.ok(textOf(list).includes(t('st_void')));
+assert.ok(findButton(t('revoke')));
+const share=()=>nodes.find(n=>n.tag==='button' && n.firstChild==='link');
+assert.equal(share(),undefined);
+M.me.invites=[invite]; invList();
+await share().onclick();
+assert.deepEqual(copied,['/register']);
+''')
+
+    def test_routing_reply_does_not_overwrite_a_new_draft(self):
+        self.run_js(r'''
+await showHome('member');
+M.me.routing={switches:{},lists:{block:[],direct:[],proxy:[]},max:100};
+routingPanel();
+const [block,direct,proxy]=nodes.filter(n=>n.tag==='textarea').slice(-3);
+block.value='FIRST.example';direct.value='SECOND.example';proxy.value='';
+const save=findButton(t('rt_save')), first=save.onclick();
+assert.equal(save.disabled,true);
+direct.value='new.example';
+answer(pending.length-1,{routing:{lists:{block:['first.example'],direct:['second.example'],proxy:[]}}});
+await first;
+assert.equal(block.value,'first.example');assert.equal(direct.value,'new.example');
+assert.deepEqual(M.me.routing.lists.direct,['second.example']);
+assert.equal(notices.at(-1)[0],t('rt_pending'));assert.equal(save.disabled,false);
+const retry=save.onclick();
+assert.equal(JSON.parse(pending.at(-1).opt.body).lists.direct,'new.example');
+pending.at(-1).reject(Error('offline'));await retry;
+assert.equal(save.disabled,false);assert.equal(direct.value,'new.example');
+const last=save.onclick();
+answer(pending.length-1,{routing:{lists:{block:['first.example'],direct:['new.example'],proxy:[]}}});
+await last;
+assert.equal(notices.at(-1)[0],t('rt_saved'));
+assert.deepEqual(M.me.routing.lists.direct,['new.example']);
+''')
+
+    def test_saving_one_list_keeps_another_pages_rules_and_explicit_clears(self):
+        self.run_js(r'''
+await showHome('member');
+M.me.routing={switches:{},lists:{block:['old.example'],direct:[],proxy:['previous.example']},max:100};
+routingPanel();
+const [block,direct,proxy]=nodes.filter(n=>n.tag==='textarea').slice(-3);
+const save=findButton(t('rt_save'));
+block.value='';block.oninput();
+const saving=save.onclick();
+const patch=JSON.parse(pending.at(-1).opt.body).lists;
+assert.deepEqual(patch,{block:''});
+// The other tab updated proxy before this save reached the server. Keep that value,
+// and also keep a new direct draft typed while this reply was in flight.
+direct.value='later.example';direct.oninput();
+answer(pending.length-1,{routing:{lists:{block:[],direct:[],proxy:['remote.example']}}});
+await saving;
+assert.equal(proxy.value,'remote.example');assert.equal(block.value,'');
+assert.equal(direct.value,'later.example');assert.deepEqual(M.routingDraft,{direct:'later.example'});
+const next=save.onclick();
+assert.deepEqual(JSON.parse(pending.at(-1).opt.body).lists,{direct:'later.example'});
+answer(pending.length-1,{routing:{lists:{block:[],direct:['later.example'],proxy:['remote.example']}}});
+await next;
+const count=pending.length;await save.onclick();assert.equal(pending.length,count);
+''')
+
+    def test_a_late_receipt_does_not_turn_a_refreshed_list_into_a_draft(self):
+        self.run_js(r'''
+const data=(block,proxy)=>({...member('member'),routing:{switches:{},max:100,
+  lists:{block:[block],direct:[],proxy:[proxy]}}});
+const show=async data=>{const p=renderHome();answer(pending.length-1,data);await p;};
+await show(data('old.example','first.example'));
+const block=nodes.filter(n=>n.tag==='textarea').at(-3);
+block.value='saved.example';block.oninput();
+const saving=findButton(t('rt_save')).onclick(), request=pending.length-1;
+// A separate tab has since edited proxy. A refresh sees its newer value before
+// the original write's delayed receipt arrives.
+await show(data('saved.example','new.example'));
+answer(request,data('saved.example','first.example'));await saving;await flush();
+assert.deepEqual(M.me.routing.lists.proxy,['new.example']);
+assert.deepEqual(M.routingDraft,{});
+const count=pending.length;await findButton(t('rt_save')).onclick();assert.equal(pending.length,count);
+''')
+
+    def test_reverting_a_submitted_rule_survives_an_invite_refresh(self):
+        self.run_js(r'''
+M.hello.invites=true;
+const data=rule=>({...member('member'),routing:{switches:{},max:100,
+  lists:{block:[rule],direct:[],proxy:[]}}});
+const ready=renderHome();answer(0,data('before.example'));await ready;
+const inputs=()=>nodes.filter(n=>n.tag==='textarea').slice(-3);
+const hint=()=>[...nodes].reverse().find(n=>n.attrs.role==='status' && textOf(n)===t('rt_unsaved'));
+const [block]=inputs(), edit=text=>{block.value=text;block.oninput();};
+edit('submitted.example');
+const saving=findButton(t('rt_save')).onclick(), request=pending.length-1;
+edit('before.example');
+const invite=findButton(t('make')).onclick();
+answer(pending.length-1,{code:'EXAMPLE'});await flush();
+assert.equal(pending.at(-1).url,'api/me');answer(pending.length-1,data('submitted.example'));await invite;
+answer(request,{routing:data('submitted.example').routing});await saving;
+assert.equal(inputs()[0].value,'before.example');assert.equal(hint().hidden,false);
+assert.deepEqual(M.me.routing.lists.block,['submitted.example']);
+const retry=findButton(t('rt_save')).onclick();
+assert.equal(JSON.parse(pending.at(-1).opt.body).lists.block,'before.example');
+answer(pending.length-1,{routing:data('before.example').routing});await retry;
+assert.equal(hint().hidden,true);
+''')
+
+    def test_an_invite_refresh_that_reads_old_rules_cannot_consume_a_revert(self):
+        self.run_js(r'''
+M.hello.invites=true;
+const data=rule=>({...member('member'),routing:{switches:{},max:100,
+  lists:{block:[rule],direct:[],proxy:[]}}});
+const ready=renderHome();answer(0,data('before.example'));await ready;
+const block=()=>nodes.filter(n=>n.tag==='textarea').at(-3);
+const hint=()=>[...nodes].reverse().find(n=>n.attrs.role==='status' && textOf(n)===t('rt_unsaved'));
+const edit=text=>{block().value=text;block().oninput();};
+edit('submitted.example');
+const saving=findButton(t('rt_save')).onclick(), request=pending.length-1;
+edit('before.example');
+const invite=findButton(t('make')).onclick();
+answer(pending.length-1,{code:'EXAMPLE'});await flush();
+assert.equal(pending.at(-1).url,'api/me');answer(pending.length-1,data('before.example'));await invite;
+assert.equal(hint().hidden,false);
+const save=findButton(t('rt_save')), count=pending.length;
+assert.equal(save.disabled,true);await save.onclick();assert.equal(pending.length,count);
+answer(request,{routing:data('submitted.example').routing});await saving;await flush();
+assert.equal(save.disabled,false);
+assert.deepEqual(M.me.routing.lists.block,['submitted.example']);
+const again=renderHome();answer(pending.length-1,data('submitted.example'));await again;
+assert.equal(block().value,'before.example');assert.equal(hint().hidden,false);
+''')
+
+    def test_an_old_routing_save_cannot_reach_a_different_subscription(self):
+        self.run_js(r'''
+const show=async suffix=>{
+  const ready=renderHome();
+  answer(pending.length-1,{...member('member'),sub_url:'https://example.com/s/'+suffix,
+    routing:{switches:{},max:100,lists:{block:[],direct:[],proxy:[]}}});await ready;
+};
+await show('first');
+const block=nodes.filter(n=>n.tag==='textarea').at(-3);
+block.value='private.example';block.oninput();
+const saving=findButton(t('rt_save')).onclick(), request=pending.length-1;
+await show('second');
+answer(request,{routing:{lists:{block:['private.example'],direct:[],proxy:[]}}});await saving;await flush();
+assert.deepEqual(M.me.routing.lists.block,[]);assert.deepEqual(M.routingDraft,{});
+assert.equal(nodes.filter(n=>n.tag==='textarea').at(-3).value,'');
+assert.ok(!findButton(t('rt_save')).disabled);assert.deepEqual(notices,[]);
+''')
+
+    def test_revert_is_clean_again_if_the_save_is_rejected(self):
+        self.run_js(r'''
+await showHome('member');
+M.me.routing={switches:{},lists:{block:[],direct:[],proxy:[]},max:100};
+routingPanel();
+const block=nodes.filter(n=>n.tag==='textarea').at(-3);
+const hint=nodes.find(n=>n.attrs.role==='status' && textOf(n)===t('rt_unsaved'));
+block.value='new.example';block.oninput();
+const saving=findButton(t('rt_save')).onclick();
+block.value='';block.oninput();assert.equal(hint.hidden,false);
+answer(pending.length-1,{error:'invalid rule'},400);await saving;
+assert.equal(block.value,'');assert.equal(hint.hidden,true);
+assert.deepEqual(M.routingDraft,{});
+''')
+
+    def test_invite_refresh_preserves_only_edited_rules_for_the_same_member(self):
+        self.run_js(r'''
+M.hello.invites=true;
+const data=(name,proxy)=>({...member(name),routing:{switches:{},max:100,
+  lists:{block:['old.example'],direct:[],proxy:[proxy]}}});
+const show=async name=>{const ready=renderHome();answer(pending.length-1,data(name,'remote.example'));await ready;};
+const inputs=()=>nodes.filter(n=>n.tag==='textarea').slice(-3);
+const edit=(field,text)=>{field.value=text;field.oninput?.();};
+await show('member');
+const [block,direct]=inputs();
+edit(block,'');edit(direct,'draft.example');
+const making=findButton(t('make')).onclick();
+answer(pending.length-1,{code:'EXAMPLE'});await flush();
+assert.equal(pending.at(-1).url,'api/me');
+edit(direct,'latest.example');
+answer(pending.length-1,data('member','new.example'));await making;
+assert.deepEqual(inputs().map(n=>n.value),['','latest.example','new.example']);
+const hint=()=>[...nodes].reverse().find(n=>n.attrs.role==='status' && textOf(n)===t('rt_unsaved'));
+assert.equal(hint().hidden,false);
+const saving=findButton(t('rt_save')).onclick();
+answer(pending.length-1,{routing:{lists:{block:[],direct:['latest.example'],proxy:['new.example']}}});
+await saving;assert.equal(hint().hidden,true);
+await show('member');
+assert.deepEqual(inputs().map(n=>n.value),['old.example','','remote.example']);
+edit(inputs()[1],'private.example');
+await show('another');
+assert.equal(inputs()[1].value,'');
+edit(inputs()[1],'discard.example');renderLogin();await show('another');
+assert.equal(inputs()[1].value,'');
+''')
+
     def test_late_invite_cannot_copy_or_refresh_a_new_account(self):
         self.run_js(r'''
 await showHome('account-a'); invitesPanel();
@@ -175,6 +524,100 @@ const copy=findButton(t('copy')).onclick();
 clipboardWait.reject(Error('permission denied')); await copy;
 assert.equal(dialogs.length,1); assert.equal(dialogs[0].value,'https://example.com/s/REDACTED');
 ''')
+
+    def test_feedback_retry_keeps_the_submission_id_and_preserves_new_text(self):
+        self.run_js(r"""
+await showHome('member');
+M.me.features={feedback_receipts:true,feedback_seen_versions:true};
+const panel=feedbackPanel(), old=pending.length-1;
+assert.equal(pending[old].url,'api/feedback?peek=1');
+const area=nodes.find(n=>n.tag==='textarea' && n.attrs['aria-label']===t('fb')), send=findButton(t('fb_send'));
+area.value='first';
+const a=send.onclick(), i=pending.length-1;
+const first=JSON.parse(pending[i].opt.body);
+assert.match(first.request_id,/^[0-9a-f-]{36}$/);
+pending[i].reject(Error('lost response')); await a;
+assert.equal(area.value,'first'); assert.equal(send.disabled,false);
+const b=send.onclick(), j=pending.length-1;
+assert.equal(JSON.parse(pending[j].opt.body).request_id,first.request_id);
+area.value='new text'; answer(j,{id:1,ok:true}); await b;
+assert.equal(area.value,'new text');
+answer(pending.length-1,{items:[{id:1,text:'new result',created_at:2}]}); await flush();
+answer(old,{items:[{id:2,text:'late result',created_at:1}]}); await flush();
+assert.match(textOf(panel),/new result/); assert.doesNotMatch(textOf(panel),/late result/);
+const c=send.onclick(), k=pending.length-1;
+assert.notEqual(JSON.parse(pending[k].opt.body).request_id,first.request_id);
+answer(k,{id:3,ok:true}); await c; assert.equal(area.value,'');
+""")
+
+    def test_feedback_counts_code_points_without_cutting_pasted_text(self):
+        self.run_js(r"""
+await showHome('member');
+feedbackPanel();
+const area=nodes.find(n=>n.tag==='textarea' && n.attrs['aria-label']===t('fb')), send=findButton(t('fb_send'));
+assert.equal(area.attrs.maxlength,undefined);
+const edit=value=>{area.value=value;area.oninput();};
+edit('  '); assert.ok(send.disabled);
+edit('e\u0301'.repeat(500)); assert.ok(!send.disabled);
+const full='字'.repeat(999)+'🙂';
+edit(full+'a'); assert.ok(send.disabled); assert.equal(area.value,full+'a');
+const n=pending.length; await send.onclick(); assert.equal(pending.length,n);
+edit(full); assert.ok(!send.disabled);
+const action=send.onclick(); assert.equal(JSON.parse(pending[n].opt.body).text,full);
+edit('new'); assert.ok(send.disabled); await send.onclick(); assert.equal(pending.length,n+1);
+edit(full+'!'); answer(n,{ok:true,id:2}); await action;
+assert.ok(send.disabled); assert.equal(area.value,full+'!');
+""")
+
+    def test_only_visible_current_replies_are_acknowledged_by_version(self):
+        self.run_js(r"""
+const observers=[];
+globalThis.IntersectionObserver=class {
+  constructor(cb){this.cb=cb;this.targets=[];observers.push(this);}
+  observe(el){this.targets.push(el);}
+  disconnect(){this.disconnected=true;}
+  unobserve(el){this.targets=this.targets.filter(t=>t!==el);}
+};
+document.addEventListener=()=>{}; document.removeEventListener=()=>{};
+await showHome('member');
+M.me.features={feedback_receipts:true,feedback_seen_versions:true};
+M.me.feedback_unread=2;
+feedbackPanel();
+const list=pending.length-1;
+answer(list,{items:[1,2,3].map(id=>({id,answer:'answer '+id,answered_at:id*100,unread:id!==3}))});
+await flush(); const o=observers.at(-1);
+assert.equal(o.targets.length,2);
+const show=target=>o.cb([{target,isIntersecting:true,intersectionRatio:1}]);
+const [one,two]=o.targets;
+document.hidden=true; show(one); await flush();
+assert.equal(pending.length,list+1);
+document.hidden=false; show(one); await flush();
+assert.equal(pending.at(-1).url,'api/feedback/seen');
+assert.deepEqual(JSON.parse(pending.at(-1).opt.body),{ids:[{id:1,answered_at:100}]});
+pending.at(-1).reject(Error('offline')); await flush();
+findButton(t('retry')).onclick(); await flush();
+assert.deepEqual(JSON.parse(pending.at(-1).opt.body),{ids:[{id:1,answered_at:100}]});
+answer(pending.length-1,{ok:true,marked:1}); await flush();
+assert.equal(M.me.feedback_unread,1);
+const n=pending.length; renderLogin(); show(two); await flush();
+assert.equal(pending.length,n); assert.equal(o.disconnected,true);
+""")
+
+    def test_lists_retry_in_place_and_old_retries_are_inert(self):
+        self.run_js(r"""
+await showHome('member');
+M.me.features={feedback_receipts:true,feedback_seen_versions:true};
+for(const [build,path,empty] of [[devicesPanel,'api/devices',{devices:[]}],[feedbackPanel,'api/feedback?peek=1',{items:[]}]]) {
+  const box=build(), i=pending.length-1;
+  pending[i].reject(Error('offline')); await flush();
+  assert.ok(textOf(box).includes(t('retry')));
+  const retry=findButton(t('retry'));
+  retry.onclick(); await flush();
+  assert.equal(pending.length,i+2); assert.equal(pending.at(-1).url,path);
+  answer(i+1,empty); await flush(); assert.ok(!textOf(box).includes(t('retry')));
+  const n=pending.length; ++M.viewSeq; retry.onclick(); await flush(); assert.equal(pending.length,n);
+}
+""")
 
     def test_old_quota_request_does_not_replace_the_new_dashboard(self):
         self.run_js(r'''
@@ -208,4 +651,37 @@ answer(pending.length-1,member('account-a')); await out;
 const again=findButton(t('logout')).onclick();
 assert.equal(pending.at(-1).url,'api/logout');
 answer(pending.length-1,{}); await again; assert.equal(M.me,null);
+''')
+
+    def test_invite_total_and_limits_follow_edits_and_pending_saves(self):
+        self.run_js(r'''
+await showHome('member');
+M.me.capacity = 0.3004;
+const panelNode = invitesPanel(), submit = findButton(t('make'));
+const [gb,uses,days] = nodes.filter(n=>n.attrs.type==='number').slice(-3);
+const status = nodes.find(n=>n.attrs.role==='status');
+const edit = (field,value) => {field.value=value;field.oninput();};
+assert.equal(gb.attrs.step,'any');
+assert.equal(submit.disabled,false);
+edit(gb,'0.1'); edit(uses,'3');
+assert.match(textOf(status),/0[.]3 GB/);
+assert.equal(submit.disabled,false);
+const count = pending.length;
+for(const [field,value] of [[gb,'0.1002'],[uses,'3.5'],[uses,'21'],[days,'31'],[days,'0'],[gb,'']]){
+  const old=field.value; edit(field,value);
+  assert.equal(submit.disabled,true);
+  await submit.onclick(); assert.equal(pending.length,count);
+  edit(field,old);
+}
+const saving = submit.onclick();
+assert.equal(pending.length,count+1);
+edit(uses,'2'); assert.equal(submit.disabled,true);
+await submit.onclick(); assert.equal(pending.length,count+1);
+pending.at(-1).reject(Error('offline'));await saving;
+assert.equal(submit.disabled,false);
+assert.equal(uses.value,'2');
+M.me.invite_limit_reached=true;
+assert.ok(textOf(invitesPanel()).includes(t('share_limit')));
+M.me.invite_limit_reached=false; M.me.capacity=0.0996;
+assert.ok(textOf(invitesPanel()).includes(t('share_none')));
 ''')

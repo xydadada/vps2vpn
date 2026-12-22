@@ -38,11 +38,21 @@ class Verify(tu.Base):
         os.makedirs(self.snap)
         with open(os.path.join(self.snap, 'restore.sh'), 'w') as f:
             f.write('#!/bin/bash\n')
+        # install.sh logs a Linux path even when the test directory has a drive letter or spaces.
+        self.log_snap = self.snap
+        if os.name == 'nt' or any(c.isspace() for c in self.snap):
+            self.log_snap = '/var/lib/vps2vpn/upgrade-snapshots/' + os.path.basename(self.snap)
+            host = mock.Mock(wraps=os, sep=os.sep)
+            host.path.realpath.side_effect = lambda p: os.path.realpath(
+                os.path.join(tu.ROOT, p.lstrip('/')) if p.startswith('/var/lib/vps2vpn/') else p)
+            patch = mock.patch.object(upgrade, 'os', host)
+            patch.start()
+            self.addCleanup(patch.stop)
         upgrade.save(running={'unit': 'vps2vpn-upgrade-1', 'from': '0.0.1', 'to': VERSION, 'at': int(time.time()),
                               'cores': [cores.XRAY_UNIT, cores.HY2_UNIT], 'why': 'panel'})
         with open(upgrade.LOG, 'w') as f:
             f.write('to roll back this upgrade later / 以后想退回这次升级:  sudo bash %s/restore.sh\nvps2vpn-upgrade-exit=0\n'
-                    % self.snap)
+                    % self.log_snap)
 
     def finish(self, act, now=None, rollback=True):
         calls = []
@@ -86,9 +96,14 @@ class Verify(tu.Base):
 
     def test_snapshot_must_be_install_sh_s(self):
         self.assertEqual(upgrade.snapshot_of('sudo bash /tmp/evil/restore.sh'), '')
-        self.assertEqual(upgrade.snapshot_of('sudo bash %s/../../x/restore.sh' % self.snap), '')
+        outside = os.path.join(tu.paths.VAR, 'x')
+        os.makedirs(outside)
+        with open(os.path.join(outside, 'restore.sh'), 'w') as f:
+            f.write('#!/bin/bash\n')
+        self.assertEqual(upgrade.snapshot_of('sudo bash %s/../../x/restore.sh' % self.log_snap), '')
         self.assertEqual(upgrade.snapshot_of('nothing here'), '')
-        self.assertTrue(upgrade.snapshot_of('\x1b[1m  sudo bash %s/restore.sh\x1b[0m' % self.snap).endswith('restore.sh'))
+        self.assertEqual(upgrade.snapshot_of('\x1b[1m  sudo bash %s/restore.sh\x1b[0m' % self.log_snap),
+                         os.path.realpath(os.path.join(self.snap, 'restore.sh')))
 
     def test_start_records_the_cores_running(self):
         upgrade.save(running=None, latest=NEXT, tag='v' + NEXT, checked_at=int(time.time()))

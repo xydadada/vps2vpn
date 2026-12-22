@@ -183,6 +183,42 @@ class OpenOurClient(unittest.TestCase):
 
 
 class Landing(tu.Base):
+    @unittest.skipUnless(shutil.which('node'), 'needs Node.js')
+    def test_copy_only_reports_success_after_an_actual_copy(self):
+        u = db.user(db.add_user('amy', 10))
+        page = web.landing_page(dict(db.settings(), language='en'), u, 'https://example.com/s/sample')
+        script = page.split('<script>', 1)[1].split('</script>', 1)[0]
+        test = r"""
+const assert = require('node:assert/strict');
+const cp = {}, notice = {}, u = {textContent:'sample'};
+let manual = false, selected;
+const navigator = {userAgent:'Linux',clipboard:{writeText:async()=>{throw Error('denied');}}};
+const document = {
+  getElementById: id => ({cp,notice,u})[id],
+  createRange: () => ({selectNodeContents(el){selected=el;}}),
+  execCommand: () => manual,
+};
+const getSelection = () => ({removeAllRanges(){},addRange(){}});
+""" + script + r""";
+(async()=>{
+  await cp.onclick();
+  assert.equal(cp.disabled,false);
+  assert.equal(selected,u);
+  assert.match(notice.textContent,/copy it manually/);
+  manual = true;
+  await cp.onclick();
+  assert.equal(notice.textContent,'Copied');
+  manual = false;
+  navigator.clipboard.writeText = async text => assert.equal(text,u.textContent);
+  await cp.onclick();
+  assert.equal(notice.textContent,'Copied');
+  process.stdout.write('done');
+})().catch(e=>{console.error(e);process.exit(1);});
+"""
+        result = subprocess.run(['node', '-'], input=test, encoding='utf-8', capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'done')
+
     def test_uses_effective_quota(self):
         a = db.add_user('amy', 10)
         b = db.add_user('bob', 4, invited_by=a, invite_deduct=4)
@@ -242,7 +278,7 @@ class TrafficRankSwitch(Server):
         with open(os.path.join(ROOT, 'vps2vpn', 'static', 'app.js'), encoding='utf-8') as f:
             js = f.read()
         self.assertEqual(js.count("client_traffic_rank: '"), 2)             # Chinese and English labels
-        self.assertIn("saveSettings({client_traffic_rank: e.checked})", js)
+        self.assertIn("quickSetting('client_traffic_rank', s.client_traffic_rank)", js)
 
 
 class SameWordsAsTheApp(unittest.TestCase):

@@ -9,6 +9,7 @@ Two kinds of invite codes, each usable `max_uses` times before it runs out:
 """
 import collections
 import functools
+import math
 import re
 import secrets
 import threading
@@ -59,6 +60,10 @@ class Refused(ValueError):
     """A rule said no; the message is shown to the person."""
 
 
+class UnlimitedPlan(Refused):
+    """The account became unlimited while a top-up request was pending."""
+
+
 class StaleAuthorization(Refused):
     """The request lost its authority before its write could be committed."""
 
@@ -98,8 +103,9 @@ def deducting(u, now=None):
         return False
     if u['expire_at'] and u['expire_at'] <= now:
         return False
-    # Keep quota-exhausted and device-paused invitees charged so their quota cannot be recycled.
-    return bool(u['enabled']) or u.get('disabled_reason') in ('quota', 'devices')
+    # An expired account with a new date has just been renewed. Its share counts even before enforcement
+    # clears the old reason, including when its own quota is already used up.
+    return bool(u['enabled']) or u.get('disabled_reason') in ('quota', 'devices', 'expired')
 
 
 def _given_away(uid, by_inviter, now, seen):
@@ -157,6 +163,46 @@ def given_away(uid, users=None, now=None, index=None):
     return _given_away(uid, index, now, set())
 
 
+def reparent_shares(uid, children, remaining, now):
+    """Distribute a deleted inviter's share among its children, ordered by id.
+
+    Directly charged accounts come first. A paused branch still passes on its active descendants'
+    deductions, capped at each level. Reserve those amounts before handing out any unused room.
+    """
+    shares = {ch['id']: max(0.0, float(ch['invite_deduct'] or 0)) for ch in children}
+    if sum(shares.values()) <= remaining:
+        return shares
+    assigned = dict.fromkeys(shares, 0.0)
+
+    def allocate(cid, wanted):
+        nonlocal remaining
+        amount = min(remaining, shares[cid] - assigned[cid], wanted)
+        assigned[cid] += amount
+        remaining -= amount
+        # A sub-byte rounding residue (e.g. 0.9 - 0.3 - 0.6) must not transfer a whole account's lifetime.
+        if remaining * (1 << 30) < 1:
+            remaining = 0.0
+
+    held = []
+    for ch in children:
+        cid = ch['id']
+        if deducting(ch, now):
+            allocate(cid, shares[cid])
+        elif shares[cid]:
+            held.append(cid)
+    if remaining and held:
+        index = invitee_index(db.invite_tree(uid))
+        for cid in held:
+            allocate(cid, given_away(cid, now=now, index=index))
+            if not remaining:
+                break
+        for cid in held:
+            if not remaining:
+                break
+            allocate(cid, shares[cid])
+    return assigned
+
+
 def effective_quota(u, users=None, now=None, index=None, shared=None):
     """Quota in GB after what the user shares with invitees (0 = unlimited)."""
     if not u['quota_gb']:
@@ -177,27 +223,34 @@ def _live(inv, now):
     return inv['status'] == 'unused' and inv['valid_until'] > now and inv['uses'] < inv['max_uses']
 
 
-def reserved(uid, now=None):
+def reserved(uid, now=None, *, live=None):
     """GB promised by this member's still-usable codes (quota x remaining uses)."""
-    now = time.time() if now is None else now
-    return sum(i['quota_gb'] * (i['max_uses'] - i['uses'])
-               for i in db.member_live_invites(uid, now) if i['kind'] == 'member')
+    if live is None:
+        live = db.member_live_invites(uid, now)
+    return math.fsum(i['quota_gb'] * (i['max_uses'] - i['uses']) for i in live if i['kind'] == 'member')
 
 
-def _room(u, now, keep=MIN_KEEP_GB):
-    """GB left for new codes after shares, live reservations, traffic already used and `keep` GB of headroom
-    (the inviter keeps 1 GB usable on top of what they used). Redeeming a code asks _redeem_room instead:
-    spending the kept 1 GB must not void it, nor must another code's reservation."""
+def capacity(u, now=None, *, shared=None, reserved_gb=None):
+    """Largest total GB this member may still share; None for unlimited accounts. The member page already
+    has both deductions. Redeeming a code uses _redeem_room instead: spending the kept 1 GB must not void it."""
     if not u['quota_gb']:
         return None
+    now = time.time() if now is None else now
+    if shared is None:
+        shared = given_away(u['id'], now=now)
+    if reserved_gb is None:
+        reserved_gb = reserved(u['id'], now)
     used_gb = (u.get('used_up', 0) + u.get('used_down', 0)) / (1 << 30)
     # This period's top-up (approved requests) is used first: what it covers takes nothing from the room.
     # The top-up itself is never room to share: it ends at the next reset, a share would outlive it.
     used_from_base = max(0.0, used_gb - extra(u))
-    return u['quota_gb'] - given_away(u['id'], None, now) - reserved(u['id'], now) - used_from_base - keep
+    # Creation compares this amount with every promised use. Rounding to display precision can
+    # either grant more than remains or reject a valid fractional share.
+    room = math.fsum((u['quota_gb'], -shared, -reserved_gb, -used_from_base, -MIN_KEEP_GB))
+    return max(0.0, room)
 
 
-def _redeem_room(inviter, grant, now):
+def _redeem_room(inviter, grant, now, *, shared=None):
     """GB the inviter has left after handing `grant` GB to one more account, or None when it cannot share at all
     (unlimited). Counts what it already shares and what it used, not its other unused codes: a code redeemed first
     is honoured while the quota still holds it, and the codes left over are the ones that cannot be (#373).
@@ -206,13 +259,9 @@ def _redeem_room(inviter, grant, now):
         return None
     used_gb = (inviter.get('used_up', 0) + inviter.get('used_down', 0)) / (1 << 30)
     used_from_base = max(0.0, used_gb - extra(inviter))
-    return inviter['quota_gb'] - given_away(inviter['id'], None, now) - used_from_base - grant
-
-
-def capacity(u, now=None):
-    """Largest total GB this member may still share; None = not allowed (unlimited account)."""
-    room = _room(u, time.time() if now is None else now)
-    return None if room is None else max(0.0, round(room, 3))
+    if shared is None:
+        shared = given_away(inviter['id'], now=now)
+    return inviter['quota_gb'] - shared - used_from_base - grant
 
 
 def _inherited(child, fields, after_days, new_reset_day, label):
@@ -363,13 +412,15 @@ def create_invite(kind, quota_gb, valid_days, max_uses=1, inviter=0, expire_days
         low, high = MEMBER_VALID_DAYS if by_member else ADMIN_VALID_DAYS
         grant = _num(quota_gb, 0.1, 100000, 'quota (GB)')
         times = _num(max_uses, 1, MEMBER_MAX_USES, 'uses', True)
-        room = capacity(u, now)
+        live = db.member_live_invites(inviter, now)
+        room = capacity(u, now, reserved_gb=reserved(inviter, live=live))
         if room is None:
             raise Refused('unlimited accounts cannot share quota; ask the admin for an invite code')
-        if grant * times > room + 1e-9:
-            raise Refused('not enough quota: %d x %g GB is more than the %.2f GB you can share '
+        total = grant * times
+        if total > room and not math.isclose(total, room, rel_tol=1e-15, abs_tol=1e-12):
+            raise Refused('not enough quota: %d x %.12g GB is more than the %.12g GB you can share '
                           '(you always keep at least 1 GB)' % (times, grant, room))
-        if by_member and len(db.member_live_invites(inviter, now)) >= MEMBER_PENDING_MAX:
+        if by_member and len(live) >= MEMBER_PENDING_MAX:
             raise Refused('at most %d unused codes; use or revoke one first' % MEMBER_PENDING_MAX)
         # what the inviter may use is all the invitee may use: same servers, same speed rules
         rec.update(inviter=inviter, quota_gb=grant, max_uses=times, reset_day=u['reset_day'],
@@ -493,7 +544,7 @@ def register_and_session(code, name, password, now=None):
     return _register(code, name, password, now=now, make_session=True)
 
 
-def void_code(inv, now=None):
+def void_code(inv, now=None, *, inviter=None, shared=None):
     """A usable member code that would be refused now: the inviter has no room left to honour it, or is
     unlimited now (an unlimited account cannot share quota)."""
     now = time.time() if now is None else now
@@ -501,26 +552,34 @@ def void_code(inv, now=None):
         return False
     if not db.settings().get('member_invites', True):
         return True
-    inviter = db.user(inv['inviter'])
+    if inviter is None or inviter['id'] != inv['inviter']:
+        inviter, shared = db.user(inv['inviter']), None
     if not inviter or not _can_honour(inviter, now):
         return True
-    room = _redeem_room(inviter, inv['quota_gb'], now)
+    room = _redeem_room(inviter, inv['quota_gb'], now, shared=shared)
     # The same test as _register: an inviter made unlimited since cannot carve a share, so the code is refused.
     return room is None or room < -1e-9
 
 
-def invite_view(inv, names, register_url=''):
-    now = time.time()
+def invite_view(inv, names, register_url='', *, now=None, inviter=None, shared=None):
+    now = time.time() if now is None else now
     status = 'expired' if inv['status'] == 'unused' and inv['valid_until'] <= now else inv['status']
+    # Registration inherits the inviter's current terms. History and admin
+    # codes keep the stored values, including when a member code is void.
+    live_member = inv['kind'] == 'member' and _live(inv, now)
+    if live_member and (inviter is None or inviter['id'] != inv['inviter']):
+        inviter, shared = db.user(inv['inviter']), None
+    void = live_member and (not inviter or void_code(inv, now, inviter=inviter, shared=shared))
+    source = inviter if live_member and not void else inv
     used = [int(x) for x in inv['used_by'].split(',') if x]
     return {'id': inv['id'], 'code': inv['code'], 'kind': inv['kind'], 'status': status, 'quota_gb': inv['quota_gb'],
             'inviter': inv['inviter'], 'inviter_name': names.get(inv['inviter'], ''), 'uses': inv['uses'],
             'max_uses': inv['max_uses'], 'used_by': [names.get(u, '#%d' % u) for u in used],
-            'expire_days': inv['expire_days'], 'reset_day': inv['reset_day'], 'valid_until': inv['valid_until'],
-            'created_at': inv['created_at'], 'note': inv['note'], 'servers': db.server_list(inv),
-            'speed_mbps': inv['speed_mbps'] or 0, 'throttle_mbps': inv['throttle_mbps'] or 0,
+            'expire_days': inv['expire_days'], 'reset_day': source['reset_day'], 'valid_until': inv['valid_until'],
+            'created_at': inv['created_at'], 'note': inv['note'], 'servers': db.server_list(source),
+            'speed_mbps': source['speed_mbps'] or 0, 'throttle_mbps': source['throttle_mbps'] or 0,
             'register_url': register_url + '#register=' + inv['code'] if register_url else '',
-            'void': void_code(inv, now)}
+            'void': void}
 
 
 @_write
@@ -554,22 +613,27 @@ def decide(rid, approve, add_gb=None, answer=''):
             db.decide_request(rid, 'rejected', answer)
             return
         gb = r['add_gb'] if explicit_gb is None else explicit_gb
-        top_up(u, gb)
-        db.decide_request(rid, 'approved', answer, gb)
+        # Use the same instant for the credit and its receipt, even across a monthly reset.
+        now = int(time.time())
+        if not top_up(u, gb, now=now):
+            raise UnlimitedPlan('This account now has unlimited data. Decline the request or set a quota and try again.')
+        db.decide_request(rid, 'approved', answer, gb, now=now)
 
 
-def top_up(u, gb):
+def top_up(u, gb, now=None):
     """`gb` more for the current period ("exams this month"), dropped at the account's next traffic reset. Raising
     the plan itself is the owner's edit. An approved request and the owner's own "Add data" both come here.
     Call it inside a transaction; returns True when the account had a quota to add to (unlimited stays so)."""
     if not u['quota_gb']:
         return False
+    now = time.time() if now is None else now
+    if u['reset_day']:
+        db.advance_period(u, now)
     db.update_user(u['id'], extra_gb=extra(u) + gb)
     if u['disabled_reason'] == 'quota' or u['throttled']:
         # Switch it back on (or back to full speed) only if the new quota really covers what was used;
         # otherwise the next enforce pass would pause it again and tell the owner a second time.
         fresh = db.user(u['id'])
-        now = time.time()
         quota = effective_quota(fresh, None, now)
         expired = bool(fresh['expire_at']) and fresh['expire_at'] <= now
         if not expired and fresh['used_up'] + fresh['used_down'] < quota * (1 << 30):

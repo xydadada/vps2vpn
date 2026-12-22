@@ -1,6 +1,7 @@
 """SQLite storage: settings, users, sessions, daily traffic, invite codes, quota requests and events."""
 import contextlib
 import copy
+import datetime as dt
 import hashlib
 import json
 import math
@@ -10,7 +11,7 @@ import sqlite3
 import threading
 import time
 
-from . import paths, secure
+from . import paths, prefs, secure
 
 _lock = threading.RLock()
 _conn = None
@@ -43,6 +44,9 @@ CREATE TABLE IF NOT EXISTS traffic (
     day TEXT NOT NULL, user_id INTEGER NOT NULL, up INTEGER NOT NULL DEFAULT 0, down INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, user_id));
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS admin_receipts (
+    request_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL, expires INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_admin_receipts_expires ON admin_receipts(expires);
 CREATE TABLE IF NOT EXISTS alerts_sent (key TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS member_sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS invites (
@@ -628,15 +632,21 @@ def local_day(now=None):
     return clock.strftime('%Y-%m-%d', time.time() if now is None else now)
 
 
-def user_traffic(uid, days=30):
-    since = local_day(time.time() - days * 86400)
-    return [dict(r) for r in q('SELECT day, up, down FROM traffic WHERE user_id=? AND day>=? ORDER BY day', (uid, since))]
+def _traffic_window(days, today=None):
+    """Inclusive calendar dates in the panel time zone, even across a daylight-saving change."""
+    end = dt.date.fromisoformat(today or local_day())
+    return (end - dt.timedelta(days=days - 1)).isoformat(), end.isoformat()
+
+
+def user_traffic(uid, days=30, *, today=None):
+    return [dict(r) for r in q('SELECT day, up, down FROM traffic WHERE user_id=? AND day BETWEEN ? AND ? '
+                               'ORDER BY day', (uid, *_traffic_window(days, today)))]
 
 
 def traffic_by_user(days=30):
-    since = local_day(time.time() - days * 86400)
     return {r['user_id']: (r['up'], r['down']) for r in
-            q('SELECT user_id, SUM(up) up, SUM(down) down FROM traffic WHERE day>=? GROUP BY user_id', (since,))}
+            q('SELECT user_id, SUM(up) up, SUM(down) down FROM traffic WHERE day BETWEEN ? AND ? '
+               'GROUP BY user_id', _traffic_window(days))}
 
 
 def update_user(uid, **kv):
@@ -743,26 +753,19 @@ def delete_user(uid):
         if parent and c.execute('SELECT 1 FROM users WHERE id=?', (parent,)).fetchone():
             rem = max(0.0, float(row['invite_deduct'] or 0))
             now = time.time()
-            children = c.execute('SELECT id, invite_deduct, expire_at, enabled, disabled_reason FROM users '
+            from . import members        # members imports db
+            children = c.execute('SELECT id, invited_by, invite_deduct, expire_at, enabled, disabled_reason FROM users '
                                  'WHERE invited_by=? ORDER BY id', (uid,)).fetchall()
-
-            def charged(ch):
-                # As members.deducting: what is left to hand on goes first to accounts that still count,
-                # or an expired one would take it and leave a live one charged to nobody.
-                live = not (ch['expire_at'] and ch['expire_at'] <= now)
-                return live and (bool(ch['enabled']) or ch['disabled_reason'] in ('quota', 'devices'))
+            shares = members.reparent_shares(uid, [dict(ch) for ch in children], rem, now)
             moved = []
-            for ch in sorted(children, key=lambda ch: not charged(ch)):
-                ded = min(max(0.0, float(ch['invite_deduct'] or 0)), rem)
-                rem = max(0.0, rem - ded)
+            for cid, ded in shares.items():
                 if ded > 0:
-                    c.execute('UPDATE users SET invited_by=?, invite_deduct=? WHERE id=?', (parent, ded, ch['id']))
-                    moved.append(ch['id'])
+                    c.execute('UPDATE users SET invited_by=?, invite_deduct=? WHERE id=?', (parent, ded, cid))
+                    moved.append(cid)
                 else:
-                    c.execute('UPDATE users SET invited_by=0, invite_deduct=0 WHERE id=?', (ch['id'],))
+                    c.execute('UPDATE users SET invited_by=0, invite_deduct=0 WHERE id=?', (cid,))
             if moved:
                 # now carved from `parent`: they share its lifetime and reset schedule (#308)
-                from . import members        # members imports db
                 inviter = user(parent)
                 for cid in moved:
                     members.inherit_lifetime(cid, inviter)
@@ -795,14 +798,28 @@ def delete_user(uid):
 MAX_SQLITE_INT = (1 << 63) - 1
 
 
+def advance_period(u, now, cache=None):
+    """Bring a local account and its in-transaction snapshot up to date. True if its counters were reset."""
+    from . import clock
+    if u['remote_id']:  # managed counters must stay cumulative for the main server
+        return False
+    action, period = clock.reset_action(u, now, _cache=cache)
+    if not action:
+        return False
+    changes = {'last_reset': period}
+    if action == 'reset':
+        changes.update(used_up=0, used_down=0, extra_gb=0)
+    update_user(u['id'], **changes)
+    u.update(changes)
+    return action == 'reset'
+
+
 def add_traffic(uid, up, down, now=None):
     add_traffic_many([(uid, up, down)], now)
 
 
 def add_traffic_many(deltas, now=None):
     """Bill non-negative byte deltas atomically without overflowing SQLite INTEGER."""
-    ts = now or time.time()
-    day = local_day(ts)
     deltas = list(deltas)
     if not deltas:
         return
@@ -811,10 +828,20 @@ def add_traffic_many(deltas, now=None):
            for _, up, down in deltas):
         raise ValueError('invalid traffic delta')
     with transaction() as c:
-        # A user may have been deleted while core counters were being read.
-        # Ignore their stale deltas rather than losing other users' usage.
-        deltas = [(uid, up, down) for uid, up, down in deltas
-                  if c.execute('SELECT 1 FROM users WHERE id=?', (uid,)).fetchone()]
+        ts = time.time() if now is None else now
+        day = local_day(ts)
+        # Collection can precede enforcement after midnight. Roll over before the first credit, using
+        # the same instant as the daily history. Ignore users deleted while counters were being read.
+        existing, cache = set(), {}
+        ids = list(dict.fromkeys(d[0] for d in deltas))
+        for n in range(0, len(ids), 500):  # stay under SQLite's bind parameter limit
+            part = ids[n:n + 500]
+            query = 'SELECT id, reset_day, last_reset, created_at, remote_id FROM users WHERE id IN (%s)'
+            for row in c.execute(query % ','.join('?' * len(part)), part).fetchall():
+                existing.add(row['id'])
+                if row['reset_day']:
+                    advance_period(dict(row), ts, cache)
+        deltas = [d for d in deltas if d[0] in existing]
         if not deltas:
             return
         # SQLite promotes overflowing INTEGER addition to REAL. The bounded
@@ -838,10 +865,9 @@ def add_traffic_many(deltas, now=None):
             raise OverflowError('daily traffic exceeds SQLite INTEGER range')
 
 
-def traffic_days(days=30):
-    since = local_day(time.time() - days * 86400)
-    return [dict(r) for r in q('SELECT day, SUM(up) up, SUM(down) down FROM traffic WHERE day>=? '
-                                'GROUP BY day ORDER BY day', (since,))]
+def traffic_days(days=30, *, today=None):
+    return [dict(r) for r in q('SELECT day, SUM(up) up, SUM(down) down FROM traffic WHERE day BETWEEN ? AND ? '
+                                'GROUP BY day ORDER BY day', _traffic_window(days, today))]
 
 
 TRAFFIC_KEEP_DAYS = 800     # daily traffic rows kept; the panel's charts ask for at most 400 days
@@ -944,7 +970,7 @@ INVITE_COLS = ('id', 'code', 'kind', 'inviter', 'quota_gb', 'expire_days', 'rese
 REQUEST_COLS = ('id', 'user_id', 'add_gb', 'reason', 'status', 'answer', 'created_at', 'decided_at', 'asked_gb')
 
 
-def invites(inviter=None, now=None):
+def invites(inviter=None, now=None, *, limit=100):
     if inviter is None:
         # Every code that still works, then the latest 500 of the rest: a live code older than 500 used or
         # expired ones must stay listed, or the admin can neither see nor revoke it.
@@ -952,7 +978,7 @@ def invites(inviter=None, now=None):
         return [dict(r) for r in q(
             "SELECT * FROM invites WHERE status='unused' AND valid_until>? AND uses<max_uses "
             'UNION SELECT * FROM (SELECT * FROM invites ORDER BY id DESC LIMIT 500) ORDER BY id DESC', (now,))]
-    return [dict(r) for r in q('SELECT * FROM invites WHERE inviter=? ORDER BY id DESC LIMIT 100', (inviter,))]
+    return [dict(r) for r in q('SELECT * FROM invites WHERE inviter=? ORDER BY id DESC LIMIT ?', (inviter, limit))]
 
 
 def member_live_invites(inviter, now=None):
@@ -1023,11 +1049,12 @@ def add_request(user_id, add_gb, reason):
              (user_id, float(add_gb), reason, int(time.time())))
 
 
-def decide_request(rid, status, answer='', add_gb=None):
+def decide_request(rid, status, answer='', add_gb=None, *, now=None):
     # An approval for a different amount keeps what was asked in asked_gb, so the member can see why it differs.
+    decided_at = int(time.time() if now is None else now)
     x('UPDATE requests SET status=?, answer=?, decided_at=?%s WHERE id=?'
       % (', asked_gb=CASE WHEN add_gb<>? THEN add_gb ELSE 0 END, add_gb=?' if add_gb is not None else ''),
-      [status, answer, int(time.time())] + ([float(add_gb), float(add_gb)] if add_gb is not None else []) + [rid])
+      [status, answer, decided_at] + ([float(add_gb), float(add_gb)] if add_gb is not None else []) + [rid])
 
 
 def add_event(kind, user_id=0, detail=''):
@@ -1086,7 +1113,7 @@ _IMPORT_REAL = ('quota_gb', 'invite_deduct', 'speed_mbps', 'throttle_mbps', 'ext
 _IMPORT_TEXT = ('name', 'uuid', 'hy2_pass', 'sub_token', 'disabled_reason', 'note', 'last_reset', 'login_hash',
                 'sub_ua', 'servers', 'prefs')
 _SQLITE_MAX = (1 << 63) - 1
-PREFS_MAX = 32 << 10        # prefs.STORED_MAX: a member's routing choices (what they hold is checked when read)
+PREFS_MAX = prefs.STORED_MAX
 # Account ids go into the low 24 bits of the speed-limit mark (shaper.mark). One larger restored id would also
 # push every account created after it past that, since new ids follow the largest one.
 USER_ID_MAX = 0xffffff
@@ -1433,6 +1460,7 @@ def import_all(data):
         c.execute('DELETE FROM events')
         c.execute('DELETE FROM member_sessions')
         c.execute('DELETE FROM sessions')       # panel sign-ins of the replaced data: sign in again
+        c.execute('DELETE FROM admin_receipts')  # receipts refer to the previous account ids
         c.execute('DELETE FROM alerts_sent')    # keys name the old install's users/servers: stale after a restore
         c.execute('DELETE FROM invites')
         c.execute('DELETE FROM requests')

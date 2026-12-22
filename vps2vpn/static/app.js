@@ -14,13 +14,13 @@ const T = {
     nav_main: '运营', nav_infra: '服务器', nav_home: '总览', nav_users: '用户', nav_settings: '协议与设置', nav_system: '体检与维护',
     k_home: '管理面板', k_users: '管理面板', k_settings: '管理面板', k_system: '管理面板',
     live: '实时吞吐', down: '下行', up_: '上行', online: '在线连接', users_n: '个用户', active_n: '正常', paused_n: '停用',
-    month: '近 30 天用户流量（计入额度）', today: '今日', avg7: '近 7 日均', server: '服务器', mem: '内存', load: '负载', uptime: '已运行',
+    month: '近 30 天额度用量', today: '今日', avg7: '近 7 日均', server: '服务器', mem: '内存', load: '负载', uptime: '已运行',
     live_chart: '实时流量', live_sub: '服务器网卡 · 3 分钟', days_chart: '每日流量', days_sub: '近 30 天，全部用户',
     services: '服务状态', running: '运行中', stopped: '未运行', off: '已关闭', unknown: '未知',
     users: '用户', add_user: '添加用户', name: '名字', quota: '流量上限 (GB，0 = 不限)', expire: '到期日（留空 = 永久）',
     reset_day: '每月几号重置流量（0 = 不重置）', passed_on: '服务器、限速和设备上限也同步给了它邀请的 {n} 个账号。', period_ends: '已保存。改了重置日：这一期用到 {d} 才重置（不会马上清零），之后每月按新的日子重置。', note: '备注', save: '保存', cancel: '取消', del: '删除',
     used: '已用', unlimited: '不限', never: '永久', status: '状态', expires: '到期', last_seen: '最近使用', sub_fetched: '最近拉取订阅', sub_never: '还没有 App 拉取过', sub_app: '拉取订阅的 App',
-    enabled: '正常', r_quota: '流量用完', r_expired: '已到期', r_manual: '手动停用', r_remote: '主服务器停用', search: '搜索名字或备注',
+    enabled: '正常', r_quota: '流量用完', r_expired: '已到期', r_manual: '手动停用', r_remote: '主服务器停用', search: '搜索名字或备注', sort_users: '用户排序', usage_quota: '已用 / 额度',
     share: '订阅', share_tip: '把链接或二维码发给用户：手机扫码，或在 App 里「从 URL 导入」。',
     copy: '复制订阅链接', open_page: '打开导入页面', open_app: '在 vps2vpn 客户端中打开', rotate: '更换订阅链接', reset: '清零流量',
     confirm_del: '删除后该用户的链接立即失效，不能恢复。', confirm_rotate: '旧链接会立刻失效，需要把新链接重新发给该用户。',
@@ -44,7 +44,7 @@ const T = {
     domain: '域名（可选）', email: '邮箱（可选，证书快过期时提醒）', cert_now: '立即申请证书',
     cert_ok: '受信任证书', cert_self_s: '自签名证书', cert_self_tip: '代理连接仍然加密，但浏览器会提示不安全，订阅链接也会改用 HTTP：链接和其中的账号信息可能在传输途中被读取或篡改。建议放行 TCP 80，申请受信任证书。',
     cert_st_ok: '上次申请证书成功。', cert_st_failed: '上次申请证书失败。最常见的原因是云服务商的防火墙没有放行 TCP 80。点击查看原因。',
-    saved: '已保存，生效中…', change_pw: '修改管理员密码', old_pw: '当前密码', new_pw: '新密码',
+    unsaved: '有修改未保存', quick_saved: '已保存', saved: '已保存，生效中…', change_pw: '修改管理员密码', old_pw: '当前密码', new_pw: '新密码',
     backup: '备份与恢复', backup_tip: '每天自动备份一次（保留 14 天）。更换服务器时下载备份，在新服务器上恢复即可。',
     download_backup: '下载备份', restore: '从备份恢复', restore_ok: '已恢复', confirm_restore: '恢复会覆盖当前所有用户、邀请码和设置。', retry: '重试',
     ports: '防火墙端口', ports_tip: '需要在云服务商的防火墙 / 安全组里放行这些端口（服务器自己的防火墙已自动放行）。',
@@ -94,12 +94,12 @@ const T = {
     online_now: '在线', devices: '个设备', shared_out: '分给邀请的人', extra_now: '本期临时加量（下次重置或手动清零时取消）', extra_gone: '本期临时加量也会一起取消。', invited_by: '邀请人', eff_quota: '实际可用额度', plan: '套餐', history: '每日用量', history_sub: '近 30 天',
     member_login: '会员中心登录', member_login_tip: '设置密码后，该用户可以用用户名和密码登录会员中心（查看用量、申请流量、邀请朋友）。不设密码也能通过订阅链接看到同样的页面。',
     login_on: '已设置密码', login_off: '未设置密码', set_pw: '设置 / 重置密码', clear_pw: '取消密码登录', pw_cleared: '已取消', pw_ph: '新密码（至少 8 位）', pw_first: '先在左边输入新密码（至少 8 位），再点击「设置 / 重置密码」',
-    requests: '流量申请', req_none: '没有待处理的申请。', approve: '批准', reject: '拒绝', approve_gb: '批准增加多少 GB', approve_tip: '留空 = 按申请的数量批准。只加到本期：下次重置日（或手动清零流量时）自动取消；没设重置日的账号会一直保留到手动清零。想长期提高，请在用户编辑里改「流量上限」。', answer: '回复（可选）', asked: '（申请了 {n} GB）',
+    requests: '流量申请', req_none: '没有待处理的申请。', request_reason: '申请理由', approve: '批准', reject: '拒绝', approve_gb: '本期增加的流量（GB）', approve_tip: '留空 = 按申请的数量批准。增加的流量在下次重置或手动清零时失效。没有重置日的账号会保留到手动清零。', answer: '回复（可选）', asked: '（申请了 {n} GB）',
     pending: '待处理', approved: '已批准', rejected: '已拒绝',
     invites: '邀请码', inv_tip: '管理员邀请码：自定义额度和有效期，不占用任何人的流量。会员也可以在会员中心用自己的额度生成邀请码。',
     inv_make: '生成邀请码', inv_quota: '每个账号的流量 (GB，0 = 不限)', inv_life: '账号有效期（天，0 = 永久）', inv_uses: '可使用次数', inv_valid: '邀请码几天内有效', inv_reset: '每月几号重置（0 = 不重置）',
     inv_none: '还没有邀请码。', inv_by: '生成者', inv_admin: '管理员', revoke: '撤销', copy_code: '复制邀请码', copy_link: '复制注册链接',
-    st_unused: '可用', st_used: '已用完', st_revoked: '已撤销', st_expired: '已过期', used_by: '注册了',
+    st_unused: '可用', st_used: '已用完', st_revoked: '已撤销', st_expired: '已过期', st_void: '暂不可用', used_by: '注册了',
     member_centre: '会员中心', member_url: '会员中心地址（发给会员，或附在邀请码后面）', member_enabled: '开启会员中心', member_invites: '允许会员用自己的额度邀请朋友', member_requests: '允许会员申请增加流量', member_routing: '允许会员自己设置分流：「分流」里除 BT 以外的开关，和自己的直连 / 走代理 / 屏蔽列表（每类最多 100 条，只影响他自己的订阅；禁止 BT 和你的屏蔽列表他改不了）', own_routing: '分流', own_routing_on: '会员自己改过', member_notice: '给会员的公告（显示在会员中心顶部，留空则不显示）', save_notice: '保存公告',
     servers: '已加入的服务器', servers_tip: '只有一台服务器时，不需要设置这一页。有第二台（例如新加坡 + 美国）时：在另一台的面板复制它的「加入码」，粘贴到下面，点击「添加服务器」。之后每个人的订阅里会同时包含两台服务器的节点，流量计入同一个额度，用户只在这台服务器上管理。',
     join_code: '本机加入码', join_tip: '只在反过来、要让这台服务器被另一台管理时使用：把这串字符复制到另一台面板的「多服务器」页面。它相当于这台服务器的钥匙，请勿发给他人。', reset_key: '更换加入码',
@@ -119,6 +119,7 @@ const T = {
     client_feedback: '允许会员发反馈（vps2vpn 客户端带诊断和日志；会员中心网页只能写文字）',
     fb: '用户反馈', fb_tip: '会员在 vps2vpn 客户端里点击「反馈」，或在会员中心写几句话，就会出现在这里。日志和 IP 地址在发送前和保存前都已打码。保留 30 天，不进入备份。',
     fb_none: '还没有反馈。', fb_open: '待处理', fb_done: '已处理', fb_view: '详情', fb_hide: '收起', fb_answer: '回复并标为已处理', fb_answer_ph: '回复会员（会显示在该用户的客户端和会员中心里，最多 500 字）',
+    fb_resume: '继续回复', fb_kept: '已回复。新输入的内容还没发送，选择「继续回复」可查看。',
     fb_mark: '标为已处理', fb_reopen: '改回待处理', fb_del: '删除', fb_del_q: '删除这条反馈？', fb_diag: '诊断结果', fb_log: '日志', fb_copy: '复制日志', fb_replied: '已回复：',
     client_found: (v, p) => `服务器上找到安装包：版本 ${v}（${p}），只有订阅链接有效的人能下载。`, client_none: d => `服务器上还没有安装包。放进 ${d} 即可。`, client_unsigned: n => `缺少签名文件：${n}。App 只装带签名的安装包，请把 GitHub 发布页上同名的 .sig 文件一起放进来。`,
     renew: '服务器到期提醒', renew_at: '这台 VPS 哪天到期（续费日）', renew_note: '在哪里续费（例如 AWS Lightsail）',
@@ -158,10 +159,16 @@ const T = {
     c_direct: '直连（不走代理）', c_proxy: '走代理', c_block: '屏蔽（拒绝连接）', ip_limit_pause: '设备超过上限时暂停 10 分钟（关掉则只提醒）',
     tg_bot: '接受机器人命令', tg_backup: '每天把备份发到 Telegram', tg_cmds: '在 Telegram 里给机器人发：/status 服务器状态 · /users 每人用量 · /user 名字 · /doctor 体检 · /fix 自动修复 · /upgrade 升级 · /ai AI 可用性 · /expiring 快到期或流量快用完的人 · /backup 立即要一份备份。只回复你自己的聊天。',
     sys24: '服务器负载', sys24_sub: 'CPU、内存 · 24 小时', net24: '服务器网络', net24_sub: '24 小时 · 每分钟一个点', cpu: 'CPU', no_hist: '每分钟记录一次，稍后再来看。', dev_events: '设备超限记录',
+    q_bulk_reset: n => `清零这 ${n} 个用户的本期流量？`, confirm_bulk_reset: '本期用量会归零，临时加量也会取消。因流量用完而暂停的用户可能恢复使用。',
+    selection_changed: '用户列表已变化，请核对勾选的用户后重试。',
+    users_refresh_failed: '用户列表刷新失败。请刷新页面查看结果，不要重复提交。',
     q_reset: '清零本期流量？', q_rotate: '更换订阅链接？', q_del: n => `删除「${n}」？`, q_bulk_del: n => `删除这 ${n} 个用户？`, q_bulk_rotate: n => `更换这 ${n} 个用户的订阅链接？`,
     q_bulk_extend: n => `给 ${n} 个用户延期`, q_bulk_addgb: n => `提高 ${n} 个用户的流量上限`, q_bulk_addextra: n => `给 ${n} 个用户本期加流量`,
     b_addextra: '本期加流量', add_extra_q: '这一期多给多少 GB（到下次重置日自动取消，不改套餐；不限量的用户不受影响）', add_extra_one: '这一期多给多少 GB（到下次重置日自动取消，不改套餐）', add_extra_nr: '多给多少 GB（这个用户不按月重置，会一直保留到手动清零流量；不改套餐）',
     q_add_extra: n => `给 ${n} 本期加流量`, q_extend: n => `给 ${n} 延期`, extend_one: '往后延多少天（已经过期的从今天算起）', extended: '已延期', added: '已加上',
+    bulk_result: (changed, skipped) => `已更新 ${changed} 个用户，跳过 ${skipped} 个`,
+    skip_unlimited: '当前套餐不限量，未增加流量。', skip_no_expiry: '当前没有到期日，未延期。',
+    skip_unavailable: '此用户已删除或由主服务器管理，未修改。', skip_unchanged: '未生效，请检查输入的数值。',
     req_from: '有一条流量申请：', req_open: '待处理',
     local_accts: '这台服务器由主服务器「{m}」管理，但还有 {n} 个本机自己的账号（{names}）。它们照样能连，可主服务器看不到它们，流量也不计入主服务器。用户请在主服务器上添加。',
     local_del: '删除本机账号', q_local_del: n => `删除 ${n} 个本机账号？`, local_del_tip: '只删除这台服务器自己的账号，从主服务器同步来的不受影响。用这些账号订阅链接的设备会马上断开。',
@@ -169,6 +176,9 @@ const T = {
     q_remove: n => `移除「${n}」？`, q_forget: n => `不再等待「${n}」？`, q_reset_key: '更换加入码？', q_restore: '从备份恢复？',
     q_restart: '重启代理服务？', restart_tip: '使用中的连接会断开几秒，之后自动重新连接。', restart_ok: '重启',
     clear_filter: '清除筛选', reveal: '显示', hide_secret: '隐藏',
+    quick_tip: '以下开关更改后立即保存。', manual_tip: '修改下方内容后，请点击「保存」。',
+    kept_edits: '已保存之前的设置。新修改的内容还没有保存。', target_kept: '检测已完成，保留了你刚输入的地址。',
+    refresh_kept: '已刷新数据，保留了编辑中的设置。',
     gh_repo: 'GitHub 项目主页', gh_server: '服务端', gh_client: '客户端',
     top_now: '在线排行 · Top 5', top_now_sub: '按当前实时速率排行', no_active_now: '当前暂无在线用户', dev_n: n => `${n} 台设备`,
     brand_sub: '自建 VPN', console: '管理面板', live_pill: '实时'
@@ -186,13 +196,13 @@ const T = {
     nav_main: 'Operate', nav_infra: 'Server', nav_home: 'Overview', nav_users: 'Users', nav_settings: 'Protocols & settings', nav_system: 'Health & upkeep',
     k_home: 'OVERVIEW', k_users: 'USERS', k_settings: 'SETTINGS', k_system: 'SYSTEM',
     live: 'Live throughput', down: 'down', up_: 'up', online: 'Online', users_n: 'users', users_n_1: 'user', active_n: 'active', paused_n: 'paused',
-    month: 'User traffic, 30 days (as billed)', today: 'Today', avg7: '7-day avg', server: 'Server', mem: 'Memory', load: 'Load', uptime: 'Uptime',
+    month: '30-day quota use', today: 'Today', avg7: '7-day avg', server: 'Server', mem: 'Memory', load: 'Load', uptime: 'Uptime',
     live_chart: 'Live traffic', live_sub: 'Server network · 3 minutes', days_chart: 'Daily traffic', days_sub: 'Last 30 days, all users',
     services: 'Services', running: 'running', stopped: 'stopped', off: 'off', unknown: 'unknown',
     users: 'Users', add_user: 'Add user', name: 'Name', quota: 'Quota (GB, 0 = unlimited)', expire: 'Expires (empty = never)',
     reset_day: 'Monthly reset day (0 = never)', passed_on: 'Servers, speed and device limits were also passed on to the accounts it invited ({n}).', period_ends: 'Saved. The reset day changed: this period runs until the reset on {d} (nothing is wiped now), then monthly on the new day.', note: 'Note', save: 'Save', cancel: 'Cancel', del: 'Delete',
     used: 'Used', unlimited: 'unlimited', never: 'never', status: 'Status', expires: 'Expires', last_seen: 'Last seen', sub_fetched: 'Subscription last fetched', sub_never: 'Not fetched by an app yet', sub_app: 'App that fetched it',
-    enabled: 'active', r_quota: 'quota used', r_expired: 'expired', r_manual: 'paused', r_remote: 'paused by main server', search: 'Search name or note',
+    enabled: 'active', r_quota: 'quota used', r_expired: 'expired', r_manual: 'paused', r_remote: 'paused by main server', search: 'Name or note', sort_users: 'Sort users', usage_quota: 'Used / quota',
     share: 'Subscription', share_tip: 'Send this link or QR code to the user. Scan it, or use "Import from URL" in the app.',
     copy: 'Copy link', open_page: 'Open import page', open_app: 'Open in the vps2vpn app', rotate: 'New subscription link', reset: 'Reset usage',
     confirm_del: 'Their link stops working immediately. This cannot be undone.', confirm_rotate: 'The old link stops working immediately; send them the new one.',
@@ -216,7 +226,7 @@ const T = {
     domain: 'Domain (optional)', email: 'E-mail (optional, expiry notices)', cert_now: 'Get certificate now',
     cert_ok: 'Trusted certificate', cert_self_s: 'Self-signed', cert_self_tip: 'Proxy connections stay encrypted, but browsers show a warning and subscription links use plain HTTP, so a link and the account details in it can be read or changed on the way. Open TCP 80 and get a trusted certificate.',
     cert_st_ok: 'The last certificate request worked.', cert_st_failed: 'The last certificate request failed, most often because TCP 80 is closed in the provider firewall. Click for the reason.',
-    saved: 'Saved, applying…', change_pw: 'Change admin password', old_pw: 'Current password', new_pw: 'New password',
+    unsaved: 'Unsaved changes', quick_saved: 'Saved', saved: 'Saved, applying…', change_pw: 'Change admin password', old_pw: 'Current password', new_pw: 'New password',
     backup: 'Backup & restore', backup_tip: 'A backup is made every day (14 kept). To move servers, download one here and restore it on the new server.',
     download_backup: 'Download backup', restore: 'Restore from backup', restore_ok: 'Restored', confirm_restore: 'Restoring replaces all current users, invite codes and settings.', retry: 'Retry',
     ports: 'Firewall ports', ports_tip: 'Open these in your cloud provider\'s firewall / security group (the server\'s own firewall is already open).',
@@ -266,12 +276,12 @@ const T = {
     online_now: 'online', devices: 'devices', devices_1: 'device', shared_out: 'Shared with invitees', extra_now: 'Top-up this period (ends at the next reset or manual reset)', extra_gone: 'The top-up for this period ends too.', invited_by: 'Invited by', eff_quota: 'Effective quota', plan: 'plan', history: 'Daily usage', history_sub: 'last 30 days',
     member_login: 'Member center sign-in', member_login_tip: 'With a password this user can sign in to the member center by name (usage, asking for more, inviting friends). Without one, their subscription link shows the same page.',
     login_on: 'password set', login_off: 'no password', set_pw: 'Set / reset password', clear_pw: 'Remove password sign-in', pw_cleared: 'Removed', pw_ph: 'New password (8+ characters)', pw_first: 'Type the new password first (8+ characters), then click "Set / reset password"',
-    requests: 'Quota requests', req_none: 'No pending requests.', approve: 'Approve', reject: 'Decline', approve_gb: 'GB to add', approve_tip: 'Leave it empty to approve what was asked. For the current period only: it ends at the next reset day or a manual traffic reset (accounts without a reset day keep it until a manual reset). To raise the plan for good, change the quota under Edit.', answer: 'Reply (optional)', asked: ' (asked for {n} GB)',
+    requests: 'Quota requests', req_none: 'No pending requests.', request_reason: 'Reason', approve: 'Approve', reject: 'Decline', approve_gb: 'GB to add this period', approve_tip: 'Clear the field to approve the requested amount. Extra data expires at the next automatic or manual reset. Without a reset day it lasts until a manual reset.', answer: 'Reply (optional)', asked: ' (asked for {n} GB)',
     pending: 'pending', approved: 'approved', rejected: 'declined',
     invites: 'Invite codes', inv_tip: 'Admin codes: any quota and lifetime, nobody is charged. Members can also make codes from their own quota in the member center.',
     inv_make: 'Create code', inv_quota: 'Quota per account (GB, 0 = unlimited)', inv_life: 'Account lifetime (days, 0 = forever)', inv_uses: 'Uses', inv_valid: 'Code valid for (days)', inv_reset: 'Monthly reset day (0 = never)',
     inv_none: 'No invite codes yet.', inv_by: 'By', inv_admin: 'admin', revoke: 'Revoke', copy_code: 'Copy code', copy_link: 'Copy sign-up link',
-    st_unused: 'usable', st_used: 'used up', st_revoked: 'revoked', st_expired: 'expired', used_by: 'registered',
+    st_unused: 'usable', st_used: 'used up', st_revoked: 'revoked', st_expired: 'expired', st_void: 'Unavailable', used_by: 'registered',
     member_centre: 'Member center', member_url: 'Member center address (send it to members or with an invite code)', member_enabled: 'Member center on', member_invites: 'Members may invite friends from their own quota', member_requests: 'Members may ask for more quota', member_routing: 'Members may set their own routing: the Routing switches except BitTorrent, and their own direct / proxy / block lists (up to 100 each, only their own subscription; your BitTorrent block and block list still apply)', own_routing: 'Routing', own_routing_on: 'changed by the member', member_notice: 'Notice for members (shown at the top of the member center; empty = none)', save_notice: 'Save notice',
     servers: 'Joined servers', servers_tip: 'Only one server? You can ignore this page. With a second one (say Singapore + US): copy the other server\'s join code from its panel, paste it below and click "Add server". Every subscription then lists both servers, traffic counts against the same quota, and users are managed here only.',
     join_code: 'Join code of this server', join_tip: 'Only for the other way round, when another server should manage this one: paste this code into that server\'s Servers page. It is a key to this server: keep it private.', reset_key: 'New join code',
@@ -290,7 +300,8 @@ const T = {
     dv_none: 'No devices registered yet.', dv_revoke: 'Remove', dv_unrevoke: 'Restore', dv_revoked: 'removed', dv_seen: 'last seen',
     client_feedback: 'Members may send feedback (the vps2vpn app adds its diagnosis and log; the member center sends text only)',
     fb: 'Feedback', fb_tip: 'What members send with "Feedback" in the vps2vpn app, or write in the member center. Logs and IP addresses are redacted before sending and again before they are stored. Kept 30 days, not in backups.',
-    fb_none: 'No feedback yet.', fb_open: 'open', fb_done: 'done', fb_view: 'Details', fb_hide: 'Hide', fb_answer: 'Reply and mark done', fb_answer_ph: 'Reply to the member (shown in their app and in the member center; up to 500 characters)',
+    fb_none: 'No feedback yet.', fb_open: 'open', fb_done: 'done', fb_view: 'Details', fb_hide: 'Hide', fb_answer: 'Reply and mark done', fb_answer_ph: 'Reply to the member (shown in their app and in the member center, up to 500 characters)',
+    fb_resume: 'Resume reply', fb_kept: 'Reply sent. Choose “Resume reply” to see your unsent edits.',
     fb_mark: 'Mark done', fb_reopen: 'Reopen', fb_del: 'Delete', fb_del_q: 'Delete this feedback?', fb_diag: 'Diagnosis', fb_log: 'Log', fb_copy: 'Copy log', fb_replied: 'Replied: ',
     client_found: (v, p) => `Installers found on the server: version ${v} (${p}); only people with a valid subscription link can download them.`, client_none: d => `No installers on the server yet. Put them in ${d}.`, client_unsigned: n => `Signature missing: ${n}. The app only installs signed installers; put the matching .sig file from the GitHub release next to it.`,
     renew: 'Renewal reminder', renew_at: 'Date this VPS must be renewed', renew_note: 'Where to renew (e.g. AWS Lightsail)',
@@ -330,10 +341,16 @@ const T = {
     c_direct: 'Direct (no proxy)', c_proxy: 'Through the proxy', c_block: 'Block', ip_limit_pause: 'Pause for 10 minutes when over the device limit (off = warn only)',
     tg_bot: 'Answer bot commands', tg_backup: 'Send the daily backup to Telegram', tg_cmds: 'Send your bot: /status server status · /users usage per person · /user NAME · /doctor health check · /fix repair · /upgrade upgrade · /ai AI availability · /expiring who ends or runs out soon · /backup a backup now. Only your own chat is answered.',
     sys24: 'Server load', sys24_sub: 'CPU, memory · 24 hours', net24: 'Server network', net24_sub: '24 hours · one point a minute', cpu: 'CPU', no_hist: 'Recorded once a minute; check back soon.', dev_events: 'Device limit events',
+    q_bulk_reset: n => `Reset usage for ${n} ${n === 1 ? 'user' : 'users'}?`, confirm_bulk_reset: 'This clears usage and removes any top-ups for this period. Users paused for running out of data may be enabled again.',
+    selection_changed: 'The list changed. Check the selected users and try again.',
+    users_refresh_failed: 'Could not update the user list. Refresh the page to see the result. Do not submit again.',
     q_reset: 'Reset usage?', q_rotate: 'Change the subscription link?', q_del: n => `Delete “${n}”?`, q_bulk_del: n => `Delete ${n} ${n === 1 ? 'user' : 'users'}?`, q_bulk_rotate: n => `Change the links of ${n} ${n === 1 ? 'user' : 'users'}?`,
     q_bulk_extend: n => `Extend ${n} ${n === 1 ? 'user' : 'users'}`, q_bulk_addgb: n => `Raise the quota of ${n} ${n === 1 ? 'user' : 'users'}`, q_bulk_addextra: n => `Add data for this period to ${n} ${n === 1 ? 'user' : 'users'}`,
     b_addextra: 'Add data', add_extra_q: 'GB to add for this period only (it ends at the next reset day; the plan is unchanged; unlimited users are unchanged)', add_extra_one: 'GB to add for this period only (it ends at the next reset day; the plan is unchanged)', add_extra_nr: 'GB to add (this user has no reset day, so it stays until a manual usage reset; the plan is unchanged)',
     q_add_extra: n => `Add data for ${n}`, q_extend: n => `Extend ${n}`, extend_one: 'Days to add (an expired account counts from today)', extended: 'Extended', added: 'Added',
+    bulk_result: (changed, skipped) => `Updated ${changed} ${changed === 1 ? 'user' : 'users'}, skipped ${skipped}`,
+    skip_unlimited: 'This plan is unlimited. No data was added.', skip_no_expiry: 'There is no expiry date to extend.',
+    skip_unavailable: 'This user was deleted or is managed by the main server. Nothing changed.', skip_unchanged: 'Nothing changed. Check the amount entered.',
     req_from: 'Asks for more data: ', req_open: 'Pending',
     local_accts: 'This server is managed by the main server "{m}", but {n} accounts of its own are still here ({names}). They keep working, yet the main server neither sees nor bills them. Add users on the main server.',
     local_del: 'Delete local accounts', q_local_del: n => `Delete ${n} local ${n === 1 ? 'account' : 'accounts'}?`, local_del_tip: 'Only this server\'s own accounts are deleted; the ones synced from the main server are not touched. Devices using their links disconnect at once.',
@@ -341,6 +358,9 @@ const T = {
     q_remove: n => `Remove “${n}”?`, q_forget: n => `Stop waiting for “${n}”?`, q_reset_key: 'Change the join code?', q_restore: 'Restore from backup?',
     q_restart: 'Restart proxy services?', restart_tip: 'Connections in use drop for a few seconds, then reconnect by themselves.', restart_ok: 'Restart',
     clear_filter: 'Clear filters', reveal: 'Show', hide_secret: 'Hide',
+    quick_tip: 'These switches save automatically.', manual_tip: 'Click "Save" to apply changes to the fields below.',
+    kept_edits: 'Saved. New edits are still unsaved.', target_kept: 'Check finished. Your new address was kept.',
+    refresh_kept: 'Data refreshed. Your settings edits were kept.',
     gh_repo: 'GitHub repository', gh_server: 'Server', gh_client: 'Client',
     top_now: 'Active now · Top 5', top_now_sub: 'Ranked by live speed', no_active_now: 'No one online right now', dev_n: n => n === 1 ? '1 device' : `${n} devices`,
     brand_sub: 'Self-hosted VPN', console: 'Admin console', live_pill: 'Live'
@@ -362,15 +382,36 @@ function setLang(l) {
 }
 async function api(path, body, opts = {}) {
   const session = S.sessionSeq;
+  // Retry the same unacknowledged grant with its original key. A confirmed grant
+  // must not prevent an intentional second grant of the same amount.
+  const grant = path === 'users-bulk' && ['add_extra', 'extend', 'add_gb'].includes(body?.action);
+  const batch = path === 'users-batch' || (path === 'users' && body !== undefined) || grant;
+  // Rechecking the same accounts can change Set iteration order. Keep both
+  // the retry key and the server's request fingerprint stable.
+  if (grant && Array.isArray(body.ids)) body = {...body, ids: [...body.ids].sort((a, b) => a - b)};
+  const payload = body === undefined ? undefined : JSON.stringify(body);
+  let pending, key;
+  if (batch) {
+    pending = S.batchRetries ??= new Map();
+    const now = Date.now();
+    for (const [data, item] of pending) if (item.session !== session || item.until <= now) pending.delete(data);
+    if (!pending.has(payload)) {
+      const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+      pending.set(payload, {key: id, session, until: now + 30 * 60000});
+    }
+    key = pending.get(payload).key;
+  }
   let r;
   try {
     r = await fetch('api/' + path, body === undefined ? {credentials: 'same-origin', cache: 'no-store'} : {
       method: 'POST', credentials: 'same-origin', cache: 'no-store',
-      headers: Object.assign({'Content-Type': 'application/json', 'X-V2V': '1'}, opts.headers || {}), body: JSON.stringify(body)});
+      headers: Object.assign({'Content-Type': 'application/json', 'X-V2V': '1'}, opts.headers || {}, key ? {'X-V2V-Request': key} : {}), body: payload});
   } catch (e) { throw Error(KT.net); }
   if (opts.blob && r.ok) return r.blob();
   let j = {};
-  try { j = await r.json(); } catch (e) { /* empty */ }
+  try { j = await r.json(); } catch (e) { if (batch && r.ok) throw Error(KT.net); }
+  if (batch && r.ok && !j?.ok) throw Error(KT.net);
+  if (batch && (r.ok || (r.status >= 400 && r.status < 500)) && pending.get(payload)?.key === key) pending.delete(payload);
   if (r.status === 401 && !opts.quiet) { if (session === S.sessionSeq) renderLogin(); throw Error('login'); }
   if (!r.ok) throw Error(j.error || (KT.failed + ' (' + r.status + ')'));
   return j;
@@ -509,8 +550,11 @@ async function renderSetup() {
 /* ---------------- login ---------------- */
 function renderLogin() {
   clearInterval(S.timer);
+  S.settingsEdited = null;
+  S.refreshFeedback = null;
   S.viewSeq++; S.drawerSeq++; S.refreshSeq++; S.refreshing = false;
   S.loadSeq++; S.daysSeq++; S.sysSeq++; S.sessionSeq++;
+  S.sel.clear(); S.q = ''; S.f = 'all';
   document.body.style.overflow = '';
   const u = h('input', {type: 'text', autocomplete: 'username', required: true});
   const p = h('input', {type: 'password', autocomplete: 'current-password', required: true});
@@ -555,12 +599,79 @@ function drawerCurrent(sequence) {
   const drawer = $('drawer'), session = S.sessionSeq;
   return () => drawer && drawer === $('drawer') && sequence === S.drawerSeq && session === S.sessionSeq;
 }
+function warnUserRefresh() {
+  if (S.userRefreshWarning?.isConnected) return;
+  toast(t('users_refresh_failed'), 'err');
+  S.userRefreshWarning = $('toasts')?.lastElementChild;
+}
+// A drawer renders a snapshot. Do not open one with a balance that a pending
+// write is changing, or let it act on an unconfirmed balance after a read failure.
+function userSnapshotBlocked() {
+  if (S.userSaving?.()) toast(t('syncing'));
+  else if (S.usersNeedRefresh) warnUserRefresh();
+  else return false;
+  return true;
+}
+// The server has already confirmed the write. A superseded load can resolve
+// with the old state, so only a full snapshot from this read or later counts.
+async function reloadSavedUsers(current) {
+  const read = load(), seq = S.loadSeq;
+  try { await read; if (seq === S.loadSeq) return true; }
+  catch (e) { /* A newer load may already have applied the balance. */ }
+  if (S.fullSeq >= seq) return true;
+  if (current()) {
+    S.usersNeedRefresh = true;
+    warnUserRefresh();
+  }
+  return false;
+}
+// A confirmed account write belongs to the login, even if Back closed the
+// drawer or the admin left Users. Keep the lock through the balance refresh.
+async function saveUserChange(send, receipt) {
+  if (userSnapshotBlocked()) return;
+  const session = S.sessionSeq, view = $('view');
+  const active = () => session === S.sessionSeq && view === $('view');
+  S.userSaving = active;
+  try {
+    let r;
+    try { r = await send(); } catch (e) { if (active()) err(e); return; }
+    if (!active()) return;
+    S.userRevision = (S.userRevision || 0) + 1;
+    receipt(r);
+    const loaded = await reloadSavedUsers(active);
+    if (active()) return {r, loaded, active};
+  } finally { if (S.userSaving === active) S.userSaving = null; }
+}
+async function saveDrawerChange(current, button, send, receipt, after) {
+  if (!current() || button?.disabled) return;
+  if (button) button.disabled = true;
+  const result = await saveUserChange(send, receipt);
+  if (!result) { if (button && current()) button.disabled = false; return; }
+  if (!result.active()) return;
+  // Never close a newer drawer, change its selection or open the previous account.
+  if (current()) {
+    closeDrawer();
+    if (result.loaded && after) after(result.r);
+  }
+  if (result.loaded && S.view === 'users') drawUsers();
+}
 // Logo: picked, checked and saved on its own (it is not part of the form or the 5 s state poll)
 function logoField() {
+  const current = pageCurrent('settings'), session = S.sessionSeq;
   const file = h('input', {type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', hidden: true});
   const save = async logo => {
-    try { await api('settings', {brand_logo: logo}); S.brand.logo = logo; toast(t('saved')); renderShell(); }
-    catch (e) { err(e); }
+    if (!current() || file.disabled) return;
+    file.disabled = true;
+    try {
+      const result = await api('settings', {brand_logo: logo});
+      if (session !== S.sessionSeq) return;
+      if (result?.ok !== true) throw Error(KT.failed);
+      S.brand.logo = logo;
+      document.querySelector('.brand .seal')?.replaceWith(seal());
+      document.querySelector('.logo-field')?.replaceWith(logoField());
+      if (current()) toast(t('saved'));
+    } catch (e) { if (current()) err(e); }
+    finally { file.disabled = false; }
   };
   file.onchange = () => {
     const f = file.files && file.files[0];
@@ -571,10 +682,16 @@ function logoField() {
     r.onload = () => save(String(r.result));
     r.readAsDataURL(f);
   };
-  return h('div', {class: 'field'}, h('span', null, t('logo')),
+  return h('div', {class: 'field logo-field'}, h('span', null, t('logo')),
     h('div', {class: 'logo-row'}, seal(), h('button', {class: 'btn sm', type: 'button', onclick: () => file.click()}, t('logo_pick')),
       S.brand.logo ? h('button', {class: 'btn sm ghost', type: 'button', onclick: () => save('')}, t('logo_reset')) : null, file),
     h('em', null, t('logo_hint')));
+}
+function settingsNotice(text, kind = '') {
+  const note = $('settingsNotice');
+  if (!note) return;
+  note.className = 'setting-note' + (kind ? ' ' + kind : '');
+  note.textContent = text;
 }
 async function saveSettings(body, redraw) {
   const current = pageCurrent(S.view);
@@ -582,10 +699,60 @@ async function saveSettings(body, redraw) {
   try { await api('settings', body); if (!current()) return; toast(t('saved')); await load(); if (redraw && current()) redraw(); }
   catch (e) { if (current()) err(e); }
 }
+function quickSetting(key, enabled, changed, label = key) {
+  const current = pageCurrent(S.view);
+  const input = h('input', {type: 'checkbox', checked: !!enabled});
+  const note = h('span', {class: 'setting-note', role: 'status'});
+  let confirmed = !!enabled;
+  input.onchange = async () => {
+    if (!current() || input.disabled || input.checked === confirmed) return;
+    const wanted = input.checked;
+    note.textContent = '';
+    note.className = 'setting-note';
+    input.disabled = true;
+    try {
+      const result = await api('settings', {[key]: wanted});
+      if (result?.ok !== true) throw Error(KT.failed);
+      if (!current()) return;
+      confirmed = wanted;
+    } catch (e) {
+      if (!current()) return;
+      // The write may have reached the server even when its response was lost.
+      const state = await api('state').catch(() => null);
+      if (!current()) return;
+      const actual = state?.settings?.[key];
+      if (typeof actual === 'boolean') confirmed = actual;
+      if (confirmed !== wanted && e.message !== 'login') {
+        note.className = 'setting-note failed';
+        note.textContent = errText(e.message);
+      }
+    } finally {
+      input.checked = confirmed;
+      input.disabled = false;
+    }
+    if (!current()) return;
+    S.data.settings[key] = confirmed;
+    if (S.loadingSettings) S.loadingSettings.add(key);
+    if (confirmed === wanted) {
+      note.textContent = t('quick_saved');
+      if (changed) changed(confirmed);
+    }
+  };
+  return check([t(label), note], input);
+}
 async function load() {
-  const seq = ++S.loadSeq, data = await api('state');
+  const seq = ++S.loadSeq, writes = S.loadingSettings = new Set();
+  let data;
+  try { data = await api('state'); }
+  finally { if (S.loadingSettings === writes) S.loadingSettings = null; }
   if (seq !== S.loadSeq) return S.data;
+  // A poll started before a switch was saved can still carry its old value.
+  for (const key of writes) data.settings[key] = S.data.settings[key];
+  if (writes.has('member_enabled')) data.member_url = S.data.member_url;
   S.data = data; S.fullAt = Date.now(); setLang(S.data.settings.language);
+  S.fullSeq = seq; S.usersNeedRefresh = false;
+  // This warning is obsolete now. Leave unrelated errors visible.
+  S.userRefreshWarning?.remove(); S.userRefreshWarning = null;
   Clock.seen(S.data.health.time || Date.now() / 1000);
   return S.data;
 }
@@ -646,10 +813,10 @@ async function renderShell() {
   const top = h('header', {class: 'top'}, h('div', null, h('div', {class: 'kicker', id: 'viewKicker'}), h('h1', {id: 'viewTitle'})),
     h('div', {class: 'top-actions'}, h('span', {id: 'livePill', class: 'live-pill'}, t('live_pill')), h('span', {class: 'sync', id: 'syncInfo'}, t('synced')),
       topGh, mobTheme, mobLogout,
-      h('button', {class: 'btn', onclick: () => refresh(true)}, icon('refresh'), t('refresh')),
+      h('button', {class: 'btn top-refresh', 'aria-label': t('refresh'), title: t('refresh'), onclick: () => refresh(true)}, icon('refresh'), h('span', null, t('refresh'))),
       h('button', {class: 'btn primary', id: 'newBtn', onclick: () => editUser(null)}, icon('plus'), t('add_user'))));
   const tabbar = h('nav', {class: 'tabbar'}, VIEWS.map(v => h('button', {'data-view': v[0], onclick: () => go(v[0])}, icon(v[1]), t('tab_' + v[0]), badge(v[0]))));
-  const drawer = h('aside', {class: 'drawer', id: 'drawer', 'aria-hidden': 'true'});
+  const drawer = h('aside', {class: 'drawer', id: 'drawer', inert: true, 'aria-hidden': 'true', role: 'dialog', 'aria-modal': 'true'});
   const scrim = h('div', {class: 'scrim', id: 'scrim', onclick: closeDrawer});
   document.body.replaceChildren(h('div', {class: 'app'}, side, h('main', {class: 'main'}, top, h('div', {id: 'view'}))), tabbar, scrim, drawer);
   Theme.mount();
@@ -662,7 +829,7 @@ async function renderShell() {
     S.escBound = true;
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape' && !document.querySelector('dialog.modal[open]')) { closeDrawer(); return; }
-      if (e.key === '/' && S.view === 'users' && !document.querySelector('dialog.modal[open]') &&
+      if (e.key === '/' && !$('drawer')?.classList.contains('on') && S.view === 'users' && !document.querySelector('dialog.modal[open]') &&
           !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || '')) {
         const box = $('uSearch');
         if (box) { e.preventDefault(); box.focus(); box.select(); }
@@ -699,11 +866,15 @@ async function renderShell() {
 }
 
 function go(v, how) {
+  if (S.view !== v) window.scrollTo(0, 0);
   if (how !== 'none' && S.backPending) S.hashAfterBack = v;        // a drawer close is stepping back: set it after
   else if (how !== 'none' && location.hash !== '#' + v) {
     try { history[how === 'replace' || S.view === v ? 'replaceState' : 'pushState'](null, '', '#' + v); } catch (e) { /* sandboxed: no history */ }
   }
+  if (v === 'feedback' && S.refreshFeedback?.()) return;
+  S.refreshFeedback = null;
   S.view = v;
+  S.settingsEdited = null;
   S.viewSeq++;
   for (const ch of Object.values(S.charts)) if (ch && ch.destroy) ch.destroy();
   for (const b of document.querySelectorAll('[data-view]')) b.setAttribute('aria-current', b.dataset.view === v ? 'page' : 'false');
@@ -717,12 +888,15 @@ function go(v, how) {
 }
 
 async function refresh(manual) {
-  if (!$('view') || (S.refreshing && !manual)) return;
+  // A live poll cannot supply new accounts, and must not supersede a
+  // full state request that is loading them after a save.
+  if (!$('view') || (!manual && (S.refreshing || S.loadingSettings))) return;
+  if (manual && S.userSaving?.()) return toast(t('syncing'));
   S.refreshing = true;
   const seq = ++S.refreshSeq, startView = S.view, current = pageCurrent(S.view);
   try {
     const si = $('syncInfo'); if (si) si.textContent = t('syncing');
-    if (!manual && S.view === 'home' && S.data && S.fullAt && Date.now() - S.fullAt < FULL_EVERY) await loadLive();
+    if (!manual && !S.usersNeedRefresh && S.view === 'home' && S.data && S.fullAt && Date.now() - S.fullAt < FULL_EVERY) await loadLive();
     else await load();
     if (seq !== S.refreshSeq) return;
     if (manual || S.view === 'home') await loadDays(manual);
@@ -742,7 +916,10 @@ async function refresh(manual) {
   updateReqBadges();
   if (S.view === 'home') updateHome();
   else if (S.view === 'users' && (manual || !document.querySelector('#view select:focus, dialog.modal[open]'))) drawUsers();
-  else if (manual && current() && S.view === startView) go(S.view);
+  else if (manual && current() && S.view === startView) {
+    if (S.settingsEdited?.()) toast(t('refresh_kept'));
+    else go(S.view);
+  }
 }
 
 /* ---------------- overview ---------------- */
@@ -1093,7 +1270,7 @@ function updateHome() {
   loadSys(false);
 }
 
-async function changePort(line, name, redraw) {
+async function changePort(line, name, redraw, applied) {
   const current = pageCurrent(S.view);
   if (!current()) return;
   if (!await confirmBox(t('change_port_q')(name), t('change_port_tip'), {confirm: t('change_port')})) return;
@@ -1101,6 +1278,8 @@ async function changePort(line, name, redraw) {
   try {
     const r = await api('change-port', {line});
     if (!current()) return;
+    if (r?.ok !== true || !Number.isInteger(r.port)) throw Error(KT.failed);
+    if (applied) applied(r.port);
     const ff = r.firewall_failed && r.firewall_failed.length;
     toast(ff ? t('port_changed_fw')(r.port, r.firewall_failed.join(', ')) : t('port_changed')(r.port), ff ? 'err' : undefined);
     await load();
@@ -1124,11 +1303,12 @@ const dayLabel = iso => {
 };
 const expText = u => u.expire_at ? dayLabel(u.expire_day || dateStr(u.expire_at)) : u.expire_after_days ? u.expire_after_days + ' ' + t('days') + ' · ' + t('exp_waiting') : t('never');
 // Bytes an account may use now. A capped plan whose share went to invitees is 'used up', never 'unlimited'.
-const quotaBytes = u => u.quota_gb ? Math.max(1, (u.quota_eff != null ? u.quota_eff : u.quota_gb) * GB) : 0;
+const quotaBytes = u => u.quota_gb ? Math.max(0, (u.quota_eff ?? u.quota_gb) * GB) : null;
+const quotaFraction = (u, q = quotaBytes(u)) => q == null ? 0 : q > 0 ? (u.used_up + u.used_down) / q : 1;
 const FILTERS = {
   all: () => true, online: u => !!u.online, active: u => !!u.enabled, paused: u => !u.enabled,
   soon: u => u.enabled && u.expire_at && u.expire_at - Date.now() / 1000 < 7 * 86400,
-  low: u => { const q = quotaBytes(u); return u.enabled && q && (u.used_up + u.used_down) / q >= .8; }
+  low: u => u.enabled && quotaFraction(u) >= .8
 };
 const SORTS = {
   id: (a, b) => a.id - b.id, name: (a, b) => a.name.localeCompare(b.name, L === 'zh' ? 'zh-CN' : 'en'),
@@ -1136,10 +1316,18 @@ const SORTS = {
   exp: (a, b) => (a.expire_at || 9e12) - (b.expire_at || 9e12) || a.id - b.id,
   seen: (a, b) => (b.online ? 1 : 0) - (a.online ? 1 : 0) || b.last_seen - a.last_seen
 };
+function matchesUserSearch(u, q) {
+  return !q || u.name.toLowerCase().includes(q) || (u.note || '').toLowerCase().includes(q);
+}
 async function bulk(action) {
   const current = pageCurrent('users');
   if (!current()) return;
+  if (userSnapshotBlocked()) return;
   const ids = [...S.sel]; if (!ids.length) return;
+  // Search input can be ahead of its debounced results. Never use the old selection then.
+  const selectionChanged = () => ($('uSearch')?.value ?? S.q) !== S.q ||
+    ids.length !== S.sel.size || ids.some(id => !S.sel.has(id));
+  if (selectionChanged()) return toast(t('selection_changed'), 'err');
   let value = 0;
   if (action === 'extend' || action === 'add_gb' || action === 'add_extra') {
     const k = {extend: ['q_bulk_extend', 'extend_days', '30', 'b_extend'], add_gb: ['q_bulk_addgb', 'add_gb_q', '50', 'b_addgb'],
@@ -1147,39 +1335,56 @@ async function bulk(action) {
     const v = await modal({title: t(k[0])(ids.length), text: t(k[1]), input: true, type: 'number', value: k[2], confirm: t(k[3])});
     if (v == null) return; value = Number(v);
   }
+  if (action === 'reset' && !await confirmBox(t('q_bulk_reset')(ids.length), t('confirm_bulk_reset'), {danger: true, confirm: t('b_reset')})) return;
   if (action === 'delete' && !await confirmBox(t('q_bulk_del')(ids.length), t('confirm_bulk_del'), {danger: true, confirm: t('del')})) return;
   if (action === 'rotate' && !await confirmBox(t('q_bulk_rotate')(ids.length), t('confirm_bulk_rotate'), {confirm: t('b_rotate')})) return;
   if (!current()) return;
-  try {
-    const r = await api('users-bulk', {ids, action, value});
-    if (!current()) return;
-    toast(t('bulk_done') + ' ' + r.done);
+  if (selectionChanged()) return toast(t('selection_changed'), 'err');
+  // Polling updates the data even while a dialog defers the list redraw.
+  const q = S.q.toLowerCase(), activeFilter = FILTERS[S.f] || FILTERS.all;
+  const missing = new Set(ids);
+  for (const u of S.data.users) {
+    if (missing.has(u.id) && matchesUserSearch(u, q) && activeFilter(u)) missing.delete(u.id);
+  }
+  if (missing.size) {
+    drawUsers();
+    return toast(t('selection_changed'), 'err');
+  }
+  const selection = S.sel;
+  const result = await saveUserChange(() => api('users-bulk', {ids, action, value}), r => {
+    if (r.skip_reason) toast(t('skip_' + r.skip_reason), 'err');
+    else if (r.skipped) toast(t('bulk_result')(r.applied, r.skipped), r.applied ? undefined : 'err');
+    else toast(t('bulk_done') + ' ' + r.done);
     if (r.still_paused) toast(t('still_n').replace('{n}', r.still_paused), 'err');
-    if (action === 'delete') S.sel.clear();
-    await load(); if (current()) drawUsers();
-  } catch (e) { if (current()) err(e); }
+  });
+  if (!result?.active()) return;
+  if (S.sel === selection && (action === 'delete' || !result.loaded || !current())) {
+    for (const id of ids) S.sel.delete(id);
+  }
+  if (S.view === 'users') drawUsers();
 }
 function usageBar(u) {
-  const used = u.used_up + u.used_down, q = quotaBytes(u), p = q ? used / q : 0;
-  return h('div', null, h('div', {class: 'use-top'}, h('b', null, fmt.bytes(used)), h('span', null, q ? fmt.bytes(q) : t('unlimited'))),
+  const used = u.used_up + u.used_down, q = quotaBytes(u), p = quotaFraction(u, q);
+  return h('div', null, h('div', {class: 'use-top'}, h('b', null, fmt.bytes(used)), h('span', null, q != null ? fmt.bytes(q) : t('unlimited'))),
     h('div', {class: 'bar' + (p > .95 ? ' bad' : p > .8 ? ' warn' : '')}, h('i', {style: 'width:' + Math.min(100, p * 100) + '%'})));
 }
 function renderUsersList() {
   const body = $('uBody'); if (!body || !S.data) return;
   const us = S.data.users, q = S.q.toLowerCase();
-  if (S.sel.size) {
-    const idSet = new Set(us.map(u => u.id));
-    for (const id of [...S.sel]) if (!idSet.has(id)) S.sel.delete(id);
-  }
   const filterKeys = Object.keys(FILTERS), chipCounts = new Array(filterKeys.length).fill(0);
   const activeFilter = FILTERS[S.f] || FILTERS.all;
   const list = [];
   let localCount = 0;
   for (const u of us) {
     if (S.data.node_master && !u.remote_id) localCount++;
-    if (q && !u.name.toLowerCase().includes(q) && !(u.note || '').toLowerCase().includes(q)) continue;
+    if (!matchesUserSearch(u, q)) continue;
     for (let i = 0; i < filterKeys.length; i++) if (FILTERS[filterKeys[i]](u)) chipCounts[i]++;
     if (activeFilter(u)) list.push(u);
+  }
+  // A search, filter or poll can remove rows. Only visible matches may remain selected.
+  if (S.sel.size) {
+    const visible = new Set(list.map(u => u.id));
+    for (const id of S.sel) if (!visible.has(id)) S.sel.delete(id);
   }
   list.sort(SORTS[S.sort] || SORTS.id);
   const sig = JSON.stringify([L, S.data.node_master || '', S.q, S.f, S.sort, us.length, localCount,
@@ -1195,9 +1400,13 @@ function renderUsersList() {
     return k !== 'all' && !n && S.f !== k ? null : h('button', {class: 'filter-chip', 'aria-pressed': String(S.f === k), onclick: () => { S.f = k; renderUsersList(); }}, t('f_' + k), h('span', {class: 'n'}, n));
   }));
   const allSel = list.length > 0 && list.every(u => S.sel.has(u.id));
-  const selAll = h('input', {type: 'checkbox', 'aria-label': t('sel_all'), checked: allSel});
+  const selAll = h('input', {type: 'checkbox', 'aria-label': t('sel_all') + ' (' + list.length + ')', checked: allSel, disabled: !list.length});
+  selAll.indeterminate = !allSel && S.sel.size > 0;
   selAll.onchange = () => { for (const u of list) selAll.checked ? S.sel.add(u.id) : S.sel.delete(u.id); renderUsersList(); };
-  const head = h('div', {class: 'acct-grid u-grid acct-head'}, h('div', {class: 'c-sel'}, selAll), h('div', null, t('name')), h('div', {class: 'c-use'}, t('usage')), h('div', {class: 'c-exp'}, t('expires')), h('div', {class: 'c-state'}, t('status')), h('div', {class: 'c-acts'}));
+  const head = h('div', {class: 'acct-grid u-grid acct-head'},
+    h('label', {class: 'c-sel'}, selAll, h('span', {class: 'mob-only'}, t('sel_all') + ' (' + list.length + ')')),
+    h('div', {class: 'c-name'}, t('name')), h('div', {class: 'c-use'}, t('usage_quota')),
+    h('div', {class: 'c-exp'}, t('expires')), h('div', {class: 'c-state'}, t('status')), h('div', {class: 'c-acts'}));
   const rows = list.map(u => {
     const box = h('input', {type: 'checkbox', checked: S.sel.has(u.id), 'aria-label': u.name});
     box.onchange = () => { box.checked ? S.sel.add(u.id) : S.sel.delete(u.id); renderUsersList(); };
@@ -1205,8 +1414,8 @@ function renderUsersList() {
     return h('div', {class: 'acct-grid u-grid acct-row' + (S.sel.has(u.id) ? ' sel' : ''), tabindex: '0',
         onclick: e => { if (!e.target.closest('button,input,label')) openUser(u.id); }, onkeydown: e => { if (e.key === 'Enter' && e.target === e.currentTarget) openUser(u.id); }},
       h('label', {class: 'c-sel'}, box),
-      h('div', {class: 'who'}, h('span', {class: 'ava', style: 'background:' + AVA[u.id % AVA.length]}, (u.name[0] || '?').toUpperCase()),
-        h('div', {style: 'min-width:0'}, h('b', null, u.online ? h('span', {class: 'on-dot', title: t('online_now')}) : null, u.name),
+      h('div', {class: 'who'}, h('span', {class: 'ava', style: 'background:' + AVA[u.id % AVA.length]}, sealText(u.name || '?')),
+        h('div', {style: 'min-width:0'}, h('b', {title: u.name}, u.online ? h('span', {class: 'on-dot', title: t('online_now')}) : null, u.name),
           h('small', null, u.online ? t('online_now') + (dev ? ' · ' + dev + (u.max_ips ? '/' + u.max_ips : '') + ' ' + tn('devices', dev) : '') + ' · ' + protoNames(u.online.protocols).join(' / ')
             : noteText(u.note) || (u.last_seen ? t('last_seen') + ' ' + fmt.ago(u.last_seen) : '—')),
           h('div', {class: 'mob-exp' + (FILTERS.soon(u) ? ' warn' : '')}, t('expires') + (L === 'zh' ? '：' : ': ') + expText(u)))),
@@ -1215,8 +1424,12 @@ function renderUsersList() {
         [u.reset_day ? t('reset_on').replace('{d}', u.reset_day) : '', u.max_ips ? t('dev_limit') + ' ' + u.max_ips : ''].filter(Boolean).join(' · ')) : null,
         u.limit_mbps ? h('div', {class: 'cell-sub'}, (u.throttled ? t('slowed') : t('limited_now')) + ' ' + u.limit_mbps + ' Mbps') : null),
       h('div', {class: 'c-state'}, userState(u)),
-      h('div', {class: 'row-acts c-acts'}, h('button', {class: 'btn sm soft', onclick: () => openUser(u.id)}, icon('link'), t('share')),
-        h('button', {class: 'btn sm icon', title: t('edit'), onclick: () => editUser(u)}, icon('edit'))));
+      h('div', {class: 'row-acts c-acts'}, h('button', {class: 'btn sm soft', title: t('share'), 'aria-label': t('share') + ' · ' + u.name, onclick: () => openUser(u.id)}, icon('link'), h('span', null, t('share'))),
+        h('button', {class: 'btn sm icon', title: t('edit'), onclick: () => {
+          // A row may be reused when only non-visible settings such as server access changed.
+          const latest = S.data.users.find(row => row.id === u.id);
+          if (latest) editUser(latest);
+        }}, icon('edit'))));
   });
   const bb = (a, ic, k, cls) => h('button', {class: 'btn sm' + (cls ? ' ' + cls : ''), onclick: () => bulk(a)}, icon(ic), t(k));
   const bulkBar = S.sel.size ? h('div', {class: 'bulk-bar'}, h('b', null, t('selected') + ' ' + S.sel.size),
@@ -1250,9 +1463,13 @@ function localNotice(us) {
 function drawUsers() {
   if (S.view !== 'users' || !$('view')) return;
   if ($('uBody')) { renderUsersList(); return; }
-  const search = h('input', {id: 'uSearch', type: 'search', placeholder: t('search'), value: S.q});
+  const search = h('input', {id: 'uSearch', type: 'search', 'aria-label': t('search'), placeholder: t('search'), value: S.q});
   let composing = false, searchTimer = 0;
-  const applySearch = () => { clearTimeout(searchTimer); searchTimer = 0; S.q = search.value; renderUsersList(); };
+  const applySearch = () => {
+    clearTimeout(searchTimer); searchTimer = 0;
+    if ($('uSearch') !== search) return;
+    S.q = search.value; renderUsersList();
+  };
   search.addEventListener('compositionstart', () => { composing = true; });
   search.addEventListener('compositionend', () => { composing = false; applySearch(); });
   search.oninput = e => {
@@ -1261,7 +1478,7 @@ function drawUsers() {
     if (!search.value) { applySearch(); return; }
     searchTimer = setTimeout(applySearch, 80);
   };
-  const sort = h('select', {'aria-label': 'sort'}, Object.keys(SORTS).map(k => h('option', {value: k}, t('s_' + k)))); sort.value = S.sort;
+  const sort = h('select', {'aria-label': t('sort_users')}, Object.keys(SORTS).map(k => h('option', {value: k}, t('s_' + k)))); sort.value = S.sort;
   sort.onchange = () => { S.sort = sort.value; renderUsersList(); };
   const body = h('div', {id: 'uBody', class: 'stack'});
   $('view').replaceChildren(h('section', {class: 'page' + (S.fresh ? '' : ' still')},
@@ -1275,10 +1492,10 @@ function drawUsers() {
 function batchAdd() {
   const current = drawerCurrent(++S.drawerSeq), visit = S.viewSeq;
   if (!current()) return;
-  const f = {prefix: h('input', {type: 'text', maxlength: '24', value: L === 'zh' ? '用户' : 'user'}), count: h('input', {type: 'number', min: '1', max: '200', value: '10'}),
-    quota: h('input', {type: 'number', min: '0', value: '100'}), reset: h('input', {type: 'number', min: '0', max: '31', value: '0'}),
+  const f = {prefix: h('input', {type: 'text', maxlength: '24', required: true, value: L === 'zh' ? '用户' : 'user'}), count: h('input', {type: 'number', min: '1', max: '200', required: true, value: '10'}),
+    quota: h('input', {type: 'number', min: '0', max: '1000000', step: 'any', required: true, value: '100'}), reset: h('input', {type: 'number', min: '0', max: '31', value: '0'}),
     mode: h('select', null, h('option', {value: 'never'}, t('exp_never')), h('option', {value: 'days'}, t('exp_days')), h('option', {value: 'first'}, t('exp_first'))),
-    days: h('input', {type: 'number', min: '1', max: '3650', value: '30'}), ips: h('input', {type: 'number', min: '0', max: '100', value: '0'}),
+    days: h('input', {type: 'number', min: '1', max: '3650', required: true, value: '30'}), ips: h('input', {type: 'number', min: '0', max: '100', value: '0'}),
     note: h('input', {type: 'text', maxlength: '200'})};
   f.mode.value = 'first';
   const daysF = field(t('exp_first_days'), f.days);
@@ -1289,20 +1506,20 @@ function batchAdd() {
       field(t('quota'), f.quota), field(t('reset_day'), f.reset), field(t('exp_mode'), f.mode), daysF, field(t('max_ips'), f.ips)), field(t('note'), f.note),
     h('div', {style: 'display:flex;gap:8px;justify-content:flex-end'}, h('button', {class: 'btn ghost', type: 'button', onclick: closeDrawer}, t('cancel')), save));
   form.onsubmit = async e => {
-    e.preventDefault(); if (!current()) return; save.disabled = true;
-    const days = Number(f.days.value || 0);
-    try {
-      const r = await api('users-batch', {prefix: f.prefix.value.trim(), count: Number(f.count.value), quota_gb: Number(f.quota.value || 0), reset_day: Number(f.reset.value || 0),
-        max_ips: Number(f.ips.value || 0), note: f.note.value, expire_days: f.mode.value === 'days' ? days : 0, expire_after_days: f.mode.value === 'first' ? days : 0});
-      if (!current()) return;
-      await load(); if (!current()) return;
-      toast(t('batch_made') + ' ' + r.ids.length); closeDrawer();
+    e.preventDefault(); if (!current() || save.disabled || !form.reportValidity()) return;
+    const days = Number(f.days.value);
+    await saveDrawerChange(current, save, () => api('users-batch', {
+      prefix: f.prefix.value.trim(), count: Number(f.count.value), quota_gb: Number(f.quota.value), reset_day: Number(f.reset.value || 0),
+      max_ips: Number(f.ips.value || 0), note: f.note.value, expire_days: f.mode.value === 'days' ? days : 0, expire_after_days: f.mode.value === 'first' ? days : 0
+    }), r => toast(Array.isArray(r.ids) ? t('batch_made') + ' ' + r.ids.length : t('saved')), r => {
       if (visit !== S.viewSeq) return;
-      S.sel = new Set(r.ids); S.f = 'all'; if (S.view === 'users') drawUsers(); else go('users');
-    } catch (er) { if (current()) err(er); save.disabled = false; }
+      S.sel = new Set(r.ids); S.f = 'all'; S.q = '';
+      const search = $('uSearch'); if (search) search.value = '';
+      if (S.view !== 'users') go('users');
+    });
   };
   $('drawer').replaceChildren(h('div', {class: 'dr-h'}, h('span', {class: 'ava', style: 'background:var(--accent)'}, icon('users')),
-      h('div', null, h('b', null, t('batch_add'))), h('button', {class: 'btn ghost icon', onclick: closeDrawer}, icon('x'))),
+      h('div', null, h('b', null, t('batch_add'))), h('button', {class: 'btn ghost icon', onclick: closeDrawer, title: KT.cancel}, icon('x'))),
     h('div', {class: 'dr-b'}, h('div', {class: 'dr-sec'}, form)));
   openDrawer(); setTimeout(() => f.prefix.focus(), 250);
 }
@@ -1313,37 +1530,66 @@ function drawerPush() {
   if (S.backPending) { S.pushAfterBack = true; return; }      // a close is still being undone: push after it
   try { history.pushState({drawer: 1}, '', location.hash); S.drawerHist = true; } catch (e) { /* no history */ }
 }
-function openDrawer() { drawerPush(); $('drawer').classList.add('on'); $('drawer').setAttribute('aria-hidden', 'false'); $('scrim').classList.add('on'); document.body.style.overflow = 'hidden'; }
+function openDrawer() {
+  const d = $('drawer');
+  // Old save receipts can cover the next form's controls on a phone.
+  if (d.querySelector('form')) document.querySelectorAll('#toasts .toast:not(.err)').forEach(el => el.remove());
+  if (!d.classList.contains('on')) S.drawerOpener = document.activeElement;
+  drawerPush();
+  d.inert = false;
+  d.classList.add('on');
+  d.setAttribute('aria-hidden', 'false');
+  d.setAttribute('aria-label', d.querySelector('.dr-h b')?.textContent || t('users'));
+  $('scrim').classList.add('on');
+  document.body.style.overflow = 'hidden';
+  d.querySelector('.dr-h button')?.focus({preventScroll: true});
+  for (const el of document.querySelectorAll('.app,.tabbar')) el.inert = true;
+}
 function closeDrawer(fromBack) {
   S.pushAfterBack = false;
   if (S.drawerHist) {
+    // Click listeners receive an Event. Only popstate has already gone back.
     S.drawerHist = false;
-    if (!fromBack) { S.backPending = true; try { history.back(); } catch (e) { S.backPending = false; } }
+    if (fromBack !== true) { S.backPending = true; try { history.back(); } catch (e) { S.backPending = false; } }
   }
-  S.drawerSeq++; const d = $('drawer'); if (!d) return; d.classList.remove('on'); d.setAttribute('aria-hidden', 'true'); $('scrim').classList.remove('on'); document.body.style.overflow = ''; }
+  S.drawerSeq++;
+  const d = $('drawer');
+  if (!d || !d.classList.contains('on')) return;
+  d.classList.remove('on');
+  $('scrim').classList.remove('on');
+  document.body.style.overflow = '';
+  for (const el of document.querySelectorAll('.app,.tabbar')) el.inert = false;
+  d.inert = true;
+  S.drawerOpener?.focus({preventScroll: true});
+  S.drawerOpener = null;
+  d.setAttribute('aria-hidden', 'true');
+}
 
 async function openUser(id, first) {
-  const u = S.data.users.find(x => x.id === id); if (!u) return;
+  if (userSnapshotBlocked() || !S.data.users.some(x => x.id === id)) return;
+  const revision = S.userRevision, visit = S.viewSeq;
   const seq = ++S.drawerSeq, current = drawerCurrent(seq);
   let links;
   try { links = await api('user-links?id=' + id); } catch (e) { if (current()) err(e); return; }
-  if (!current() || !$('drawer')) return;
-  const used = u.used_up + u.used_down, q = quotaBytes(u);
+  if (!current() || visit !== S.viewSeq || !$('drawer') || userSnapshotBlocked()) return;
+  // Even the link can have changed during a write (e.g. a rotation).
+  if (revision !== S.userRevision) return openUser(id, first);
+  const u = S.data.users.find(x => x.id === id); if (!u) return;
+  const used = u.used_up + u.used_down, q = quotaBytes(u), fraction = quotaFraction(u, q);
   const histBox = h('div', {class: 'chart h160'});
   const devBox = h('div'), reqBox = h('div');
   const pwIn = h('input', {type: 'password', autocomplete: 'new-password', placeholder: t('pw_ph'), 'aria-label': t('pw_ph')});
-  const ringBox = h('div', {class: 'ring-box'}, h('div', {class: 'chart'}), h('div', {class: 'lbl'}, h('b', null, q ? fmt.pct(used / q) : '∞'), h('small', null, t('used'))));
-  const act = async (btn, fn, ok) => {
-    if (!current()) return;
-    if (btn) btn.disabled = true;
-    try { const r = await fn(); if (!current()) return; if (r && r.still_paused) toast(t('still_' + r.still_paused), 'err'); else toast(ok || t('saved')); await load(); if (!current()) return; closeDrawer(); if (S.view === 'users') drawUsers(); }
-    catch (e) { if (current()) err(e); if (btn) btn.disabled = false; }
-  };
+  const ringBox = h('div', {class: 'ring-box'}, h('div', {class: 'chart'}), h('div', {class: 'lbl'}, h('b', null, q == null ? '∞' : fraction >= 10 ? '999%+' : fmt.pct(fraction)), h('small', null, q == null ? t('unlimited') : t('used'))));
+  const act = async (btn, fn, ok) => saveDrawerChange(current, btn, fn, r => {
+    if (r?.skip_reason) toast(t('skip_' + r.skip_reason), 'err');
+    else if (r?.still_paused) toast(t('still_' + r.still_paused), 'err');
+    else toast(ok || t('saved'));
+  });
   const actBtn = (cls, ic, label, onClick) => { const b = h('button', {class: cls}, ...(ic ? [icon(ic)] : []), label); b.onclick = () => onClick(b); return b; };
   const imp = links.import;
   const sep = L === 'zh' ? '：' : ': ';
   $('drawer').replaceChildren(
-    h('div', {class: 'dr-h'}, h('span', {class: 'ava', style: 'background:' + AVA[u.id % AVA.length]}, (u.name[0] || '?').toUpperCase()),
+    h('div', {class: 'dr-h'}, h('span', {class: 'ava', style: 'background:' + AVA[u.id % AVA.length]}, sealText(u.name || '?')),
       h('div', null, h('b', null, first ? t('done_title') : u.name), h('small', null, first ? t('done_sub') : (noteText(u.note) || ('#' + u.id)))),
       h('button', {class: 'btn ghost icon', onclick: closeDrawer, title: KT.cancel}, icon('x'))),
     h('div', {class: 'dr-b'},
@@ -1361,7 +1607,7 @@ async function openUser(id, first) {
       reqBox,
       h('div', {class: 'dr-sec'}, h('h4', null, t('usage'), h('span', {class: 'right'}, userState(u))),
         h('div', {class: 'usage-hero'}, ringBox, h('div', {class: 'mini-stats'},
-          h('div', null, h('small', null, t('used')), h('b', null, fmt.bytes(used))), h('div', null, h('small', null, q && u.quota_eff != null && u.quota_eff !== u.quota_gb ? t('eff_quota') : t('quota').split(/[（(]/)[0]), h('b', null, q ? fmt.bytes(q) : t('unlimited'), q && u.quota_eff != null && u.quota_eff !== u.quota_gb ? h('small', {class: 'muted'}, ' (' + t('plan') + ' ' + u.quota_gb + ' GB)') : null)),
+          h('div', null, h('small', null, t('used')), h('b', null, fmt.bytes(used))), h('div', null, h('small', null, q != null && u.quota_eff != null && u.quota_eff !== u.quota_gb ? t('eff_quota') : t('quota').split(/[（(]/)[0]), h('b', null, q != null ? fmt.bytes(q) : t('unlimited'), q != null && u.quota_eff != null && u.quota_eff !== u.quota_gb ? h('small', {class: 'muted'}, ' (' + t('plan') + ' ' + u.quota_gb + ' GB)') : null)),
           h('div', null, h('small', null, '↓ ' + t('down')), h('b', null, fmt.bytes(u.used_down))), h('div', null, h('small', null, '↑ ' + t('up_')), h('b', null, fmt.bytes(u.used_up))),
           h('div', null, h('small', null, t('expires')), h('b', null, expText(u))), h('div', null, h('small', null, t('last_seen')), h('b', null, u.online ? t('online_now') : fmt.ago(u.last_seen))),
           h('div', null, h('small', null, t('sub_fetched')), h('b', null, u.sub_fetched_at ? fmt.ago(u.sub_fetched_at) : t('sub_never'))),
@@ -1397,7 +1643,7 @@ async function openUser(id, first) {
         actBtn('btn', 'key', t('rotate'), async b => { if (await confirmBox(t('q_rotate'), t('confirm_rotate'), {confirm: t('rotate')})) await act(b, () => api(`users/${u.id}/rotate`, {})); }),
         actBtn('btn danger', 'x', t('del'), async b => { if (await confirmBox(t('q_del')(u.name), t('confirm_del'), {danger: true, confirm: t('del')})) await act(b, () => api(`users/${u.id}/delete`, {})); })))));
   openDrawer();
-  new Ring(ringBox.firstChild).set(q ? used / q : 0, q && used / q > .9 ? 'danger' : 'down');
+  new Ring(ringBox.firstChild).set(fraction, fraction > .9 ? 'danger' : 'down');
   const drawDevices = () => api('users/' + u.id + '/devices').then(r => {
     if (seq !== S.drawerSeq || !devBox.isConnected || !r.on) return;
     const flip = async (x, b) => { b.disabled = true; try { await api(`users/${u.id}/devices/${x.device_id}/${x.revoked ? 'unrevoke' : 'revoke'}`, {}); toast(t('saved')); drawDevices(); } catch (e) { err(e); b.disabled = false; } };
@@ -1414,10 +1660,7 @@ async function openUser(id, first) {
     if (seq !== S.drawerSeq || !reqBox.isConnected || !mine.length) return;
     reqBox.replaceChildren(h('div', {class: 'dr-sec'}, ...mine.map(x => h('div', {class: 'alert warn'}, icon('inbox'),
       h('div', {style: 'flex:1'}, t('req_from'), h('b', {class: 'num'}, '+' + x.add_gb + ' GB'), x.reason ? h('div', {class: 'muted', style: 'font-size:12.5px'}, x.reason) : null),
-      h('span', {class: 'tl-acts'}, actBtn('btn sm primary', 'check', t('approve'), b => act(b, () => api(`requests/${x.id}/approve`, {}), t('saved'))),
-        actBtn('btn sm', null, t('reject'), async b => {
-          const ans = await modal({title: t('reject') + ' · ' + u.name, input: true, placeholder: t('answer'), confirm: t('reject'), danger: true});
-          if (ans != null) await act(b, () => api(`requests/${x.id}/reject`, {answer: ans})); }))))));
+      requestActions({...x, name: u.name}, current, (path, body) => act(null, () => api(path, body)))))));
   }).catch(() => {});
   api('users/' + u.id + '/history?days=30').then(r => {
     if (seq === S.drawerSeq && histBox.isConnected) new DayBars(histBox).set(r.days.map(x => ({day: x.day, upload: x.up, download: x.down})), last30(r.today));
@@ -1438,8 +1681,12 @@ function serverPicker(selected) {
     h('div', {style: 'display:flex;flex-wrap:wrap;gap:4px 14px'}, ...boxes.map(b => check(b.name, b.el))));
   // one server and no others: nothing to choose
   if (boxes.length < 2) el.hidden = true;
-  return {el, value() {
-    if (all.checked || boxes.length < 2) return '';
+  // An unchanged picker must not widen a restricted account when only the main server remains.
+  const initialAll = all.checked, initial = boxes.map(b => b.el.checked);
+  const changed = () => !el.hidden && (all.checked !== initialAll || boxes.some((b, i) => b.el.checked !== initial[i]));
+  return {el, changed, value() {
+    if (el.hidden) return selected || '';
+    if (all.checked) return '';
     const ids = boxes.filter(b => b.el.checked).map(b => b.id);
     if (!ids.length) throw new Error(t('srv_none'));
     return ids;
@@ -1452,14 +1699,15 @@ function shaperNote() {
 }
 
 function editUser(u) {
+  if (u && userSnapshotBlocked()) return;
   const current = drawerCurrent(++S.drawerSeq);
   if (!current()) return;
   const isNew = !u; u = u || {name: '', quota_gb: 0, expire_at: 0, reset_day: 0, note: '', max_ips: 0, expire_after_days: 0, speed_mbps: 0, throttle_mbps: 0, servers: null};
-  const f = {name: h('input', {type: 'text', value: u.name, maxlength: '32'}), quota: h('input', {type: 'number', min: '0', step: 'any', value: u.quota_gb || 0}),
-    exp: h('input', {type: 'date', value: u.expire_at ? (u.expire_day || dateStr(u.expire_at)) : ''}), reset: h('input', {type: 'number', min: '0', max: '31', value: u.reset_day || 0}),
+  const f = {name: h('input', {type: 'text', value: u.name, required: true, maxlength: '32'}), quota: h('input', {type: 'number', min: '0', max: '1000000', step: 'any', required: true, value: u.quota_gb || 0}),
+    exp: h('input', {type: 'date', required: true, value: u.expire_at ? (u.expire_day || dateStr(u.expire_at)) : ''}), reset: h('input', {type: 'number', min: '0', max: '31', value: u.reset_day || 0}),
     note: h('input', {type: 'text', value: u.note || '', maxlength: '200'}), ips: h('input', {type: 'number', min: '0', max: '100', value: u.max_ips || 0}),
     mode: h('select', null, h('option', {value: 'never'}, t('exp_never')), h('option', {value: 'date'}, t('exp_date')), h('option', {value: 'first'}, t('exp_first'))),
-    first: h('input', {type: 'number', min: '1', max: '3650', value: u.expire_after_days || 30}),
+    first: h('input', {type: 'number', min: '1', max: '3650', required: true, value: u.expire_after_days || 30}),
     speed: h('input', {type: 'number', min: '0', step: 'any', value: u.speed_mbps || 0}), slow: h('input', {type: 'number', min: '0', step: 'any', value: u.throttle_mbps || 0})};
   const pick = serverPicker(u.servers);
   f.mode.value = u.expire_at ? 'date' : u.expire_after_days ? 'first' : 'never';
@@ -1474,35 +1722,67 @@ function editUser(u) {
     field(t('note'), f.note), h('div', {class: 'acts', style: 'display:flex;gap:8px;justify-content:flex-end'},
       h('button', {class: 'btn ghost', type: 'button', onclick: closeDrawer}, t('cancel')), save));
   form.onsubmit = async e => {
-    e.preventDefault(); if (!current()) return;
-    let servers;
-    try { servers = pick.value(); } catch (er) { return err(er); }
-    save.disabled = true;
-    const exp = f.mode.value === 'date' ? f.exp.value : '';
-    const body = {name: f.name.value.trim(), quota_gb: Number(f.quota.value || 0), reset_day: Number(f.reset.value || 0), note: f.note.value,
-      // the day, not a moment: the server ends it at 23:59:59 in the panel's time zone (Settings), whatever this
-      // browser's is. An unchanged day is not sent, so saving other fields never moves the expiry.
-      ...(exp ? (exp !== (u.expire_day || '') || isNew ? {expire_date: exp} : {}) : {expire_at: 0}), max_ips: Number(f.ips.value || 0),
-      expire_after_days: f.mode.value === 'first' ? Number(f.first.value || 0) : 0,
-      speed_mbps: Number(f.speed.value || 0), throttle_mbps: Number(f.slow.value || 0), servers};
-    try {
-      const r = isNew ? await api('users', body) : await api(`users/${u.id}/save`, body);
-      if (!current()) return;
-      await load(); if (!current()) return; toast((r && r.period_ends ? t('period_ends').replace('{d}', r.period_ends) : t('saved')) +
-        (r && r.limits_passed_on ? ' ' + t('passed_on').replace('{n}', r.limits_passed_on) : '')); closeDrawer();
-      if (S.view === 'users') drawUsers();
-      if (isNew && r.id) openUser(r.id);
-    } catch (er) { if (current()) err(er); save.disabled = false; }
+    e.preventDefault(); if (!current() || save.disabled || !form.reportValidity()) return;
+    // A drawer can outlive an approval, a first connection or an edit in another tab.
+    // Send only the fields the admin changed, preserving zero as an explicit unlimited plan.
+    const body = {name: f.name.value.trim(), quota_gb: Number(f.quota.value), reset_day: Number(f.reset.value),
+      note: f.note.value, max_ips: Number(f.ips.value), speed_mbps: Number(f.speed.value), throttle_mbps: Number(f.slow.value)};
+    if (!isNew) for (const key of Object.keys(body)) if (body[key] === u[key]) delete body[key];
+    if (isNew || pick.changed()) {
+      try { body.servers = pick.value(); } catch (er) { return err(er); }
+    }
+    // Mode and lifetime are one change. Preserve a precise expiry if the displayed day didn't change.
+    const mode = f.mode.value, originalMode = u.expire_at ? 'date' : u.expire_after_days ? 'first' : 'never';
+    const days = mode === 'first' ? Number(f.first.value) : 0;
+    if (isNew || mode !== originalMode || (mode === 'first' && days !== u.expire_after_days) ||
+        (mode === 'date' && f.exp.value !== (u.expire_day || dateStr(u.expire_at)))) {
+      if (mode === 'date') body.expire_date = f.exp.value;
+      else body.expire_at = 0;
+      body.expire_after_days = days;
+    }
+    if (!Object.keys(body).length) return closeDrawer();
+    await saveDrawerChange(current, save, () => isNew ? api('users', body) : api(`users/${u.id}/save`, body),
+      r => toast((r && r.period_ends ? t('period_ends').replace('{d}', r.period_ends) : t('saved')) +
+        (r && r.limits_passed_on ? ' ' + t('passed_on').replace('{n}', r.limits_passed_on) : '')),
+      r => { if (isNew && r.id) openUser(r.id); });
   };
   $('drawer').replaceChildren(h('div', {class: 'dr-h'}, h('span', {class: 'ava', style: 'background:var(--accent)'}, icon(isNew ? 'plus' : 'edit')),
       h('div', null, h('b', null, isNew ? t('add_user') : u.name), h('small', null, isNew ? '' : '#' + u.id)),
-      h('button', {class: 'btn ghost icon', onclick: closeDrawer}, icon('x'))),
+      h('button', {class: 'btn ghost icon', onclick: closeDrawer, title: KT.cancel}, icon('x'))),
     h('div', {class: 'dr-b'}, h('div', {class: 'dr-sec'}, form)));
   openDrawer(); setTimeout(() => f.name.focus(), 250);
 }
 
 
 /* ---------------- members: requests, invite codes, member center ---------------- */
+// Use the same confirmation and limits in the user drawer and the request list.
+function requestActions(r, current, submit) {
+  const approve = h('button', {class: 'btn sm primary'}, icon('check'), t('approve'));
+  const reject = h('button', {class: 'btn sm'}, t('reject'));
+  const decide = async ok => {
+    if (!current() || approve.disabled) return;
+    const action = ok ? 'approve' : 'reject';
+    const title = t(action) + ' · ' + r.name + t('asked').replace('{n}', r.add_gb);
+    const text = r.reason ? t('request_reason') + (L === 'zh' ? '：' : ': ') + r.reason : '';
+    const value = await modal({title, text, input: true, confirm: t(action), ...(ok
+      ? {type: 'number', label: t('approve_gb'), hint: t('approve_tip'), min: 0.1, max: 100000, required: false, placeholder: String(r.add_gb), value: String(r.add_gb)}
+      : {label: t('answer'), maxlength: 200, danger: true})});
+    if (value == null || !current() || approve.disabled) return;
+    approve.disabled = reject.disabled = true;
+    let body;
+    if (ok) {
+      const gb = value;
+      body = {add_gb: numOrNull(gb.trim())};
+    } else body = {answer: value};
+    try { await submit(`requests/${r.id}/${action}`, body); }
+    catch (e) { if (current()) err(e); }
+    finally { approve.disabled = reject.disabled = false; }
+  };
+  approve.onclick = () => decide(true);
+  reject.onclick = () => decide(false);
+  return h('span', {class: 'tl-acts request-actions'}, approve, reject);
+}
+
 async function drawMembers() {
   const current = pageCurrent('members', true);
   if (!current()) return;
@@ -1514,23 +1794,18 @@ async function drawMembers() {
   catch (e) { if (current()) { view.replaceChildren(retryBox(e.message, redraw)); err(e); } return; }
   if (!current()) return;
   const pend = req.requests.filter(r => r.status === 'pending'), done = req.requests.filter(r => r.status !== 'pending').slice(0, 10);
-  const decide = async (r, ok) => {
+  const decide = async (path, body) => {
+    await api(path, body);
     if (!current()) return;
-    let body = {};
-    if (ok) {
-      const gb = await modal({title: t('approve') + ' · ' + r.name, text: (r.reason ? r.reason + ' · ' : '') + t('approve_tip'), input: true, type: 'number', value: String(r.add_gb), confirm: t('approve')});
-      if (gb == null) return; body = {add_gb: numOrNull(gb.trim())};
-    } else {
-      const ans = await modal({title: t('reject') + ' · ' + r.name, input: true, placeholder: t('answer'), confirm: t('reject'), danger: true});
-      if (ans == null) return; body = {answer: ans};
-    }
+    toast(t('saved'));
+    await load();
     if (!current()) return;
-    try { await api(`requests/${r.id}/${ok ? 'approve' : 'reject'}`, body); if (!current()) return; toast(t('saved')); await load(); if (!current()) return; updateReqBadges(); redraw(); } catch (e) { if (current()) err(e); }
+    updateReqBadges();
+    await redraw();
   };
   const reqRows = pend.map(r => h('div', {class: 'tl-row'}, h('b', null, r.name), h('b', {class: 'num'}, '+' + r.add_gb + ' GB'),
     h('span', {class: 'muted'}, fmt.time(r.created_at) + (r.reason ? ' · ' + r.reason : '')),
-    h('span', {class: 'tl-acts'}, h('button', {class: 'btn sm primary', onclick: () => decide(r, true)}, icon('check'), t('approve')),
-      h('button', {class: 'btn sm', onclick: () => decide(r, false)}, t('reject')))));
+    requestActions(r, current, decide)));
   const histRows = done.map(r => h('div', {class: 'tl-row'}, h('b', null, r.name), h('span', {class: 'num'}, '+' + r.add_gb + ' GB' + (r.asked_gb ? t('asked').replace('{n}', r.asked_gb) : '')),
     h('span', {class: 'muted'}, fmt.time(r.decided_at) + (r.answer ? ' · ' + r.answer : '')), h('span', {class: 'tl-acts'}, chip(r.status === 'approved' ? 'ok' : 'off', t(r.status)))));
   const f = {quota: h('input', {type: 'number', min: '0', step: 'any', value: '100'}), life: h('input', {type: 'number', min: '0', value: '30'}),
@@ -1560,20 +1835,29 @@ async function drawMembers() {
       (i.speed_mbps ? ' · ⏬ ' + i.speed_mbps + ' Mbps' : '') + (i.throttle_mbps ? ' · ' + t('slowed') + ' ' + i.throttle_mbps + ' Mbps' : '') +
       (i.servers && i.servers.length ? ' · ' + i.servers.map(id => (serverChoices().find(x => x.id === id) || {name: id}).name).join('/') : '') +
       ' · ' + fmt.time(i.valid_until)),
-    h('span', {class: 'tl-acts'}, chip(i.status === 'unused' ? 'ok' : 'off', t('st_' + i.status)),
-      i.status === 'unused' ? h('button', {class: 'btn sm', title: t('copy_link'), onclick: () => copyText(i.register_url || i.code, t('copy_link'))}, icon('link')) : null,
+    h('span', {class: 'tl-acts'}, i.void ? chip('bad', t('st_void')) : chip(i.status === 'unused' ? 'ok' : 'off', t('st_' + i.status)),
+      i.status === 'unused' && !i.void ? h('button', {class: 'btn sm', title: t('copy_link'), onclick: () => copyText(i.register_url || i.code, t('copy_link'))}, icon('link')) : null,
       i.status === 'unused' ? h('button', {class: 'btn sm', onclick: async e => { const b = e.currentTarget; if (await confirmBox(t('q_revoke'), t('revoke_tip')(i.code), {danger: true, confirm: t('revoke')})) { if (!current()) return; b.disabled = true; try { await api(`invites/${i.id}/revoke`, {}); redraw(); } catch (er) { if (current()) err(er); b.disabled = false; } } }}, t('revoke')) : null)));
-  const cb = k => { const e = h('input', {type: 'checkbox', checked: !!s[k]}); e.onchange = () => saveSettings({[k]: e.checked}); return check(t(k), e); };
+  const cb = k => quickSetting(k, s[k], k === 'member_enabled' ? showAddress : null);
+  const address = h('div');
+  function showAddress(enabled) {
+    const url = enabled ? S.data.base_url + '/' + S.data.settings.member_path + '/' : '';
+    S.data.member_url = url;
+    address.hidden = !url;
+    address.replaceChildren(h('div', {class: 'muted', style: 'font-size:12px;margin-bottom:6px'}, t('member_url')),
+      h('div', {class: 'creds'}, url),
+      h('button', {class: 'btn sm', style: 'margin-top:8px', onclick: () => copyText(url, t('member_centre'))}, icon('copy'), t('copy_btn')));
+  }
+  showAddress(s.member_enabled);
   view.replaceChildren(h('section', {class: 'page'},
     h('div', {class: 'grid g-2-1'},
       panel(t('requests'), null, pend.length ? chip('warn', pend.length + ' ' + t('pending')) : null,
         h('div', {class: 'tl'}, ...(reqRows.length ? reqRows : [h('div', {class: 'empty', style: 'padding:18px'}, t('req_none'))])),
         histRows.length ? h('div', {class: 'tl', style: 'margin-top:14px;opacity:.8'}, ...histRows) : null),
-      panel(t('member_centre'), null, null, h('div', {class: 'stack'}, cb('member_enabled'), cb('member_invites'), cb('member_requests'), cb('member_routing'),
+      panel(t('member_centre'), null, null, h('div', {class: 'stack'}, h('small', {class: 'dim'}, t('quick_tip')), cb('member_enabled'), cb('member_invites'), cb('member_requests'), cb('member_routing'),
         (() => { const ta = h('textarea', {rows: '3', maxlength: '500', style: 'width:100%;resize:vertical'}, s.member_notice || '');
           return h('div', null, field(t('member_notice'), ta), h('button', {class: 'btn sm', style: 'margin-top:8px', onclick: () => saveSettings({member_notice: ta.value})}, t('save_notice'))); })(),
-        S.data.member_url ? h('div', null, h('div', {class: 'muted', style: 'font-size:12px;margin-bottom:6px'}, t('member_url')), h('div', {class: 'creds'}, S.data.member_url),
-          h('button', {class: 'btn sm', style: 'margin-top:8px', onclick: () => copyText(S.data.member_url, t('member_centre'))}, icon('copy'), t('copy_btn'))) : null))),
+        address))),
     panel(t('invites'), null, null, tip(t('inv_tip')), h('div', {class: 'stack'},
       h('div', {class: 'form-grid g3'}, field(t('inv_quota'), f.quota), field(t('inv_life'), f.life), field(t('inv_uses'), f.uses), field(t('inv_valid'), f.valid),
         field(t('inv_reset'), f.reset), field(t('note'), f.note), field(t('speed_mbps'), f.speed), field(t('throttle_mbps'), f.slow), shaperNote(), pick.el),
@@ -1582,26 +1866,81 @@ async function drawMembers() {
 }
 
 /* ---------------- feedback: what members send from the app or the member center ---------------- */
-async function drawFeedback() {
+// Only redraws within this visit keep drafts. A new visit or login starts empty.
+async function drawFeedback(drafts = new Map()) {
   const current = pageCurrent('feedback', true);
   if (!current()) return;
-  const redraw = () => { if (current()) return drawFeedback(); };
+  const redraw = () => { if (current()) return drawFeedback(drafts); };
+  let writes = 0, changed = false;
+  S.refreshFeedback = () => {
+    if (!current()) return false;
+    // Leave the editor and its request together until all replies have settled.
+    if (writes) changed = true;
+    else redraw();
+    return true;
+  };
   const s = S.data.settings, view = $('view');
   view.replaceChildren(h('div', {class: 'skeleton', style: 'height:200px'}));
   let fb;
   try { fb = await api('feedback'); }
   catch (e) { if (current()) { view.replaceChildren(retryBox(e.message, redraw)); err(e); } return; }
   if (!current()) return;
-  const cb = k => { const e = h('input', {type: 'checkbox', checked: !!s[k]}); e.onchange = () => saveSettings({[k]: e.checked}, redraw); return check(t(k), e); };
-  const fbAct = async (x, a, body) => { if (!current()) return; try { await api(`feedback/${x.id}/${a}`, body || {}); if (!current()) return; toast(t('saved')); await load(); if (!current()) return; updateReqBadges(); redraw(); } catch (e) { if (current()) err(e); } };
+  const cb = k => { const e = h('input', {type: 'checkbox', checked: !!s[k]}); e.onchange = () => saveSettings({[k]: e.checked}); return check(t(k), e); };
+  const fbAct = async (x, a, body) => {
+    if (!current() || x.saving) return;
+    x.saving = true;
+    writes++;
+    try {
+      await api(`feedback/${x.id}/${a}`, body || {});
+      if (!current()) return;
+      changed = true;
+      if (a === 'delete' || (a === 'answer' && drafts.get(x.id) === body.answer)) drafts.delete(x.id);
+      toast(t(a === 'answer' && drafts.has(x.id) ? 'fb_kept' : 'saved'));
+      await load();
+      if (current()) updateReqBadges();
+    } catch (e) { if (current()) err(e); }
+    finally {
+      x.saving = false;
+      // Do not replace another row's editor while its request is still in flight.
+      writes--;
+      if (!writes && changed && current()) redraw();
+    }
+  };
+  const detailLabel = x => t(drafts.has(x.id) ? 'fb_resume' : 'fb_view');
   const fbDetail = async (x, box, btn) => {
-    if (!current()) return;
-    if (box.firstChild) { box.replaceChildren(); btn.textContent = t('fb_view'); return; }
+    if (!current() || btn.disabled) return;
+    if (box.firstChild) { box.replaceChildren(); btn.textContent = detailLabel(x); btn.setAttribute('aria-expanded', 'false'); return; }
+    btn.disabled = true;
     let d; try { d = await api('feedback/' + x.id); } catch (e) { if (current()) err(e); return; }
+    finally { btn.disabled = false; }
     if (!current()) return;
     btn.textContent = t('fb_hide');
+    btn.setAttribute('aria-expanded', 'true');
     const steps = (d.diagnosis && Array.isArray(d.diagnosis.steps)) ? d.diagnosis.steps : [];
-    const ans = h('textarea', {rows: '2', maxlength: '500', style: 'width:100%;resize:vertical', placeholder: t('fb_answer_ph')});
+    const ans = h('textarea', {rows: '2', style: 'width:100%;resize:vertical', placeholder: t('fb_answer_ph'), 'aria-label': t('fb_answer_ph')});
+    ans.value = drafts.get(x.id) || '';
+    const send = h('button', {class: 'btn sm primary'}, icon('check'), t('fb_answer'));
+    const mark = h('button', {class: 'btn sm'}, t(x.status === 'open' ? 'fb_mark' : 'fb_reopen'));
+    const del = h('button', {class: 'btn sm danger'}, icon('x'), t('fb_del'));
+    const limit = feedbackLimit(ans, send, 500, value => {
+      if (!current()) return;
+      if (value) drafts.set(x.id, value);
+      else drafts.delete(x.id);
+    });
+    const act = async (action, body) => {
+      if (!current() || x.saving) return;
+      limit.setBusy(true);
+      btn.disabled = mark.disabled = del.disabled = true;
+      await fbAct(x, action, body);
+      if (!current() || changed) return;
+      limit.setBusy(false);
+      btn.disabled = mark.disabled = del.disabled = false;
+    };
+    send.onclick = () => { if (limit.update()) return act('answer', {answer: ans.value}); };
+    mark.onclick = () => act(x.status === 'open' ? 'done' : 'reopen');
+    del.onclick = async () => {
+      if (await confirmBox(t('fb_del_q'), t('fb_del_tip'), {danger: true, confirm: t('fb_del')})) return act('delete');
+    };
     box.replaceChildren(h('div', {class: 'stack', style: 'gap:8px;padding:8px 0 4px'},
       d.text ? h('div', {style: 'white-space:pre-wrap;overflow-wrap:anywhere'}, d.text) : null,
       h('small', {class: 'muted', style: 'overflow-wrap:anywhere'}, Object.entries(d.client || {}).map(([k, v]) => k + ': ' + v).join(' · ')),
@@ -1611,16 +1950,13 @@ async function drawFeedback() {
       d.log ? h('details', null, h('summary', null, t('fb_log') + ' (' + Math.max(1, Math.ceil(d.log.length / 1024)) + ' KB)'),
         h('pre', {class: 'mono', style: 'white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;font-size:12px'}, d.log),
         h('button', {class: 'btn sm', onclick: () => copyText(d.log, t('fb_log'))}, icon('copy'), t('fb_copy'))) : null,
-      d.answer ? h('div', {class: 'muted'}, t('fb_replied') + d.answer) : null,
-      ans, h('div', {class: 'act-grid'},
-        h('button', {class: 'btn sm primary', onclick: () => fbAct(x, 'answer', {answer: ans.value})}, icon('check'), t('fb_answer')),
-        x.status === 'open' ? h('button', {class: 'btn sm', onclick: () => fbAct(x, 'done')}, t('fb_mark')) : h('button', {class: 'btn sm', onclick: () => fbAct(x, 'reopen')}, t('fb_reopen')),
-        h('button', {class: 'btn sm danger', onclick: async () => { if (await confirmBox(t('fb_del_q'), t('fb_del_tip'), {danger: true, confirm: t('fb_del')})) fbAct(x, 'delete'); }}, icon('x'), t('fb_del')))));
+      d.answer ? h('div', {class: 'muted', style: 'white-space:pre-wrap;overflow-wrap:anywhere'}, t('fb_replied') + d.answer) : null,
+      h('div', null, ans, limit.count), h('div', {class: 'act-grid'}, send, mark, del)));
   };
   // open ones first (newest first within each), so what still needs an answer is on top
   const items = fb.items.slice().sort((a, b) => (a.status === 'open' ? 0 : 1) - (b.status === 'open' ? 0 : 1) || b.created_at - a.created_at);
   const fbRows = items.map(x => {
-    const box = h('div'), btn = h('button', {class: 'btn sm'}, t('fb_view'));
+    const box = h('div'), btn = h('button', {class: 'btn sm', 'aria-expanded': 'false'}, detailLabel(x));
     btn.onclick = () => fbDetail(x, box, btn);
     const c = x.client || {};
     return h('div', null, h('div', {class: 'tl-row'}, h('b', null, x.name),
@@ -1670,7 +2006,7 @@ async function drawServers() {
     h('span', {class: 'tl-acts'}, x.error ? chip('bad', t('sync_failed')) : x.enabled ? chip('ok', t('running')) : chip('off', t('off')),
       srvUpgrade(x, act),
       h('button', {class: 'btn sm', title: t('rate_set'), onclick: async e => { const b = e.currentTarget;
-        const v = await modal({title: t('rate_set') + ' · ' + x.name, text: t('rate_tip'), input: true, type: 'number', value: String(x.rate), confirm: t('save')});
+        const v = await modal({title: t('rate_set') + ' · ' + x.name, text: t('rate_tip'), input: true, type: 'number', min: 0, max: 100, value: String(x.rate), confirm: t('save')});
         if (v != null) act(b, x.id, 'save', {rate: Number(v)}); }}, '×' + x.rate),
       h('button', {class: 'btn sm', title: t('sync_now'), 'aria-label': t('sync_now'), onclick: e => act(e.currentTarget, x.id, 'sync')}, icon('refresh')),
       h('button', {class: 'btn sm', title: t(x.enabled ? 'srv_pause' : 'srv_resume'), 'aria-label': t(x.enabled ? 'srv_pause' : 'srv_resume'), onclick: e => act(e.currentTarget, x.id, 'save', {enabled: !x.enabled})}, icon(x.enabled ? 'pause' : 'play')),
@@ -1698,9 +2034,9 @@ async function drawServers() {
     return h('div', {class: 'stack', style: 'gap:6px'}, h('b', null, x.name + (x.id === 'main' ? t('st_this') : '')),
       h('div', {class: 'form-grid g3'}, field(t('st_state'), st), field(t('st_note'), note), field(t('st_until'), until)), h('div', null, b));
   };
+  const statusRows = ns && h('div', {hidden: !ns.on}, h('div', {class: 'stack'}, ...ns.servers.map(stRow)));
   const statusPanel = ns ? panel(t('node_status'), null, null, tip(t('node_status_tip')), h('div', {class: 'stack'},
-    (() => { const e = h('input', {type: 'checkbox'}); e.checked = !!ns.on; e.onchange = () => saveSettings({client_node_status: e.checked}, redraw); return check(t('client_node_status'), e); })(),
-    ...(ns.on ? ns.servers.map(stRow) : []))) : null;
+    quickSetting('client_node_status', ns.on, on => { statusRows.hidden = !on; }), statusRows)) : null;
   const sm = S.data.server_month || {}, used = (sm.rx || 0) + (sm.tx || 0), cap = s.server_cap_gb * GB;
   const capIn = h('input', {type: 'number', min: '0', value: s.server_cap_gb || 0}), dayIn = h('input', {type: 'number', min: '1', max: '31', value: s.server_reset_day || 1});
   const ring = h('div', {class: 'ring-box'}, h('div', {class: 'chart'}), h('div', {class: 'lbl'}, h('b', null, cap ? fmt.pct(used / cap) : '∞'), h('small', null, sm.period || '')));
@@ -1823,7 +2159,7 @@ async function drawMonitor() {
   });
   const flag = f => chip(f === 'shared' ? 'warn' : 'bad', t('f_' + f));
   const accs = ab.accounts.filter(a => a.streams || a.ips || a.flags.length);
-  const acb = k => { const e = h('input', {type: 'checkbox', checked: !!s[k]}); e.onchange = () => saveSettings({[k]: e.checked}); return check(t(k), e); };
+  const acb = k => quickSetting(k, s[k]);
   const scan = h('button', {class: 'btn'}, icon('shield'), t('scan_now'));
   scan.onclick = async () => { if (!current()) return; scan.disabled = true; try { await api('abuse', {}); redraw(); } catch (e) { if (current()) err(e); scan.disabled = false; } };
   const sep = L === 'zh' ? '：' : ': ';
@@ -1848,6 +2184,7 @@ function drawSettings() {
   const current = pageCurrent('settings', true);
   if (!current()) return;
   const redraw = () => { if (current()) return drawSettings(); };
+  const renderedLang = L;
   const s = S.data.settings, inputs = [];
   const bind = (k, el) => { el.dataset.k = k; inputs.push(el); return el; };
   const cb = k => bind(k, h('input', {type: 'checkbox', checked: !!s[k]}));
@@ -1860,27 +2197,67 @@ function drawSettings() {
   const target = inp('reality_target');
   const pick = h('button', {class: 'btn sm', type: 'button'}, icon('bolt'), t('test_targets'));
   pick.onclick = async () => {
-    if (!current()) return;
+    if (!current() || pick.disabled) return;
+    const before = target.value;
     pick.disabled = true; pickRes.textContent = '…';
-    try { const r = await api('check-targets'); if (!current()) return; target.value = r.best; pickRes.textContent = r.results.map(x => `${x.host}: ${x.ok ? x.ms + ' ms ✓' : '✗'}`).join(' · '); }
+    try {
+      const r = await api('check-targets');
+      if (!current()) return;
+      if (target.value === before) {
+        target.value = r.best;
+        target.oninput();
+      }
+      else toast(t('target_kept'));
+      pickRes.textContent = r.results.map(x => `${x.host}: ${x.ok ? x.ms + ' ms ✓' : '✗'}`).join(' · ');
+    }
     catch (e) { if (current()) err(e); pickRes.textContent = ''; }
     pick.disabled = false;
   };
   const proto = (k, title, desc, ...grid) => h('div', {class: 'proto'}, check(title, cb(k)), h('em', null, desc), h('div', {class: 'form-grid'}, ...grid));
-  const portBtn = (line, name) => s[line === 'reality' ? 'reality_enabled' : line + '_enabled'] ?
-    h('div', {class: 'full'}, h('button', {class: 'btn sm', type: 'button', title: t('change_port_tip'), onclick: () => { if (current()) changePort(line, name, redraw); }}, icon('refresh'), t('change_port'))) : null;
+  const rotatePort = async (line, name) => {
+    if (!current() || saveBtn.disabled) return;
+    const key = line + '_port', i = inputs.findIndex(el => el.dataset.k === key);
+    const input = inputs[i], before = input.value;
+    saveBtn.disabled = true;
+    try {
+      await changePort(line, name, null, port => {
+        // Only this port was saved. Keep other drafts and edits made during the request.
+        S.data.settings[key] = port;
+        savedValues[i] = String(port);
+        if (input.value === before) input.value = String(port);
+        input.oninput?.();
+      });
+    } finally { saveBtn.disabled = false; }
+  };
+  const portBtn = (line, name) => s[line + '_enabled'] ?
+    h('div', {class: 'full'}, h('button', {class: 'btn sm', type: 'button', title: t('change_port_tip'), onclick: () => rotatePort(line, name)}, icon('refresh'), t('change_port'))) : null;
   const certBtn = h('button', {class: 'btn sm', type: 'button'}, icon('lock'), t('cert_now'));
   certBtn.onclick = async () => { if (!current()) return; certBtn.disabled = true; try { await api('cert', {}); if (current()) toast('…'); } catch (e) { if (current()) err(e); } finally { certBtn.disabled = false; } };
   const saveBtn = h('button', {class: 'btn primary'}, icon('check'), t('save'));
+  const formValue = el => el.type === 'checkbox' ? el.checked : el.value;
+  let savedValues;
+  const dirty = () => inputs.some((el, i) => formValue(el) !== savedValues[i]);
   saveBtn.onclick = async () => {
-    if (!current()) return;
-    const body = {};
-    for (const el of inputs) body[el.dataset.k] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? numOrNull(el.value) : el.value;
-    if (!body.reality_enabled && !body.hy2_enabled && !body.tuic_enabled) return toast(t('proto_one'), 'err');
-    const prevLang = L;
+    if (!current() || saveBtn.disabled) return;
+    settingsNotice('');
+    const submitted = inputs.map(formValue), body = {};
+    inputs.forEach((el, i) => { body[el.dataset.k] = el.type === 'number' ? numOrNull(submitted[i]) : submitted[i]; });
+    if (!body.reality_enabled && !body.hy2_enabled && !body.tuic_enabled) return settingsNotice(t('proto_one'), 'failed');
     saveBtn.disabled = true;
-    try { await api('settings', body); if (!current()) return; toast(t('saved')); await load(); if (!current()) return; if (L !== prevLang) await renderShell(); else redraw(); }
-    catch (e) { if (current()) err(e); saveBtn.disabled = false; }
+    try {
+      const result = await api('settings', body);
+      if (!current()) return;
+      if (result?.ok !== true) throw Error(KT.failed);
+      // A confirmed write changes the baseline even if reloading the state fails.
+      savedValues = submitted;
+      await load();
+      if (!current()) return;
+      if (dirty()) return settingsNotice(t('kept_edits'), 'pending');
+      if ($('view').querySelector('.quick-settings input:disabled')) return settingsNotice(t('saved'));
+      if (L !== renderedLang) await renderShell(); else redraw();
+      settingsNotice(t('saved'));
+    } catch (e) { if (current() && e.message !== 'login') settingsNotice(errText(e.message), 'failed'); }
+    finally { saveBtn.disabled = false; }
   };
   $('view').replaceChildren(h('section', {class: 'page'},
     panel(t('s_proto'), null, null, h('div', null,
@@ -1909,7 +2286,10 @@ function drawSettings() {
       S.data.cert.trusted ? null : h('div', {class: 'muted', style: 'font-size:12.5px'}, t('cert_self_tip')),
       certStatus(S.data.cert.status), h('div', null, certBtn))),
     clientPanel(s, inp),
-    h('div', {class: 'save-bar'}, saveBtn)));
+    h('div', {class: 'save-bar'}, h('span', {id: 'settingsNotice', class: 'setting-note', role: 'status'}), saveBtn)));
+  savedValues = inputs.map(formValue);
+  for (const el of inputs) el.oninput = () => settingsNotice(dirty() ? t('unsaved') : '', 'pending');
+  S.settingsEdited = () => saveBtn.disabled || pick.disabled || document.querySelector('.quick-settings input:disabled') || dirty();
 }
 function clientPanel(s, inp) {
   const c = S.data.client || {}, f = c.found;
@@ -1919,11 +2299,13 @@ function clientPanel(s, inp) {
       // a folder path or long installer names must wrap, or they widen the whole page on a phone
       h('div', {class: 'muted', style: 'font-size:12.5px;overflow-wrap:anywhere'}, found),
       f && f.unsigned && f.unsigned.length ? h('div', {class: 'alert warn', style: 'overflow-wrap:anywhere'}, icon('alert'), t('client_unsigned')(f.unsigned.join(', '))) : null,
-      (() => { const e = h('input', {type: 'checkbox', checked: s.client_auto_update !== false}); e.onchange = () => saveSettings({client_auto_update: e.checked}); return check(t('client_auto_update'), e); })(),
-      (() => { const e = h('input', {type: 'checkbox', checked: !!s.client_traffic_rank}); e.onchange = () => saveSettings({client_traffic_rank: e.checked}); return check(t('client_traffic_rank'), e); })(),
-      (() => { const e = h('input', {type: 'checkbox', checked: !!s.client_node_status}); e.onchange = () => saveSettings({client_node_status: e.checked}); return check(t('client_node_status'), e); })(),
-      (() => { const e = h('input', {type: 'checkbox', checked: !!s.client_feedback}); e.onchange = () => saveSettings({client_feedback: e.checked}); return check(t('client_feedback'), e); })(),
-      (() => { const e = h('input', {type: 'checkbox', checked: !!s.client_devices}); e.onchange = () => saveSettings({client_devices: e.checked}); return check(t('client_devices'), e); })(),
+      h('div', {class: 'stack quick-settings'}, h('small', {class: 'dim'}, t('quick_tip')),
+        quickSetting('client_auto_update', s.client_auto_update !== false),
+        quickSetting('client_traffic_rank', s.client_traffic_rank),
+        quickSetting('client_node_status', s.client_node_status),
+        quickSetting('client_feedback', s.client_feedback),
+        quickSetting('client_devices', s.client_devices)),
+      h('small', {class: 'dim'}, t('manual_tip')),
       h('div', {class: 'form-grid'}, field(t('client_ver'), inp('client_version')), field(t('client_url'), inp('client_url'))),
       field(t('client_notes'), inp('client_notes'))));
 }
@@ -2102,8 +2484,6 @@ function upgradePanel() {
       }
       catch (e) { if (page()) toast(e.message === 'busy' ? t('upg_busy') : t('upg_err') + e.message, 'err'); goBtn.disabled = false; }
     };
-    const auto = h('input', {type: 'checkbox', checked: !!d.settings.auto_upgrade});
-    auto.onchange = () => saveSettings({auto_upgrade: auto.checked});
     const state = u.running ? chip('info', t('upg_running')(u.running.to || ''))
       : u.newer ? chip('warn', t('upg_new')(u.latest)) : u.latest ? chip('ok', t('upg_uptodate')) : chip('off', t('upg_unknown'));
     box.replaceChildren(...[
@@ -2116,7 +2496,7 @@ function upgradePanel() {
       h('div', {style: 'display:flex;flex-wrap:wrap;gap:8px'}, goBtn, checkBtn,
         u.newer && u.notes_url ? h('a', {class: 'btn sm ghost', href: u.notes_url, target: '_blank', rel: 'noopener noreferrer'}, t('upg_notes')) : null),
       run ? allBox(run, u) : null,
-      check(t('upg_auto'), auto)].filter(Boolean));
+      quickSetting('auto_upgrade', S.data.settings.auto_upgrade, null, 'upg_auto')].filter(Boolean));
     if (u.running) watchUpgrade();
     else if (runOn) setTimeout(async () => { if (!page()) return; try { draw(await api('upgrade', undefined, {quiet: true})); } catch (e) { draw(u); } }, 5000);
   };
@@ -2212,7 +2592,7 @@ function drawSystem() {
   const tgPairCode = S.tgPairCode || (S.tgPairCode = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''));
   const tgPairCommand = '/bind ' + tgPairCode;
   const tgIntro = d.settings.tg_repair_needed ? t('tg_repair') : t('tg_tip');
-  const tgCb = k => { const e = h('input', {type: 'checkbox', checked: !!d.settings[k]}); e.onchange = () => saveSettings({[k]: e.checked}); return check(t(k), e); };
+  const tgCb = k => quickSetting(k, d.settings[k]);
   const tgOffBtn = h('button', {class: 'btn sm'}, t('tg_off'));
   tgOffBtn.onclick = async () => { if (!current()) return; tgOffBtn.disabled = true; try { await api('telegram', {off: true}); if (!current()) return; await load(); if (!current()) return; redraw(); } catch (e) { if (current()) err(e); tgOffBtn.disabled = false; } };
   const tgConnBtn = h('button', {class: 'btn'}, t('tg_connect'));

@@ -188,6 +188,32 @@ class TelegramCommands(tu.Base):
         self.assertEqual(sent[0]['chat_id'], '42')
         self.assertEqual(calls[1][1]['offset'], 2)                       # old update acknowledged, not answered
 
+    def test_unlimited_approval_keeps_the_decline_button_available(self):
+        uid = db.add_user('member', 10)
+        rid = db.add_request(uid, 3, 'extra')
+        db.update_user(uid, quota_gb=0)
+        query = {'id': 'press', 'message': {'message_id': 5, 'text': 'request'}}
+        with mock.patch.object(notify, '_call') as call, mock.patch.object(web, 'apply_async') as apply, \
+                mock.patch.object(jobs, 'enforce') as enforce:
+            for lang, hint in [('zh', '拒绝'), ('en', 'Decline')]:
+                db.set_settings(language=lang)
+                result = jobs.tg_press('req:%d:a' % rid)
+                notify._answer_button(db.settings(), query, result)
+                self.assertIn(hint, result)
+                self.assertEqual([c.args[1] for c in call.call_args_list], ['answerCallbackQuery'])
+                call.reset_mock()
+                self.assertEqual(db.request_by_id(rid)['status'], 'pending')
+                self.assertEqual(db.user(uid)['extra_gb'], 0)
+                apply.assert_not_called()
+                enforce.assert_not_called()
+            result = jobs.tg_press('req:%d:r' % rid)
+            notify._answer_button(db.settings(), query, result)
+            self.assertEqual([c.args[1] for c in call.call_args_list], ['answerCallbackQuery', 'editMessageText'])
+            self.assertEqual(db.request_by_id(rid)['status'], 'rejected')
+            self.assertEqual(db.user(uid)['extra_gb'], 0)
+            apply.assert_called_once_with()
+            enforce.assert_called_once_with()
+
     def test_request_buttons_only_from_the_owner_and_only_once(self):
         db.set_settings(tg_token='1:x', tg_chat='42', tg_verified=True, setup_done=True, tg_bot=True)
         uid = db.add_user('bea', 10, used_down=12 * GIB, enabled=0, disabled_reason='quota')
@@ -210,12 +236,12 @@ class TelegramCommands(tu.Base):
                     return {'result': []}
                 return batches.pop(0)
             return {'ok': True}
-        real, enforce = notify._call, jobs.enforce
-        notify._call, jobs.enforce = fake_call, lambda *a, **k: None
-        try:
+        # An actual apply would race the next test's database reset and notification recorder.
+        with mock.patch.object(notify, '_call', fake_call), mock.patch.object(jobs, 'enforce') as enforce, \
+                mock.patch.object(web, 'apply_async') as apply:
             notify.bot_loop(stop, lambda text: '', lambda m: None, jobs.tg_press)
-        finally:
-            notify._call, jobs.enforce = real, enforce
+        apply.assert_called_once_with()
+        enforce.assert_called_once_with()
         self.assertIn('callback_query', calls[0][1]['allowed_updates'])
         answers = [p['text'] for m, p in calls if m == 'answerCallbackQuery']
         self.assertEqual(len(answers), 2)                                  # strangers get nothing
@@ -544,6 +570,112 @@ class AdminWeb(tu.Base):
         self.assertEqual((row['throttle_mbps'], row['limit_mbps']), (2.0, 0.0))
         self.assertIn('active', json.loads(body)['shaper'])
 
+    def test_concurrent_creation_preserves_login_and_backup_name_uniqueness(self):
+        self.login()
+        ready = threading.Barrier(2)
+        validate = web.user_fields
+        results = []
+
+        def together(data):
+            fields = validate(data)
+            ready.wait(timeout=5)
+            return fields
+
+        def create(name):
+            results.append(self.req('POST', '/adm/api/users', {'name': name, 'quota_gb': 10})[0])
+
+        with mock.patch.object(web, 'user_fields', together):
+            threads = [threading.Thread(target=create, args=(name,)) for name in ('Team', 'team')]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(10)
+        self.assertEqual(sorted(results), [200, 400])
+        self.assertEqual(len(db.users()), 1)
+        db.import_all(db.export_all())
+        self.assertEqual(db.user_by_name('TEAM')['quota_gb'], 10)
+
+    def test_single_creation_lost_receipt_returns_the_original_account(self):
+        self.login()
+        data = {'name': 'Team', 'quota_gb': 10}
+        headers = {'X-V2V-Request': 'a' * 32}
+        first = self.req('POST', '/adm/api/users', data, headers=headers)[:2]
+        self.assertEqual(first[0], 200)
+        retry = self.req('POST', '/adm/api/users', data, headers=headers)[:2]
+        self.assertEqual(retry, first)
+        self.assertEqual(len(db.users()), 1)
+        self.assertEqual(self.req('POST', '/adm/api/users', data)[0], 400)
+        other = dict(data, name='New')
+        self.assertEqual(self.req('POST', '/adm/api/users', other, headers=headers)[0], 400)
+        self.assertEqual(len(db.users()), 1)
+
+    def test_creation_and_rename_use_the_same_display_name(self):
+        self.login()
+        raw = 'Team' + chr(0x85) + 'A' + chr(0x2028) + 'B' + chr(0x2029) + 'C'
+        code, body, _ = self.req('POST', '/adm/api/users', {'name': raw})
+        self.assertEqual(code, 200)
+        self.assertEqual(db.user(json.loads(body)['id'])['name'], 'TeamABC')
+        self.assertEqual(self.req('POST', '/adm/api/users', {'name': 'teamabc'})[0], 400)
+
+    def test_batch_rolls_back_a_partial_creation_before_retry(self):
+        self.login()
+        data = {'prefix': 'trial', 'count': 3, 'quota_gb': 10}
+        add_user = db.add_user
+
+        def fail_second(name, *args, **kwargs):
+            if name == 'trial-02':
+                raise sqlite3.OperationalError('interrupted batch')
+            return add_user(name, *args, **kwargs)
+
+        with mock.patch.object(db, 'add_user', fail_second), mock.patch.object(web, 'apply_async') as apply:
+            with mock.patch.object(jobs, 'log'):
+                self.assertEqual(self.req('POST', '/adm/api/users-batch', data)[0], 500)
+            apply.assert_not_called()
+        self.assertEqual(db.q('SELECT id FROM users WHERE name=?', ('trial-01',)), [])
+        status, body, _ = self.req('POST', '/adm/api/users-batch', data)
+        self.assertEqual(status, 200, body)
+        self.assertEqual([db.user(i)['name'] for i in json.loads(body)['ids']],
+                         ['trial-01', 'trial-02', 'trial-03'])
+
+    def test_batch_fills_gaps_and_continues_past_a_thousand_taken_names(self):
+        self.login()
+        with db.transaction():
+            for i in range(1, 1002):
+                if i != 42:
+                    db.add_user('Team-%02d' % i)
+        status, body, _ = self.req('POST', '/adm/api/users-batch', {'prefix': 'team', 'count': 2})
+        self.assertEqual(status, 200, body)
+        self.assertEqual([db.user(i)['name'] for i in json.loads(body)['ids']], ['team-42', 'team-1002'])
+
+    def test_retried_batch_grants_return_the_original_receipt(self):
+        self.login()
+        def post(endpoint, payload, key):
+            return self.req('POST', '/adm/api/' + endpoint, payload, headers={'X-V2V-Request': key})[:2]
+
+        batch = {'prefix': 'trial', 'count': 2, 'quota_gb': 10, 'expire_days': 1}
+        first = post('users-batch', batch, 'a' * 32)
+        self.assertEqual(first[0], 200)
+        self.assertEqual(post('users-batch', batch, 'a' * 32), first)
+        self.assertEqual(post('users-batch', dict(batch, count=3), 'a' * 32)[0], 400)
+        self.assertEqual(post('users-batch', batch, 'invalid')[0], 400)
+        self.assertEqual(len(db.users()), 2)
+        ids = json.loads(first[1])['ids']
+        expiry = db.user(ids[0])['expire_at']
+        for action, key in [('add_extra', 'b'), ('extend', 'c'), ('add_gb', 'd')]:
+            grant = {'action': action, 'ids': ids, 'value': 5}
+            receipt = post('users-bulk', grant, key * 32)
+            self.assertEqual(receipt[0], 200)
+            self.assertEqual(post('users-bulk', grant, key * 32), receipt)
+        for uid in ids:
+            user = db.user(uid)
+            self.assertEqual((user['extra_gb'], user['quota_gb'], user['expire_at']), (5, 15, expiry + 5 * 86400))
+        self.assertEqual(post('users-bulk', grant, 'e' * 32)[0], 200)
+        self.assertEqual(db.user(ids[0])['quota_gb'], 20)
+        db.x('UPDATE admin_receipts SET expires=0')
+        self.assertEqual(post('users-bulk', grant, 'e' * 32)[0], 200)
+        self.assertEqual(db.user(ids[0])['quota_gb'], 25)
+        self.assertEqual(len(db.q('SELECT request_id FROM admin_receipts')), 1)
+
     def test_batch_bulk_and_export(self):
         self.login()
         st, body, _ = self.req('POST', '/adm/api/users-batch', {'prefix': 'team', 'count': 3, 'quota_gb': 10,
@@ -765,6 +897,27 @@ class AdminWeb(tu.Base):
             forget.assert_not_called()
         self.assertEqual([(db.user(i)['used_up'], db.user(i)['used_down'], db.user(i)['extra_gb'])
                           for i in (first, second)], [(100, 200, 1), (100, 200, 1)])
+
+    def test_blank_quota_cannot_reactivate_a_paused_account(self):
+        self.login()
+        uid = db.add_user('quota-paused', 10, enabled=0, disabled_reason='quota', used_down=11 * GIB)
+        other = db.add_user('still-capped', 20)
+        for fields in ({}, {'value': None}, {'value': ''}, {'value': ' '}, {'value': False}):
+            with self.subTest(fields=fields):
+                status, body, _ = self.req('POST', '/adm/api/users-bulk',
+                                           {'ids': [other, uid], 'action': 'set_quota', **fields})
+                self.assertEqual(status, 400, body)
+                self.assertEqual(db.user(other)['quota_gb'], 20)
+                self.assertEqual(db.user(uid)['enabled'], 0)
+        for blank in (None, ''):
+            status, body, _ = self.req('POST', '/adm/api/users/%d/save' % uid, {'quota_gb': blank})
+            self.assertEqual(status, 400, body)
+            self.assertEqual(db.user(uid)['quota_gb'], 10)
+            self.assertEqual(db.user(uid)['disabled_reason'], 'quota')
+        status, body, _ = self.req('POST', '/adm/api/users-bulk',
+                                   {'ids': [uid], 'action': 'set_quota', 'value': 0})
+        self.assertEqual(status, 200, body)
+        self.assertEqual((db.user(uid)['quota_gb'], db.user(uid)['enabled']), (0, 1))
 
     def test_bulk_value_too_large_for_float_is_rejected_not_500(self):
         self.login()
