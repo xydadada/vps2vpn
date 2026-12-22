@@ -15,7 +15,7 @@ class MemberResponseOrder(unittest.TestCase):
         source += SOURCE[SOURCE.index('function renderLogin('):SOURCE.index('function requestsPanel(')]
         prelude = '''
 const assert = require('node:assert/strict');
-const navigator = {language:'en',userAgent:''}, KT = {net:'network failed',failed:'failed'};
+const appLinks = () => null, navigator = {language:'en',userAgent:''}, KT = {net:'network failed',failed:'failed'};
 const frames = [], pending = [];
 const document = {body:{replaceChildren(node) {frames.push(node);}}};
 const h = (tag, attrs, ...children) => ({tag,attrs,children,value:attrs?.value || '',firstChild:children[0],focus() {}});

@@ -3577,6 +3577,8 @@ LANDING = {
         'step2': '第 2 步：一键导入', 'copy': '复制订阅链接', 'copied': '已复制', 'scan': '手机扫码导入',
         'manual': '未能复制，请长按或选中下方链接，手动复制。', 'other_device': '在另一台设备上扫码', 'more_apps': '其他客户端',
         'chat': '请在浏览器中打开此页，或复制订阅链接到 App 中导入。',
+        'miss': '如果 App 没有打开，可能是这台设备上没有安装。可以先安装，或复制订阅链接，在 App 里手动添加。',
+        'miss_sr': '小火箭只有苹果设备能用（iPhone、iPad 等）。这台设备请选择其他 App，或把订阅链接发到苹果设备上添加。',
         'apps': [('Windows', 'vps2vpn 客户端（免费，推荐），或 Clash Verge Rev、FlClash'), ('macOS', 'Clash Verge Rev 或 FlClash（免费）'),
                  ('Android', 'FlClash 或 Hiddify（免费）'),
                  ('iPhone / iPad', 'Shadowrocket（小火箭）或 Stash（都要付费），免费的用 Karing')],
@@ -3589,6 +3591,8 @@ LANDING = {
         'copied': 'Copied', 'scan': 'Scan with your phone',
         'manual': 'Could not copy. Select the link below and copy it manually.', 'other_device': 'Scan on another device', 'more_apps': 'Other apps',
         'chat': 'Open this page in your browser, or copy the subscription link into your app.',
+        'miss': 'If the app did not open, it is probably not installed on this device. Install it first, or copy the link and add it inside the app.',
+        'miss_sr': 'Shadowrocket only runs on Apple devices (iPhone, iPad and so on). Pick another app here, or send the link to your Apple device.',
         'apps': [('Windows', 'the vps2vpn app (free, recommended), or Clash Verge Rev / FlClash'), ('macOS', 'Clash Verge Rev or FlClash (free)'),
                  ('Android', 'FlClash or Hiddify (free)'),
                  ('iPhone / iPad', 'Shadowrocket or Stash (both paid), or Karing (free)')],
@@ -3660,6 +3664,18 @@ byId('cp').onclick = async function () {
     this.disabled = false;
   }
 };
+// an app link does nothing visible when that app is not installed: say so if this page is still in front
+document.addEventListener('click', e => {
+  const link = e.target.closest('a.btn');
+  if (!link) return;
+  const apple = /iPhone|iPad|iPod|Macintosh/i.test(navigator.userAgent), wrong = link.protocol === 'shadowrocket:' && !apple;
+  byId('notice').textContent = '';
+  setTimeout(() => {
+    if (document.hidden) return;
+    byId('notice').textContent = wrong ? %(miss_sr)s : %(miss)s;
+    byId('notice').scrollIntoView({block: 'nearest'});
+  }, wrong ? 300 : 2000);
+});
 (function(){var ua=navigator.userAgent||'',k='v2v-app-opened',tag=%(tag)s,seen=[];
 if (/Android|iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) {
   byId('apps').open = false;
@@ -3689,7 +3705,7 @@ location.href=%(app)s},300)})()</script></body></html>''' % {
         'quota': e(quota), 'pct': pct, 'exp_l': e(t['expires']), 'exp': e(exp), 'step1': e(t['step1']),
         'apps': apps, 'step2': e(t['step2']), 'buttons': buttons, 'copy': e(t['copy']), 'sub': e(sub_url),
         'scan': e(t['scan']), 'qr': e('/s/%s/qr.svg' % u['sub_token']), 'tip': e(t['tip']), 'chat': e(t['chat']),
-        'more_apps': _js_str(t['more_apps']), 'copied': _js_str(t['copied']), 'manual': _js_str(t['manual']), 'other_device': _js_str(t['other_device']),
+        'more_apps': _js_str(t['more_apps']), 'copied': _js_str(t['copied']), 'manual': _js_str(t['manual']), 'miss': _js_str(t['miss']), 'miss_sr': _js_str(t['miss_sr']), 'other_device': _js_str(t['other_device']),
         # opened on Windows, the page hands the subscription to the vps2vpn app once per browser (as member.js)
         'app': _js_str(links['vps2vpn']), 'tag': _js_str(hashlib.sha256(sub_url.encode()).hexdigest()[:12])}
 

@@ -22,18 +22,23 @@ const assert = require('node:assert/strict');
 const deferred = () => { let resolve, reject; const promise = new Promise((a,b) => {resolve=a;reject=b;}); return {promise,resolve,reject}; };
 const nodes = [], frames = [], pending = [], confirmations = [], dialogs = [], copied = [], notices = [], navigations = [];
 let clipboardWait = null, dialogWait = null, dialogValue = false;
-let KT = {net:'network failed',failed:'failed',copied:'Copied · ',manual:'Copy it manually',manual_tip:'Copy',ok:'OK'};
+let KT = {net:'network failed',failed:'failed',copied:'Copied · ',manual:'Copy it manually',manual_tip:'Copy',manual_no:'no luck',copy:'Copy it',ok:'OK'};
 const navigator = {language:'en',userAgent:'',clipboard:{writeText(text) {copied.push(text);return clipboardWait ? clipboardWait.promise : Promise.resolve();}}};
 const textOf = n => n == null ? '' : typeof n !== 'object' ? String(n) : (n.textContent || '') + (n.children || []).map(textOf).join('');
 const h = (tag, attrs, ...children) => {
   const node = {tag,style:{},attrs:attrs || {},children:children.flat().filter(x=>x!=null && x!==false),
     value:attrs?.value ?? (tag==='textarea' ? children.join('') : ''),
-    focus() {},setAttribute(k,v) {this.attrs[k]=v;},replaceChildren(...kids) {this.children=kids.flat();},append(...kids) {this.children.push(...kids);}};
+    focus() {},select() {},setSelectionRange() {},remove() {this.gone=true;},setAttribute(k,v) {this.attrs[k]=v;},replaceChildren(...kids) {this.children=kids.flat();},append(...kids) {this.children.push(...kids);}};
   for (const [key,value] of Object.entries(attrs || {})) if (key.startsWith('on')) node[key]=value;
   node.reportValidity = () => true;
   node.firstChild=node.children[0]; nodes.push(node); return node;
 };
-const document = {documentElement:{lang:''},body:{replaceChildren(node) {frames.push(node);}}};
+let oldCopy = false, openDialogs = [];
+const commands = [], document = {documentElement:{lang:''},activeElement:null,querySelectorAll:()=>openDialogs,
+  body:{replaceChildren(node) {frames.push(node);},append(node) {node.box='page';}},
+  addEventListener(k,f) {(heard[k] ||= []).push(f);},removeEventListener(k,f) {heard[k]=(heard[k]||[]).filter(x=>x!==f);},
+  execCommand(name) {const field=nodes.at(-1);commands.push([name,field.box,field.value]);return oldCopy;}};
+const heard = {}, addEventListener = document.addEventListener, removeEventListener = document.removeEventListener;
 const icon = key => key, fmt = {bytes:String,pct:String,time:String}, sealText = c => c || 'V';
 const Theme = {mount() {},apply() {},get() {return 'auto';}}, Ring = class {set() {}}, DayBars = class {set() {}}, dayWindow = () => [];
 const frame = node => document.body.replaceChildren(node), errText = text => text;
@@ -519,10 +524,46 @@ await invite;
 
     def test_current_clipboard_failure_keeps_the_manual_copy_fallback(self):
         self.run_js(r'''
-await showHome('account-a'); clipboardWait=deferred();
+await showHome('account-a'); clipboardWait=deferred(); dialogValue=null;   // the person closes the dialog
 const copy=findButton(t('copy')).onclick();
 clipboardWait.reject(Error('permission denied')); await copy;
 assert.equal(dialogs.length,1); assert.equal(dialogs[0].value,'https://example.com/s/REDACTED');
+assert.deepEqual(notices,[],'nothing was copied, so nothing says it was');
+// the dialog has a real copy button: it copies inside the click, and stays open with a reason when that fails
+const area={value:dialogs[0].value,focus(){},select(){},setSelectionRange(){}};
+assert.equal(dialogs[0].confirm,'Copy it');
+assert.equal(dialogs[0].onok(area),'no luck'); oldCopy=true; assert.equal(dialogs[0].onok(area),'');
+''')
+
+    def test_copy_works_without_the_clipboard_api(self):
+        # plain HTTP has no navigator.clipboard at all; some in-app browsers have it and refuse
+        self.run_js(r'''
+await showHome('account-a'); oldCopy=true; const url='https://example.com/s/REDACTED';
+delete navigator.clipboard;
+await findButton(t('copy')).onclick();
+assert.deepEqual(commands,[['copy','page',url]]); assert.equal(dialogs.length,0); assert.equal(notices.length,1);
+// everything outside an open modal dialog is inert: the field has to go inside it
+openDialogs=[{append(node) {node.box='dialog';}}];
+await copyText(url,'link');
+assert.deepEqual(commands[1],['copy','dialog',url]); assert.equal(notices.length,2);
+assert.ok(nodes.filter(n=>n.attrs.class==='copy-src').every(n=>n.gone),'no field is left on the page');
+''')
+
+    def test_an_app_link_that_opens_nothing_says_so(self):
+        self.run_js(r'''
+let timer=null; globalThis.setTimeout=(f,ms)=>{timer={f,ms};return 1;}; globalThis.clearTimeout=()=>{timer=null;};
+Object.assign(KT,{miss:'not installed',miss_sr:'Apple only',miss_copy:'Copy the link'});
+let shown=null, copies=0; const click=appLinks(()=>copies++);
+const press=(protocol)=>{const a={protocol,closest:()=>null,after(n) {shown=n;}};click({target:{closest:()=>a}});};
+press('https:'); assert.equal(timer,null,'ordinary links are left alone');
+press('clash:'); assert.equal(timer.ms,2000); timer.f();
+assert.match(textOf(shown),/^not installed/); findButton('Copy the link').onclick(); assert.equal(copies,1);
+document.hidden=true; heard.visibilitychange.forEach(f=>f()); assert.equal(shown.gone,true,'the app opened after all');
+document.hidden=false; press('clash:'); document.hidden=true; heard.visibilitychange.forEach(f=>f());
+assert.equal(timer,null,'the app opened: nothing to say'); document.hidden=false;
+press('shadowrocket:'); timer.f(); assert.match(textOf(shown),/^Apple only/);
+navigator.userAgent='Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) Mobile/15E148';
+press('shadowrocket:'); assert.equal(timer.ms,2000); timer.f(); assert.match(textOf(shown),/^not installed/);
 ''')
 
     def test_feedback_retry_keeps_the_submission_id_and_preserves_new_text(self):

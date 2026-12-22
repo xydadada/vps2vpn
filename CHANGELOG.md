@@ -14,6 +14,8 @@
   网络：连接子服务器和其他请求时，多个地址共用一个总时限，第一个地址不通也不会耗尽时间（#504、#531）。`GET api/me?part=client` 给客户端精简响应（#488）；同步不再重算没变的订阅版本（#502）。
 - Panel and member center layout: cards no longer stretch into blank blocks beside a longer one (Members, Servers, Settings, Health, member center); the Servers page has one card for adding a server (the one-line command first, the join code folded) and shows each server's rate on its button; Settings has a row of section buttons that stays at the top; phones get a one-line header; Overview notices are sentences and open the page they are about; chart values are round ("10 GB", not "9.31 GB") and stand beside the bars; grey text has more contrast; "Add user" shows only on Overview and Users.
   面板和会员中心排版：短卡片不再被旁边的长卡片撑出大片空白（会员与邀请、多服务器、协议与设置、体检与维护、会员中心）；多服务器页把添加服务器收进一张卡片（先给一行命令，加入码折叠起来），倍率直接写在按钮上；协议与设置页顶部有一排常驻的分区按钮；手机顶栏只占一行；总览提示改成完整的句子，点击「查看」直接到对应页面；图表刻度取整（「10 GB」，不再是「9.31 GB」），写在柱子左边；灰色小字更清楚；「添加用户」只在总览和用户页显示。
+- Copy buttons (panel, member center) now also work where the browser gives no clipboard access: pages opened over plain HTTP and some in-app browsers. If the browser refuses that too, the dialog has a real Copy button instead of only an OK. Import buttons no longer stay silent when the app is not installed: the page says so and offers the subscription link, and says that Shadowrocket only runs on Apple devices.
+  复制按钮（面板、会员中心）在浏览器不给剪贴板权限时也能用了，例如用 HTTP 打开的页面和部分 App 的内置浏览器；仍被拒绝时，弹窗里有真正的「复制」按钮，不再只有「确定」。点击导入按钮后，如果这台设备没有安装对应客户端，页面会说明原因并给出订阅链接，不再毫无反应；在安卓和 Windows 上点击「小火箭」会提示它只有苹果设备能用。
 
 ## 0.2.62
 

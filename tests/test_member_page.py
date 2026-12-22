@@ -191,12 +191,13 @@ class Landing(tu.Base):
         test = r"""
 const assert = require('node:assert/strict');
 const cp = {}, notice = {}, u = {textContent:'sample'};
-let manual = false, selected;
+let manual = false, selected, click;
 const navigator = {userAgent:'Linux',clipboard:{writeText:async()=>{throw Error('denied');}}};
 const document = {
   getElementById: id => ({cp,notice,u})[id],
   createRange: () => ({selectNodeContents(el){selected=el;}}),
   execCommand: () => manual,
+  addEventListener: (type, f) => { click = f; },
 };
 const getSelection = () => ({removeAllRanges(){},addRange(){}});
 """ + script + r""";
@@ -212,6 +213,15 @@ const getSelection = () => ({removeAllRanges(){},addRange(){}});
   navigator.clipboard.writeText = async text => assert.equal(text,u.textContent);
   await cp.onclick();
   assert.equal(notice.textContent,'Copied');
+  // an import button whose app is not installed: the page says so instead of staying silent
+  const timers = [], press = protocol => { click({target:{closest:()=>({protocol})}}); return timers.pop(); };
+  globalThis.setTimeout = f => timers.push(f); notice.scrollIntoView = () => {};
+  press('clash:')();
+  assert.match(notice.textContent,/not installed on this device/);
+  press('shadowrocket:')();
+  assert.match(notice.textContent,/only runs on Apple devices/);
+  document.hidden = true; press('clash:')();
+  assert.equal(notice.textContent,'','the app opened: nothing to say');
   process.stdout.write('done');
 })().catch(e=>{console.error(e);process.exit(1);});
 """

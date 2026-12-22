@@ -2,10 +2,12 @@
 'use strict';
 /* UI kit shared with the original admin console (legend ui_kit): design tokens live in style.css;
    this file holds the DOM helper, icons, formatting, theme, toast/modal and canvas charts. */
-const KT_ZH={copied:'已复制 · ',manual:'请手动复制',manual_tip:'浏览器拒绝了剪贴板权限，可以长按或全选下方内容复制。',ok:'确定',cancel:'取消',confirm:'确认',
+const KT_ZH={copied:'已复制 · ',manual:'请手动复制',manual_tip:'浏览器没有允许直接复制。请点击「复制」，或长按下方内容再选择复制。',manual_no:'还是没有复制成功，请长按下方内容，全选后复制。',copy:'复制',
+ miss:'如果客户端没有打开，可能是这台设备上没有安装。可以先安装，或复制订阅链接，在客户端里手动添加。',miss_sr:'小火箭只有苹果设备能用（iPhone、iPad 等）。请在苹果设备上打开这个页面，或复制订阅链接发过去；这台设备请选择其他客户端。',miss_copy:'复制订阅链接',ok:'确定',cancel:'取消',confirm:'确认',
  now:'现在',min_ago:' 分钟前',min:' 分钟',no_usage:'暂无用量记录',total:'合计',net:'网络连接失败，请稍后重试',relogin:'登录已失效，正在返回登录页…',failed:'请求失败',
  s_ago:' 秒前',h_ago:' 小时前',d_ago:' 天前',locale:'zh-CN'};
-const KT_EN={copied:'Copied · ',manual:'Copy it manually',manual_tip:'The browser blocked clipboard access; select the text below and copy it.',ok:'OK',cancel:'Cancel',confirm:'Confirm',
+const KT_EN={copied:'Copied · ',manual:'Copy it manually',manual_tip:'The browser did not allow a direct copy. Press Copy, or select the text below and copy it.',manual_no:'That did not work either: select all of the text below and copy it.',copy:'Copy',
+ miss:'If the app did not open, it is probably not installed on this device. Install it first, or copy the subscription link and add it inside the app.',miss_sr:'Shadowrocket only runs on Apple devices (iPhone, iPad and so on). Open this page there, or copy the subscription link and send it over; on this device, pick another app.',miss_copy:'Copy subscription link',ok:'OK',cancel:'Cancel',confirm:'Confirm',
  now:'now',min_ago:' min ago',min:' min',no_usage:'No usage yet',total:'Total',net:'Network error, try again',relogin:'Session expired, reloading…',failed:'Request failed',
  s_ago:' s ago',h_ago:' h ago',d_ago:' d ago',locale:'en-US'};
 let KT=KT_ZH;
@@ -147,24 +149,50 @@ function errText(m){if(typeof KT==='undefined'||KT!==KT_ZH||!m)return m;for(cons
 function xdetail(text,orig,cls){orig=orig&&orig!==text?String(orig):'';const el=h('div',{class:'xdetail'+(cls?' '+cls:''),tabindex:'0',role:'button','aria-expanded':'false',title:orig||String(text)},h('span',null,text),orig?h('span',{class:'orig'},orig):null);
  const flip=()=>{el.classList.toggle('open');el.setAttribute('aria-expanded',String(el.classList.contains('open')));};el.onclick=flip;el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();flip();}};return el;}
 function toast(text,kind){if(kind==='err')text=errText(text);let box=$('toasts');if(!box){box=h('div',{id:'toasts','aria-live':'polite'});document.body.append(box);}const t=h('div',{class:'toast'+(kind==='err'?' err':''),role:'status'},text);let tm=0,closed=false;const ms=kind==='err'?8000:4500;const close=()=>{if(closed)return;closed=true;clearTimeout(tm);t.classList.add('out');setTimeout(()=>t.remove(),200);};const arm=d=>{clearTimeout(tm);tm=setTimeout(close,d);};t.onclick=close;t.addEventListener('pointerenter',()=>clearTimeout(tm));t.addEventListener('pointerleave',()=>{if(!closed)arm(1800);});box.append(t);arm(ms);while(box.children.length>4)box.firstChild.remove();}
-function modal({title,text,input,value,type,confirm,danger,cancel,placeholder,multiline,maxlength,label,hint,min,max,required=true}){return new Promise(res=>{
+function modal({title,text,input,value,type,confirm,danger,cancel,placeholder,multiline,maxlength,label,hint,min,max,required=true,readonly,onok}){return new Promise(res=>{
  const d=h('dialog',{class:'modal'}),f=h('form',{method:'dialog'});
  let field=null;
  if(input){
   const a={placeholder:placeholder||''};
   if(!label)a['aria-label']=placeholder||title||KT.confirm;
   if(maxlength>0)a.maxlength=String(maxlength);
+  if(readonly)a.readonly=true;
   if(type==='number')Object.assign(a,{step:'any',min:min??0.001,max,required});
   field=multiline?h('textarea',a):h('input',Object.assign({type:type||'text',autocomplete:'off'},a));
   field.value=value??'';
  }
  const ok=h('button',{class:'btn '+(danger?'danger':'primary'),type:'submit'},confirm||KT.ok);const no=h('button',{class:'btn ghost',type:'button'},cancel||KT.cancel);
+ const tip=text?h('p',{text}):null;
  const control=field&&label?h('label',{class:'field'},h('span',null,label),field,hint?h('em',null,hint):null):field;
- f.append(...[h('h3',{text:title||KT.confirm}),text?h('p',{text}):null,control,h('div',{class:'acts'},no,ok)].filter(Boolean));d.append(f);document.body.append(d);
+ f.append(...[h('h3',{text:title||KT.confirm}),tip,control,h('div',{class:'acts'},no,ok)].filter(Boolean));d.append(f);document.body.append(d);
  let done=false;const finish=v=>{if(done)return;done=true;d.close();d.remove();res(v);};
- no.onclick=()=>finish(null);d.addEventListener('cancel',e=>{e.preventDefault();finish(null)});f.onsubmit=e=>{e.preventDefault();finish(field?field.value:true)};d.showModal();(field||ok).focus();if(field&&field.select)field.select();});}
+ no.onclick=()=>finish(null);d.addEventListener('cancel',e=>{e.preventDefault();finish(null)});// onok runs inside the click itself and may keep the dialog open by returning what went wrong
+ f.onsubmit=e=>{e.preventDefault();const bad=onok&&onok(field);if(bad){tip.textContent=bad;return;}finish(field?field.value:true)};d.showModal();(field||ok).focus();if(field&&field.select)field.select();});}
 const confirmBox=(title,text,o)=>modal(Object.assign({title,text},o||{})).then(v=>v===true);
-async function copyText(text,label){const s=String(text??'');try{await navigator.clipboard.writeText(s);toast(KT.copied.replace(/ · $/,'')+(label?' · '+label:''));}catch{await modal({title:KT.manual,text:KT.manual_tip,input:true,value:s,multiline:s.includes('\n'),confirm:KT.ok});}}
+async function copyText(text,label,still=()=>true){
+ if(!still())return;
+ const s=String(text??''),done=()=>toast(KT.copied.replace(/ · $/,'')+(label?' · '+label:''));
+ let ok=false;try{await navigator.clipboard.writeText(s);ok=true;}catch{/* missing on plain HTTP, refused by some in-app browsers */}
+ if(!still())return;      // signed out while the browser was deciding: never bring the old text back
+ if(ok||copySelected(s))return done();
+ const v=await modal({title:KT.manual,text:KT.manual_tip,input:true,readonly:true,value:s,multiline:s.includes('\n'),confirm:KT.copy,onok:f=>copyField(f)?'':KT.manual_no});
+ if(v!=null&&still())done();}
+function copyField(f){f.focus({preventScroll:true});f.select();f.setSelectionRange(0,f.value.length);try{return document.execCommand('copy');}catch{return false;}}
+// The old copy command needs no HTTPS. Its field goes into the open dialog, if any: the rest of the page is inert then.
+function copySelected(s){const had=document.activeElement,box=[...document.querySelectorAll('dialog[open]')].pop()||document.body;
+ const f=h('textarea',{class:'copy-src',readonly:true,tabindex:'-1'});f.value=s;box.append(f);const ok=copyField(f);f.remove();if(had&&had.focus)had.focus({preventScroll:true});return ok;}
+
+/* Links that open an app (clash://, shadowrocket://) do nothing visible when it is not installed, and the page
+   cannot ask. So: click handler for the block that holds them; if the page is still in front two seconds later,
+   it says so under the buttons and offers the subscription link. It goes away if the app did open after all. */
+function appLinks(copy){let note=null,timer=0;
+ const clear=()=>{clearTimeout(timer);if(note)note.remove();note=null;removeEventListener('blur',clear);document.removeEventListener('visibilitychange',gone);};
+ const gone=()=>{if(document.hidden)clear();};
+ return e=>{const a=e.target.closest&&e.target.closest('a[href]');if(!a||/^(https?|blob|data):/.test(a.protocol))return;clear();
+  const ua=navigator.userAgent||'',wrong=a.protocol==='shadowrocket:'&&!/iPhone|iPad|iPod|Macintosh/i.test(ua);
+  document.addEventListener('visibilitychange',gone);if(!/Mobile|Android|iPhone|iPad/i.test(ua))addEventListener('blur',clear);
+  timer=setTimeout(()=>{note=h('div',{class:'alert info app-miss',role:'status'},h('div',null,h('p',null,wrong?KT.miss_sr:KT.miss),h('button',{class:'btn sm',type:'button',onclick:copy},icon('copy'),KT.miss_copy)));
+   (a.closest('.import-grid,.act-grid')||a).after(note);if(note.scrollIntoView)note.scrollIntoView({block:'nearest'});},wrong?300:2000);};}
 
 // The feedback API counts Unicode code points. Native maxlength silently cuts pasted
 // text at a UTF-16 boundary, so keep the full draft and gate the action instead.

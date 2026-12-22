@@ -167,17 +167,8 @@ async function api(path, body, owner = memberOwner()) {
   return j;
 }
 const err = e => { if (!e.superseded && e.message !== 'login') toast(e.message, 'err'); };
-async function copyMemberText(text, label, owner = memberOwner()) {
-  if (!owner()) return;
-  const s = String(text ?? '');
-  try {
-    await navigator.clipboard.writeText(s);
-    if (owner()) toast(KT.copied.replace(/ · $/, '') + (label ? ' · ' + label : ''));
-  } catch (e) {
-    // A denied clipboard promise can complete after logout; do not reopen the old secret in a modal.
-    if (owner()) await modal({title: KT.manual, text: KT.manual_tip, input: true, value: s, multiline: s.includes('\n'), confirm: KT.ok});
-  }
-}
+// A denied clipboard promise can complete after logout; copyText asks the owner again before it goes on.
+const copyMemberText = (text, label, owner = memberOwner()) => copyText(text, label, owner);
 const field = (label, input, hint) => h('label', {class: 'field'}, h('span', null, label), input, hint ? h('em', null, hint) : null);
 const panel = (title, sub, right, ...body) => h('div', {class: 'panel'},
   h('div', {class: 'panel-h'}, h('h3', null, title), sub ? h('span', {class: 'sub'}, sub) : null, right ? h('div', {class: 'right'}, right) : null),
@@ -371,7 +362,7 @@ async function renderHome() {
       h('a', {class: 'btn', href: im.v2rayng}, 'v2rayNG')),
     h('p', {class: 'muted sr-tip'}, t('sr_full_tip')));
   const link = h('div', {class: 'creds'}, me.sub_url);
-  const importP = panel(t('import'), null, null, h('div', {class: mobile ? 'm-import m-phone' : 'm-import'},
+  const importP = panel(t('import'), null, null, h('div', {class: mobile ? 'm-import m-phone' : 'm-import', onclick: appLinks(() => copyMemberText(me.sub_url, t('copy'), owner))},
     h('div', null, mobile ? null : h('p', {class: 'muted m-tip'}, t('import_tip')),
       mobile ? null : link,
       showApp ? h('div', {class: 'stack', style: 'margin:10px 0 0;gap:6px'},
