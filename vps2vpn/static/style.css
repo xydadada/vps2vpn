@@ -555,6 +555,8 @@ textarea.mono{font:12.5px/1.7 var(--mono)}
 .dv-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dv-meta{line-height:1.6}.dv-row .tl-acts{flex:none}
 .nw{white-space:nowrap}
 .sr-tip{font-size:12px;margin:8px 0 0}
+.app-miss{margin:10px 0 0}.app-miss p{margin:0 0 8px}
+.copy-src{position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;font-size:16px}  /* 16px: iPhones zoom into smaller fields */
 .code-chip{font:700 13px var(--mono);letter-spacing:.06em;background:var(--panel-2);border:1px dashed var(--line-2);border-radius:8px;padding:3px 8px}
 .form-grid.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
 .spark{display:block;width:100%;height:28px}

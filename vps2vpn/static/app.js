@@ -1598,7 +1598,7 @@ async function openUser(id, first) {
       h('div', null, h('b', null, first ? t('done_title') : u.name), h('small', null, first ? t('done_sub') : (noteText(u.note) || ('#' + u.id)))),
       h('button', {class: 'btn ghost icon', onclick: closeDrawer, title: KT.cancel}, icon('x'))),
     h('div', {class: 'dr-b'},
-      h('div', {class: 'dr-sec'}, h('h4', null, t('share')), h('div', {class: 'share-top'}, h('img', {class: 'qr', alt: 'QR', src: 'api/qr?text=' + encodeURIComponent(links.sub)}),
+      h('div', {class: 'dr-sec', onclick: appLinks(() => copyText(links.sub, t('share')))}, h('h4', null, t('share')), h('div', {class: 'share-top'}, h('img', {class: 'qr', alt: 'QR', src: 'api/qr?text=' + encodeURIComponent(links.sub)}),
           h('div', null, h('p', {class: 'muted', style: 'font-size:12.5px;margin:0 0 10px'}, t('share_tip')),
             h('div', {class: 'creds'}, links.sub))),
         h('div', {class: 'act-grid'}, h('button', {class: 'btn primary', onclick: () => copyText(links.sub, t('share'))}, icon('copy'), t('copy')),
